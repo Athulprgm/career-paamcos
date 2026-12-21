@@ -2,6 +2,7 @@
 
 namespace App\Mail;
 
+use App\Mail\Concerns\HasTransactionalHeaders;
 use App\Models\User;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
@@ -12,7 +13,7 @@ use Illuminate\Queue\SerializesModels;
 
 class ResetPasswordMail extends Mailable
 {
-    use Queueable, SerializesModels;
+    use HasTransactionalHeaders, Queueable, SerializesModels;
 
     public string $recipientName;
 
@@ -50,6 +51,7 @@ class ResetPasswordMail extends Mailable
         $appName = config('app.name', 'PAAMCO');
 
         return new Envelope(
+            replyTo: $this->resolveReplyToAddresses(),
             subject: "Reset Your Password — {$appName}",
         );
     }
@@ -61,6 +63,7 @@ class ResetPasswordMail extends Mailable
     {
         return new Content(
             view: 'emails.reset_password',
+            text: 'emails.reset_password_text',
             with: [
                 'recipientName' => $this->recipientName,
                 'loginEmail' => $this->loginEmail,

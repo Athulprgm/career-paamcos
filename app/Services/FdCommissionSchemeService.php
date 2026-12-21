@@ -13,6 +13,7 @@ use App\Models\DepositScheme;
 use App\Models\DepositSchemeCommissionHistory;
 use App\Models\DepositSchemeInterestRate;
 use App\Models\DepositSchemeRankCommission;
+use App\Models\SchemeCommissionRule;
 use App\Models\SchemeType;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -29,18 +30,256 @@ class FdCommissionSchemeService
 
         foreach ($ranksData as $item) {
             $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-            if ($isEligible && isset($item['commission_percentage'])) {
-                $pct = number_format((float) $item['commission_percentage'], 2, '.', '');
-                if ((float) $pct < 0) {
+            if ($isEligible && (isset($item['commission_percentage']) || isset($item['spot_commission_rate']))) {
+                $rawPct = (float) ($item['commission_percentage'] ?? 0);
+                $rawSpot = (float) ($item['spot_commission_rate'] ?? 0);
+                if ($rawPct < 0 || $rawSpot < 0) {
                     throw ValidationException::withMessages([
                         'ranks' => 'Commission percentage cannot be negative.',
                     ]);
                 }
+                $effectivePct = $rawPct > 0 ? $rawPct : $rawSpot;
+                $pct = number_format($effectivePct, 2, '.', '');
                 $total = bcadd($total, $pct, 2);
             }
         }
 
         return (float) $total;
+    }
+
+    /**
+     * Parse and validate single-year or multi-year commission payload.
+     *
+     * @return array{years_data: array<int, array<int, array<string, mixed>>>, total_commission: float}
+     *
+     * @throws ValidationException
+     */
+    private function resolveCommissionPayload(array $schemeData, array $ranksData): array
+    {
+        $yearsData = [];
+        if (! empty($schemeData['years_data'])) {
+            if (is_array($schemeData['years_data'])) {
+                $yearsData = $schemeData['years_data'];
+            } else {
+                $decoded = json_decode((string) $schemeData['years_data'], true);
+                if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
+                    throw ValidationException::withMessages([
+                        'years_data' => 'Invalid multi-year commission schedule format.',
+                    ]);
+                }
+                $yearsData = $decoded;
+            }
+        }
+
+        if (! empty($yearsData)) {
+            $normalizedYears = [];
+            $cumulativeTotal = 0.0;
+
+            foreach ($yearsData as $yr => $rows) {
+                $yearNum = (int) $yr;
+                if ($yearNum < 1 || $yearNum > 50 || ! is_array($rows)) {
+                    continue;
+                }
+
+                $yearTotal = 0.0;
+                $yearSpotTotal = 0.0;
+                foreach ($rows as $item) {
+                    if (! is_array($item) || empty($item['rank_id'])) {
+                        continue;
+                    }
+                    $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
+                    if ($isEligible) {
+                        $pct = (float) ($item['pct'] ?? $item['commission_percentage'] ?? $item['regular_commission_rate'] ?? 0.0);
+                        $spotPct = (float) ($item['spot_pct'] ?? $item['spot_commission_rate'] ?? 0.0);
+                        if ($pct < 0 || $spotPct < 0) {
+                            throw ValidationException::withMessages([
+                                'ranks' => 'Commission percentage cannot be negative.',
+                            ]);
+                        }
+                        if ($pct > 100.00 || $spotPct > 100.00) {
+                            throw ValidationException::withMessages([
+                                'ranks' => "Year {$yearNum} individual rank commission percentage cannot exceed 100.00%.",
+                            ]);
+                        }
+                        $yearTotal += $pct;
+                        $yearSpotTotal += $spotPct;
+                        $cumulativeTotal += ($pct > 0 ? $pct : $spotPct);
+                    }
+                }
+
+                if ($yearTotal > 100.00) {
+                    throw ValidationException::withMessages([
+                        'ranks' => "Year {$yearNum} total commission percentage cannot exceed 100.00%.",
+                    ]);
+                }
+                if ($yearSpotTotal > 100.00) {
+                    throw ValidationException::withMessages([
+                        'ranks' => "Year {$yearNum} total spot commission percentage cannot exceed 100.00%.",
+                    ]);
+                }
+
+                $normalizedYears[$yearNum] = array_values($rows);
+            }
+
+            if (! empty($normalizedYears)) {
+                ksort($normalizedYears, SORT_NUMERIC);
+
+                return [
+                    'years_data' => $normalizedYears,
+                    'total_commission' => round($cumulativeTotal, 2),
+                ];
+            }
+        }
+
+        $totalCommission = $this->calculateTotalCommission($ranksData);
+        if ($totalCommission > 100.00) {
+            throw ValidationException::withMessages([
+                'ranks' => 'The combined total commission percentage cannot exceed 100.00%.',
+            ]);
+        }
+
+        return [
+            'years_data' => [],
+            'total_commission' => $totalCommission,
+        ];
+    }
+
+    /**
+     * Persist rank commission records and synchronize legacy & dynamic commission rule tables.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function persistSchemeRankCommissions(
+        DepositScheme $scheme,
+        array $schemeData,
+        array $ranksData,
+        array $yearsData,
+        ?int $userId,
+        bool $isUpdate
+    ): array {
+        $ranksById = AgentRank::all()->keyBy('id');
+        $rankSnapshot = [];
+
+        if (! empty($yearsData)) {
+            $submittedYears = [];
+            foreach ($yearsData as $yr => $rows) {
+                $yr = (int) $yr;
+                if ($yr < 1 || $yr > 50) {
+                    continue;
+                }
+                $submittedYears[] = $yr;
+
+                foreach ($rows as $item) {
+                    if (! is_array($item) || empty($item['rank_id'])) {
+                        continue;
+                    }
+                    $rankId = (int) $item['rank_id'];
+                    $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
+                    $pct = $isEligible ? (float) ($item['pct'] ?? $item['commission_percentage'] ?? $item['regular_commission_rate'] ?? 0.00) : 0.00;
+                    $spotPct = ($isEligible && $yr === 1) ? (float) ($item['spot_pct'] ?? $item['spot_commission_rate'] ?? 0.00) : 0.00;
+                    $displayPct = $pct > 0 ? $pct : $spotPct;
+
+                    DepositSchemeRankCommission::updateOrCreate(
+                        [
+                            'deposit_scheme_id' => $scheme->id,
+                            'rank_id' => $rankId,
+                            'payout_year' => $yr,
+                        ],
+                        [
+                            'commission_percentage' => $displayPct,
+                            'is_eligible' => $isEligible,
+                        ]
+                    );
+
+                    $rank = $ranksById->get($rankId);
+                    $rankSnapshot[] = [
+                        'rank_id' => $rankId,
+                        'rank_name' => $rank?->name,
+                        'rank_code' => $rank?->code,
+                        'sort_order' => $rank?->sort_order,
+                        'is_eligible' => $isEligible,
+                        'commission_percentage' => $displayPct,
+                        'regular_commission_rate' => $pct,
+                        'spot_commission_rate' => $spotPct,
+                        'payout_year' => $yr,
+                    ];
+                }
+            }
+
+            if ($isUpdate && ! empty($submittedYears)) {
+                DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+                    ->whereNotIn('payout_year', $submittedYears)
+                    ->delete();
+            }
+        } else {
+            $effectivePayoutYear = ! empty($schemeData['payout_year'])
+                ? (int) $schemeData['payout_year']
+                : max(1, $scheme->getTenureInYears());
+
+            if ($isUpdate) {
+                DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+                    ->where('payout_year', '!=', $effectivePayoutYear)
+                    ->delete();
+            }
+
+            $year1SpotRows = [];
+
+            foreach ($ranksData as $item) {
+                $rankId = (int) $item['rank_id'];
+                $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
+                $pct = $isEligible ? (float) ($item['commission_percentage'] ?? $item['regular_commission_rate'] ?? 0.00) : 0.00;
+                $spotPct = $isEligible ? (float) ($item['spot_commission_rate'] ?? $item['spot_pct'] ?? 0.00) : 0.00;
+                $displayPct = $pct > 0 ? $pct : $spotPct;
+
+                DepositSchemeRankCommission::updateOrCreate(
+                    [
+                        'deposit_scheme_id' => $scheme->id,
+                        'rank_id' => $rankId,
+                        'payout_year' => $effectivePayoutYear,
+                    ],
+                    [
+                        'commission_percentage' => $displayPct,
+                        'is_eligible' => $isEligible,
+                    ]
+                );
+
+                $rank = $ranksById->get($rankId);
+                $yearRuleSpot = $effectivePayoutYear === 1 ? $spotPct : 0.00;
+
+                if ($effectivePayoutYear > 1 && $spotPct > 0) {
+                    $year1SpotRows[] = [
+                        'rank_id' => $rankId,
+                        'is_eligible' => true,
+                        'commission_percentage' => 0.00,
+                        'regular_commission_rate' => 0.00,
+                        'spot_commission_rate' => $spotPct,
+                        'payout_year' => 1,
+                    ];
+                }
+
+                $rankSnapshot[] = [
+                    'rank_id' => $rankId,
+                    'rank_name' => $rank?->name,
+                    'rank_code' => $rank?->code,
+                    'sort_order' => $rank?->sort_order,
+                    'is_eligible' => $isEligible,
+                    'commission_percentage' => $displayPct,
+                    'regular_commission_rate' => $pct,
+                    'spot_commission_rate' => $yearRuleSpot,
+                    'payout_year' => $effectivePayoutYear,
+                ];
+            }
+
+            $this->syncCommissionRules($scheme, $rankSnapshot, $userId);
+            $this->syncDynamicSchemeCommissionRules($scheme, array_merge($year1SpotRows, $rankSnapshot));
+
+            return $rankSnapshot;
+        }
+
+        $this->syncCommissionRules($scheme, $rankSnapshot, $userId);
+        $this->syncDynamicSchemeCommissionRules($scheme, $rankSnapshot);
+
+        return $rankSnapshot;
     }
 
     /**
@@ -51,63 +290,28 @@ class FdCommissionSchemeService
      */
     public function createScheme(array $schemeData, array $ranksData, ?int $userId = null): DepositScheme
     {
-        $payoutYear = max(1, min(50, (int) ($schemeData['payout_year'] ?? 1)));
         $userId = $userId ?? auth()->id();
-
-        // Calculate and validate total commission percentage
-        $totalCommission = $this->calculateTotalCommission($ranksData);
-
-        $yearsData = [];
-        if (! empty($schemeData['years_data'])) {
-            $yearsData = is_array($schemeData['years_data'])
-                ? $schemeData['years_data']
-                : json_decode($schemeData['years_data'], true);
-        }
-
-        if (! empty($yearsData) && is_array($yearsData)) {
-            $cumulativeTotal = 0.0;
-            foreach ($yearsData as $yr => $rows) {
-                if (! is_array($rows)) {
-                    continue;
-                }
-                $yearTotal = 0.0;
-                foreach ($rows as $item) {
-                    $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                    if ($isEligible) {
-                        $pct = (float) ($item['pct'] ?? $item['commission_percentage'] ?? 0.0);
-                        if ($pct < 0) {
-                            throw ValidationException::withMessages([
-                                'ranks' => 'Commission percentage cannot be negative.',
-                            ]);
-                        }
-                        $yearTotal += $pct;
-                        $cumulativeTotal += $pct;
-                    }
-                }
-                if ($yearTotal > 100.00) {
-                    throw ValidationException::withMessages([
-                        'ranks' => "Year {$yr} total commission percentage cannot exceed 100.00%.",
-                    ]);
-                }
-            }
-            $totalCommission = round($cumulativeTotal, 2);
-        }
-
-        if ($totalCommission > 100.00) {
-            throw ValidationException::withMessages([
-                'ranks' => 'The combined total commission percentage cannot exceed 100.00%.',
-            ]);
-        }
+        $resolved = $this->resolveCommissionPayload($schemeData, $ranksData);
+        $yearsData = $resolved['years_data'];
+        $totalCommission = $resolved['total_commission'];
 
         return DB::transaction(function () use ($schemeData, $ranksData, $totalCommission, $userId, $yearsData) {
             $schemeType = strtoupper(trim($schemeData['scheme_type'] ?? DepositScheme::TYPE_FD));
-            $schemeTypeModel = SchemeType::where('code', $schemeType)->first();
+            $schemeTypeModel = ! empty($schemeData['scheme_type_id'])
+                ? SchemeType::find((int) $schemeData['scheme_type_id'])
+                : SchemeType::where('code', $schemeType)->first();
 
             $collectionFreq = $schemeData['collection_frequency'] ?? match ($schemeType) {
                 DepositScheme::TYPE_RD => DepositScheme::FREQ_MONTHLY,
                 DepositScheme::TYPE_DD => DepositScheme::FREQ_DAILY,
                 default => DepositScheme::FREQ_ONE_TIME,
             };
+
+            $paymentFreq = strtolower(trim((string) ($schemeData['payment_frequency'] ?? $collectionFreq ?? 'one_time')));
+            $rawCommissionPayoutFreq = strtolower(trim((string) ($schemeData['commission_payout_frequency'] ?? '')));
+            $commissionPayoutFreq = $rawCommissionPayoutFreq !== ''
+                ? $rawCommissionPayoutFreq
+                : ((count($yearsData) > 1 && $paymentFreq === 'one_time') ? 'yearly' : $paymentFreq);
 
             $payoutFreq = $schemeData['interest_payout_frequency'] ?? match ($schemeType) {
                 'MIS' => DepositScheme::PAYOUT_MONTHLY,
@@ -123,20 +327,27 @@ class FdCommissionSchemeService
                     (string) ($schemeData['tenure_unit'] ?? DepositScheme::TENURE_MONTHS)
                 );
 
+            $isDouble = filter_var($schemeData['is_double'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                || $schemeType === DepositScheme::TYPE_DOUBLE;
+
             $scheme = DepositScheme::create([
                 'name' => trim($schemeData['name']),
                 'code' => $code,
                 'scheme_type_id' => $schemeTypeModel?->id,
                 'scheme_type' => $schemeType,
                 'description' => $schemeData['description'] ?? null,
-                'min_amount' => $schemeData['min_amount'] ?? 1000.00,
-                'max_amount' => $schemeData['max_amount'] ?? null,
+                'min_amount' => isset($schemeData['min_amount']) && $schemeData['min_amount'] !== '' ? (float) $schemeData['min_amount'] : 0.00,
+                'max_amount' => isset($schemeData['max_amount']) && $schemeData['max_amount'] !== '' ? (float) $schemeData['max_amount'] : null,
                 'tenure' => (int) $schemeData['tenure'],
                 'tenure_unit' => strtoupper(trim($schemeData['tenure_unit'] ?? DepositScheme::TENURE_MONTHS)),
-                'interest_rate' => $schemeData['interest_rate'],
+                'interest_rate' => $isDouble ? 0.00 : $schemeData['interest_rate'],
+                'is_double' => $isDouble,
                 'total_commission_percentage' => $totalCommission,
                 'promotion_target_percentage' => isset($schemeData['promotion_target_percentage']) && $schemeData['promotion_target_percentage'] !== '' ? (float) $schemeData['promotion_target_percentage'] : null,
                 'collection_frequency' => $collectionFreq,
+                'deposit_frequency' => $paymentFreq,
+                'payment_frequency' => $paymentFreq,
+                'commission_payout_frequency' => $commissionPayoutFreq,
                 'interest_payout_frequency' => $payoutFreq,
                 'senior_citizen_extra_rate' => isset($schemeData['senior_citizen_extra_rate']) && $schemeData['senior_citizen_extra_rate'] !== '' ? (float) $schemeData['senior_citizen_extra_rate'] : 0.00,
                 'lock_in_months' => $schemeData['lock_in_months'] ?? 0,
@@ -152,74 +363,7 @@ class FdCommissionSchemeService
                 $scheme->syncInterestRates($schemeData['tenure_rates'], $userId);
             }
 
-            // Save rank commission rules (year-specific or all submitted years)
-            if (! empty($yearsData) && is_array($yearsData)) {
-                $rankSnapshot = [];
-                foreach ($yearsData as $yr => $rows) {
-                    $yr = (int) $yr;
-                    if ($yr < 1 || $yr > 50) {
-                        continue;
-                    }
-                    foreach ($rows as $item) {
-                        $rankId = (int) $item['rank_id'];
-                        $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                        $pct = $isEligible ? (float) ($item['pct'] ?? $item['commission_percentage'] ?? 0.00) : 0.00;
-
-                        DepositSchemeRankCommission::create([
-                            'deposit_scheme_id' => $scheme->id,
-                            'rank_id' => $rankId,
-                            'commission_percentage' => $pct,
-                            'is_eligible' => $isEligible,
-                            'payout_year' => $yr,
-                        ]);
-
-                        $rank = AgentRank::find($rankId);
-                        $rankSnapshot[] = [
-                            'rank_id' => $rankId,
-                            'rank_name' => $rank?->name,
-                            'rank_code' => $rank?->code,
-                            'sort_order' => $rank?->sort_order,
-                            'is_eligible' => $isEligible,
-                            'commission_percentage' => $pct,
-                            'payout_year' => $yr,
-                        ];
-                    }
-                }
-                $this->syncCommissionRules($scheme, $rankSnapshot, $userId);
-            } else {
-                $effectivePayoutYear = ! empty($schemeData['payout_year'])
-                    ? (int) $schemeData['payout_year']
-                    : max(1, $scheme->getTenureInYears());
-
-                $rankSnapshot = [];
-                foreach ($ranksData as $item) {
-                    $rankId = (int) $item['rank_id'];
-                    $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                    $pct = $isEligible ? (float) ($item['commission_percentage'] ?? 0.00) : 0.00;
-
-                    DepositSchemeRankCommission::create([
-                        'deposit_scheme_id' => $scheme->id,
-                        'rank_id' => $rankId,
-                        'commission_percentage' => $pct,
-                        'is_eligible' => $isEligible,
-                        'payout_year' => $effectivePayoutYear,
-                    ]);
-
-                    $rank = AgentRank::find($rankId);
-                    $rankSnapshot[] = [
-                        'rank_id' => $rankId,
-                        'rank_name' => $rank?->name,
-                        'rank_code' => $rank?->code,
-                        'sort_order' => $rank?->sort_order,
-                        'is_eligible' => $isEligible,
-                        'commission_percentage' => $pct,
-                        'payout_year' => $effectivePayoutYear,
-                    ];
-                }
-
-                // Sync with CommissionRules for calculation integration
-                $this->syncCommissionRules($scheme, $rankSnapshot, $userId);
-            }
+            $rankSnapshot = $this->persistSchemeRankCommissions($scheme, $schemeData, $ranksData, $yearsData, $userId, false);
 
             // Record configuration history
             DepositSchemeCommissionHistory::create([
@@ -235,6 +379,7 @@ class FdCommissionSchemeService
                     'senior_citizen_extra_rate' => $scheme->senior_citizen_extra_rate,
                     'tenure' => $scheme->tenure,
                     'tenure_unit' => $scheme->tenure_unit,
+                    'commission_payout_frequency' => $scheme->commission_payout_frequency,
                     'status' => $scheme->status,
                     'total_commission_percentage' => $totalCommission,
                     'promotion_target_percentage' => $scheme->promotion_target_percentage,
@@ -246,12 +391,13 @@ class FdCommissionSchemeService
             // System Audit Log
             AuditLog::record(
                 event: 'fd_scheme_created',
-                description: "Created FD Scheme [{$scheme->name}] ({$scheme->code}) with {$scheme->interest_rate}% interest, {$scheme->tenure} {$scheme->tenure_unit} tenure, and {$totalCommission}% total commission.",
+                description: "Created FD Scheme [{$scheme->name}] ({$scheme->code}) with {$scheme->interest_rate}% interest, {$scheme->tenure} {$scheme->tenure_unit} tenure, {$commissionPayoutFreq} commission payout, and {$totalCommission}% total commission.",
                 auditable: $scheme,
                 newValues: [
                     'name' => $scheme->name,
                     'code' => $scheme->code,
                     'interest_rate' => $scheme->interest_rate,
+                    'commission_payout_frequency' => $commissionPayoutFreq,
                     'total_commission_percentage' => $totalCommission,
                     'ranks_count' => count($rankSnapshot),
                 ]
@@ -274,51 +420,9 @@ class FdCommissionSchemeService
         ?int $userId = null
     ): DepositScheme {
         $userId = $userId ?? auth()->id();
-        $payoutYear = max(1, min(50, (int) ($schemeData['payout_year'] ?? 1)));
-
-        $totalCommission = $this->calculateTotalCommission($ranksData);
-
-        $yearsData = [];
-        if (! empty($schemeData['years_data'])) {
-            $yearsData = is_array($schemeData['years_data'])
-                ? $schemeData['years_data']
-                : json_decode($schemeData['years_data'], true);
-        }
-
-        if (! empty($yearsData) && is_array($yearsData)) {
-            $cumulativeTotal = 0.0;
-            foreach ($yearsData as $yr => $rows) {
-                if (! is_array($rows)) {
-                    continue;
-                }
-                $yearTotal = 0.0;
-                foreach ($rows as $item) {
-                    $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                    if ($isEligible) {
-                        $pct = (float) ($item['pct'] ?? $item['commission_percentage'] ?? 0.0);
-                        if ($pct < 0) {
-                            throw ValidationException::withMessages([
-                                'ranks' => 'Commission percentage cannot be negative.',
-                            ]);
-                        }
-                        $yearTotal += $pct;
-                        $cumulativeTotal += $pct;
-                    }
-                }
-                if ($yearTotal > 100.00) {
-                    throw ValidationException::withMessages([
-                        'ranks' => "Year {$yr} total commission percentage cannot exceed 100.00%.",
-                    ]);
-                }
-            }
-            $totalCommission = round($cumulativeTotal, 2);
-        }
-
-        if ($totalCommission > 100.00) {
-            throw ValidationException::withMessages([
-                'ranks' => 'The combined total commission percentage cannot exceed 100.00%.',
-            ]);
-        }
+        $resolved = $this->resolveCommissionPayload($schemeData, $ranksData);
+        $yearsData = $resolved['years_data'];
+        $totalCommission = $resolved['total_commission'];
 
         return DB::transaction(function () use ($scheme, $schemeData, $ranksData, $totalCommission, $notes, $userId, $yearsData) {
             $oldValues = [
@@ -330,6 +434,7 @@ class FdCommissionSchemeService
                 'tenure_unit' => $scheme->tenure_unit,
                 'min_amount' => $scheme->min_amount,
                 'max_amount' => $scheme->max_amount,
+                'commission_payout_frequency' => $scheme->commission_payout_frequency,
                 'status' => $scheme->status,
                 'total_commission_percentage' => $scheme->total_commission_percentage,
                 'promotion_target_percentage' => $scheme->promotion_target_percentage,
@@ -337,7 +442,14 @@ class FdCommissionSchemeService
             ];
 
             $schemeType = strtoupper(trim($schemeData['scheme_type'] ?? $scheme->scheme_type ?? DepositScheme::TYPE_FD));
-            $schemeTypeModel = SchemeType::where('code', $schemeType)->first();
+            $existingSchemeType = strtoupper(trim((string) ($scheme->scheme_type ?? '')));
+            if (! empty($schemeData['scheme_type_id'])) {
+                $schemeTypeModel = SchemeType::find((int) $schemeData['scheme_type_id']);
+            } elseif ($schemeType !== $existingSchemeType || empty($scheme->scheme_type_id)) {
+                $schemeTypeModel = SchemeType::where('code', $schemeType)->first();
+            } else {
+                $schemeTypeModel = SchemeType::find($scheme->scheme_type_id);
+            }
 
             $collectionFreq = $schemeData['collection_frequency'] ?? $scheme->collection_frequency ?? match ($schemeType) {
                 DepositScheme::TYPE_RD => DepositScheme::FREQ_MONTHLY,
@@ -346,22 +458,48 @@ class FdCommissionSchemeService
             };
 
             $payoutFreq = $schemeData['interest_payout_frequency'] ?? $scheme->interest_payout_frequency ?? DepositScheme::PAYOUT_AT_MATURITY;
+            $paymentFreq = strtolower(trim((string) ($schemeData['payment_frequency'] ?? $collectionFreq ?? $scheme->payment_frequency ?? 'one_time')));
+            $rawCommissionPayoutFreq = strtolower(trim((string) ($schemeData['commission_payout_frequency'] ?? '')));
+            $commissionPayoutFreq = $rawCommissionPayoutFreq !== ''
+                ? $rawCommissionPayoutFreq
+                : strtolower(trim((string) ($scheme->commission_payout_frequency ?: ((count($yearsData) > 1 && $paymentFreq === 'one_time') ? 'yearly' : $paymentFreq))));
+            if ($commissionPayoutFreq === 'one_time' && count($yearsData) > 1 && $paymentFreq === 'one_time' && $rawCommissionPayoutFreq === '') {
+                $commissionPayoutFreq = 'yearly';
+            }
+
+            $isDouble = array_key_exists('is_double', $schemeData)
+                ? filter_var($schemeData['is_double'], FILTER_VALIDATE_BOOLEAN)
+                : ($scheme->is_double || $schemeType === DepositScheme::TYPE_DOUBLE);
+
+            $description = array_key_exists('description', $schemeData)
+                ? ($schemeData['description'] !== null && trim((string) $schemeData['description']) !== '' ? $schemeData['description'] : null)
+                : $scheme->description;
+            $minAmount = array_key_exists('min_amount', $schemeData)
+                ? ($schemeData['min_amount'] !== null && $schemeData['min_amount'] !== '' ? (float) $schemeData['min_amount'] : 0.00)
+                : $scheme->min_amount;
+            $maxAmount = array_key_exists('max_amount', $schemeData)
+                ? ($schemeData['max_amount'] !== null && $schemeData['max_amount'] !== '' ? (float) $schemeData['max_amount'] : null)
+                : $scheme->max_amount;
 
             $scheme->update([
                 'name' => trim($schemeData['name']),
                 'code' => ! empty($schemeData['code']) ? trim($schemeData['code']) : $scheme->code,
                 'scheme_type_id' => $schemeTypeModel?->id ?? $scheme->scheme_type_id,
                 'scheme_type' => $schemeType,
-                'description' => $schemeData['description'] ?? $scheme->description,
-                'min_amount' => $schemeData['min_amount'] ?? $scheme->min_amount,
-                'max_amount' => $schemeData['max_amount'] ?? $scheme->max_amount,
+                'description' => $description,
+                'min_amount' => $minAmount,
+                'max_amount' => $maxAmount,
                 'tenure' => (int) $schemeData['tenure'],
                 'tenure_unit' => strtoupper(trim($schemeData['tenure_unit'] ?? $scheme->tenure_unit)),
-                'interest_rate' => $schemeData['interest_rate'],
+                'interest_rate' => $isDouble ? 0.00 : $schemeData['interest_rate'],
+                'is_double' => $isDouble,
                 'senior_citizen_extra_rate' => array_key_exists('senior_citizen_extra_rate', $schemeData)
                     ? ($schemeData['senior_citizen_extra_rate'] !== '' && $schemeData['senior_citizen_extra_rate'] !== null ? (float) $schemeData['senior_citizen_extra_rate'] : 0.00)
                     : $scheme->senior_citizen_extra_rate,
                 'collection_frequency' => $collectionFreq,
+                'deposit_frequency' => $paymentFreq,
+                'payment_frequency' => $paymentFreq,
+                'commission_payout_frequency' => $commissionPayoutFreq,
                 'interest_payout_frequency' => $payoutFreq,
                 'total_commission_percentage' => $totalCommission,
                 'promotion_target_percentage' => array_key_exists('promotion_target_percentage', $schemeData)
@@ -384,98 +522,7 @@ class FdCommissionSchemeService
                 }
             }
 
-            // Update or create rank commissions (year-specific or all submitted years)
-            if (! empty($yearsData) && is_array($yearsData)) {
-                $rankSnapshot = [];
-                $submittedYears = [];
-                foreach ($yearsData as $yr => $rows) {
-                    $yr = (int) $yr;
-                    if ($yr < 1 || $yr > 50) {
-                        continue;
-                    }
-                    $submittedYears[] = $yr;
-
-                    foreach ($rows as $item) {
-                        $rankId = (int) $item['rank_id'];
-                        $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                        $pct = $isEligible ? (float) ($item['pct'] ?? $item['commission_percentage'] ?? 0.00) : 0.00;
-
-                        DepositSchemeRankCommission::updateOrCreate(
-                            [
-                                'deposit_scheme_id' => $scheme->id,
-                                'rank_id' => $rankId,
-                                'payout_year' => $yr,
-                            ],
-                            [
-                                'commission_percentage' => $pct,
-                                'is_eligible' => $isEligible,
-                            ]
-                        );
-
-                        $rank = AgentRank::find($rankId);
-                        $rankSnapshot[] = [
-                            'rank_id' => $rankId,
-                            'rank_name' => $rank?->name,
-                            'rank_code' => $rank?->code,
-                            'sort_order' => $rank?->sort_order,
-                            'is_eligible' => $isEligible,
-                            'commission_percentage' => $pct,
-                            'payout_year' => $yr,
-                        ];
-                    }
-                }
-
-                if (! empty($submittedYears)) {
-                    DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
-                        ->whereNotIn('payout_year', $submittedYears)
-                        ->delete();
-                }
-
-                // Sync with CommissionRules
-                $this->syncCommissionRules($scheme, $rankSnapshot, $userId);
-            } else {
-                $effectivePayoutYear = ! empty($schemeData['payout_year'])
-                    ? (int) $schemeData['payout_year']
-                    : max(1, $scheme->getTenureInYears());
-
-                // Remove rank rules from other payout years for this scheme
-                DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
-                    ->where('payout_year', '!=', $effectivePayoutYear)
-                    ->delete();
-
-                $rankSnapshot = [];
-                foreach ($ranksData as $item) {
-                    $rankId = (int) $item['rank_id'];
-                    $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                    $pct = $isEligible ? (float) ($item['commission_percentage'] ?? 0.00) : 0.00;
-
-                    DepositSchemeRankCommission::updateOrCreate(
-                        [
-                            'deposit_scheme_id' => $scheme->id,
-                            'rank_id' => $rankId,
-                            'payout_year' => $effectivePayoutYear,
-                        ],
-                        [
-                            'commission_percentage' => $pct,
-                            'is_eligible' => $isEligible,
-                        ]
-                    );
-
-                    $rank = AgentRank::find($rankId);
-                    $rankSnapshot[] = [
-                        'rank_id' => $rankId,
-                        'rank_name' => $rank?->name,
-                        'rank_code' => $rank?->code,
-                        'sort_order' => $rank?->sort_order,
-                        'is_eligible' => $isEligible,
-                        'commission_percentage' => $pct,
-                        'payout_year' => $effectivePayoutYear,
-                    ];
-                }
-
-                // Sync with CommissionRules
-                $this->syncCommissionRules($scheme, $rankSnapshot, $userId);
-            }
+            $rankSnapshot = $this->persistSchemeRankCommissions($scheme, $schemeData, $ranksData, $yearsData, $userId, true);
 
             $newValues = [
                 'name' => $scheme->name,
@@ -486,6 +533,7 @@ class FdCommissionSchemeService
                 'tenure_unit' => $scheme->tenure_unit,
                 'min_amount' => $scheme->min_amount,
                 'max_amount' => $scheme->max_amount,
+                'commission_payout_frequency' => $scheme->commission_payout_frequency,
                 'status' => $scheme->status,
                 'total_commission_percentage' => $totalCommission,
                 'promotion_target_percentage' => $scheme->promotion_target_percentage,
@@ -532,9 +580,13 @@ class FdCommissionSchemeService
 
             $scheme->update(['status' => $newStatus]);
 
-            // Also toggle corresponding CommissionRules
+            // Also toggle corresponding CommissionRules and SchemeCommissionRules
             CommissionRule::where('deposit_scheme_id', $scheme->id)->update([
                 'status' => $newStatus === DepositScheme::STATUS_ACTIVE ? CommissionRule::STATUS_ACTIVE : CommissionRule::STATUS_INACTIVE,
+            ]);
+
+            SchemeCommissionRule::where('deposit_scheme_id', $scheme->id)->update([
+                'is_active' => $newStatus === DepositScheme::STATUS_ACTIVE,
             ]);
 
             // Record configuration history
@@ -638,6 +690,7 @@ class FdCommissionSchemeService
 
             // Soft-delete or remove associated commission rules
             CommissionRule::where('deposit_scheme_id', $scheme->id)->delete();
+            SchemeCommissionRule::where('deposit_scheme_id', $scheme->id)->delete();
 
             // Delete scheme
             $scheme->delete();
@@ -739,6 +792,45 @@ class FdCommissionSchemeService
             CommissionRule::where('deposit_scheme_id', $scheme->id)
                 ->whereNotIn('id', $syncedRuleIds)
                 ->update(['status' => CommissionRule::STATUS_INACTIVE]);
+        }
+    }
+
+    /**
+     * Synchronize dynamic scheme commission rules (Spot and Regular) into scheme_commission_rules table.
+     */
+    public function syncDynamicSchemeCommissionRules(DepositScheme $scheme, array $rankRules): void
+    {
+        $tenureMonths = $scheme->getTenureInMonths();
+        $schemeActive = ($scheme->status === DepositScheme::STATUS_ACTIVE);
+        $syncedIds = [];
+
+        foreach ($rankRules as $item) {
+            $rankId = (int) $item['rank_id'];
+            $yr = (int) ($item['payout_year'] ?? 1);
+            $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $regularRate = (float) ($item['regular_commission_rate'] ?? $item['commission_percentage'] ?? 0.00);
+            $spotRate = (float) ($item['spot_commission_rate'] ?? 0.00);
+
+            $rule = SchemeCommissionRule::updateOrCreate(
+                [
+                    'deposit_scheme_id' => $scheme->id,
+                    'rank_id' => $rankId,
+                    'year_number' => $yr,
+                ],
+                [
+                    'tenure_months' => $tenureMonths,
+                    'spot_commission_rate' => $spotRate,
+                    'regular_commission_rate' => $regularRate,
+                    'is_active' => $isEligible && $schemeActive,
+                ]
+            );
+            $syncedIds[] = $rule->id;
+        }
+
+        if (! empty($syncedIds)) {
+            SchemeCommissionRule::where('deposit_scheme_id', $scheme->id)
+                ->whereNotIn('id', $syncedIds)
+                ->delete();
         }
     }
 

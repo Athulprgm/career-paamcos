@@ -11,14 +11,18 @@ use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\DepositScheme;
 use App\Models\Lead;
+use App\Services\AgentNotificationService;
 use App\Services\CareerPerformanceService;
+use App\Services\CollectionAssignmentService;
 use App\Services\CommissionService;
+use App\Services\PromotionTargetService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class DepositController extends Controller
@@ -122,6 +126,11 @@ class DepositController extends Controller
             } elseif ($request->filled('branch_id')) {
                 $query->where('branch_id', $request->branch_id);
             }
+
+            // Agent filter
+            if ($request->filled('agent_id')) {
+                $query->where('agent_id', (int) $request->agent_id);
+            }
         }
 
         // Search term
@@ -155,7 +164,7 @@ class DepositController extends Controller
             : Branch::active()->orderBy('name')->get();
 
         // Agents for dropdown
-        $agentQuery = Agent::active()->with(['rank', 'careerLevel'])->orderBy('name');
+        $agentQuery = Agent::normalAgents()->active()->with(['rank', 'careerLevel'])->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentQuery->where(function ($q) use ($restrictedBranchId) {
                 $q->where('branch_id', $restrictedBranchId)
@@ -248,7 +257,7 @@ class DepositController extends Controller
             : Branch::active()->orderBy('name')->get();
 
         // Active Agents (structural branch restriction: free-field agents with null branch are accessible across branches)
-        $agentQuery = Agent::where('status', 'active')->with(['branch', 'rank'])->orderBy('name');
+        $agentQuery = Agent::normalAgents()->where('status', 'active')->with(['branch', 'rank'])->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentQuery->where(function ($q) use ($restrictedBranchId) {
                 $q->where('branch_id', $restrictedBranchId)
@@ -417,6 +426,7 @@ class DepositController extends Controller
             'lead_id' => ['nullable', 'integer', 'exists:leads,id'],
             'manual_customer_name' => ['nullable', 'string', 'max:255'],
             'manual_customer_mobile' => ['nullable', 'string', 'max:20'],
+            'manual_customer_email' => ['nullable', 'email', 'max:255'],
             'branch_id' => ['nullable', 'integer', 'exists:branches,id'],
             'agent_id' => ['nullable', 'integer', 'exists:agents,id'],
             'deposit_scheme_id' => ['required', 'integer', 'exists:deposit_schemes,id'],
@@ -623,7 +633,7 @@ class DepositController extends Controller
         }
 
         // 8. Create Customer (if new) and Deposit atomically inside transaction
-        [$deposit, $commission] = DB::transaction(function () use ($validated, $customer, $lead, $agent, $scheme, $startDate, $tenure, $tenureUnit, $interestRate, $depositInterestRateId, $maturityDate, $maturityAmount, $initialStatus, $isDouble, $isSeniorCitizen, $payoutFrequency, $isKsp, $kspProjection) {
+        [$deposit, $commission, $convertedLead] = DB::transaction(function () use ($validated, $customer, $lead, $agent, $scheme, $startDate, $tenure, $tenureUnit, $interestRate, $depositInterestRateId, $maturityDate, $maturityAmount, $initialStatus, $isDouble, $isSeniorCitizen, $payoutFrequency, $isKsp, $kspProjection) {
             if (! $customer) {
                 $customer = $this->createDepositCustomer($validated, $lead, $agent);
             }
@@ -641,13 +651,18 @@ class DepositController extends Controller
                     ->first();
             }
 
+            $convertedLead = null;
             if ($lead) {
+                $wasConverted = $lead->status === Lead::STATUS_CONVERTED;
                 $validated['lead_id'] = $lead->id;
                 $lead->update([
                     'status' => Lead::STATUS_CONVERTED,
                     'converted_customer_id' => $customer->id,
                     'converted_at' => $lead->converted_at ?? now(),
                 ]);
+                if (! $wasConverted) {
+                    $convertedLead = $lead->fresh();
+                }
             }
             $depositNumber = ! empty($validated['deposit_number'])
                 ? trim($validated['deposit_number'])
@@ -705,19 +720,23 @@ class DepositController extends Controller
                 amount: (float) $deposit->amount
             );
 
-            // Generate initial collection schedule if deposit is immediately active
-            if ($initialStatus === Deposit::STATUS_ACTIVE && $deposit->collections()->count() === 0) {
-                DepositCollection::create([
-                    'deposit_id' => $deposit->id,
-                    'customer_id' => $deposit->customer_id,
-                    'branch_id' => $deposit->branch_id,
-                    'agent_id' => $deposit->agent_id,
-                    'installment_number' => 1,
-                    'due_date' => $deposit->start_date ?? now()->toDateString(),
-                    'due_amount' => $deposit->amount,
-                    'paid_amount' => 0.00,
-                    'status' => DepositCollection::STATUS_DUE,
-                ]);
+            // Generate initial collection schedule and sync collection assignment if deposit is immediately active
+            if ($initialStatus === Deposit::STATUS_ACTIVE) {
+                if ($deposit->collections()->count() === 0) {
+                    DepositCollection::create([
+                        'deposit_id' => $deposit->id,
+                        'customer_id' => $deposit->customer_id,
+                        'branch_id' => $deposit->branch_id,
+                        'agent_id' => $deposit->agent_id,
+                        'installment_number' => 1,
+                        'due_date' => $deposit->start_date ?? now()->toDateString(),
+                        'due_amount' => $deposit->amount,
+                        'paid_amount' => 0.00,
+                        'status' => DepositCollection::STATUS_DUE,
+                    ]);
+                }
+
+                app(CollectionAssignmentService::class)->syncDepositAgentAssignment($deposit, auth()->user());
             }
 
             // Automatic Commission Calculation based on existing commission rules
@@ -725,10 +744,12 @@ class DepositController extends Controller
             try {
                 $commission = app(CommissionService::class)->calculateAndCreateForDeposit($deposit, auth()->user());
             } catch (\Exception $e) {
-                // Non-blocking
+                Log::warning("Deposit commission calculation error for {$deposit->deposit_number}: {$e->getMessage()}", [
+                    'exception' => $e,
+                ]);
             }
 
-            return [$deposit, $commission];
+            return [$deposit, $commission, $convertedLead];
         });
 
         $totalCommissionAmount = $commission instanceof Collection
@@ -745,6 +766,25 @@ class DepositController extends Controller
 
         // Reload updated attributes/agent before checking promotion eligibility
         $deposit->refresh();
+
+        try {
+            $notificationService = app(AgentNotificationService::class);
+            if ($convertedLead) {
+                $notificationService->notifyLeadConverted($convertedLead, $deposit);
+            }
+            $notificationService->notifyDepositEvent($deposit, 'created');
+        } catch (\Throwable $e) {
+            Log::warning("Deposit creation notification error for {$deposit->deposit_number}: {$e->getMessage()}");
+        }
+
+        // Record promotion target contribution (independent from commissions)
+        if (in_array($deposit->status, [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED], true)) {
+            try {
+                app(PromotionTargetService::class)->recordContributionForDeposit($deposit, auth()->user());
+            } catch (\Throwable $e) {
+                Log::warning("Promotion contribution error on deposit store {$deposit->deposit_number}: {$e->getMessage()}");
+            }
+        }
 
         // Automatically promote agent and upline if promotional targets are complete
         if ($deposit->agent && in_array($deposit->status, [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED], true)) {
@@ -789,7 +829,7 @@ class DepositController extends Controller
             : Branch::active()->orderBy('name')->get();
 
         // Active Agents
-        $agentQuery = Agent::where('status', 'active')->with(['branch', 'rank'])->orderBy('name');
+        $agentQuery = Agent::normalAgents()->where('status', 'active')->with(['branch', 'rank'])->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentQuery->where(function ($q) use ($restrictedBranchId) {
                 $q->where('branch_id', $restrictedBranchId)
@@ -928,23 +968,34 @@ class DepositController extends Controller
             $isSeniorCitizen = $request->boolean('is_senior_citizen')
                 || (! empty($deposit->customer?->date_of_birth) && Carbon::parse($deposit->customer->date_of_birth)->age >= 60);
 
-            // Check interest rate matching tenure
+            // Exact rate lookup: verify against configured date-effective multi-year tiers
             $depositInterestRateId = null;
-            $baseRate = (float) ($scheme->interest_rate ?? 0.00);
-            $seniorExtra = (float) ($scheme->senior_citizen_extra_rate ?? 0.00);
+            $matchingRate = $scheme->findInterestRateRecord($tenure, $tenureUnit, $startDate);
 
-            $matchingRate = $scheme->activeInterestRates
-                ->where('tenure', $tenure)
-                ->where('tenure_unit', $tenureUnit)
-                ->first();
+            $termsModified = (int) $deposit->deposit_scheme_id !== (int) $scheme->id
+                || (int) $deposit->tenure !== $tenure
+                || strtoupper(trim((string) $deposit->tenure_unit)) !== $tenureUnit
+                || $deposit->start_date?->format('Y-m-d') !== $startDate->format('Y-m-d');
 
-            if ($matchingRate) {
-                $depositInterestRateId = $matchingRate->id;
-                $baseRate = (float) $matchingRate->interest_rate;
-                $tierSeniorExtra = (float) ($matchingRate->senior_citizen_extra_rate ?? 0.00);
-                if ($tierSeniorExtra > 0) {
-                    $seniorExtra = $tierSeniorExtra;
+            if ($scheme->hasConfiguredTenureRates()) {
+                if ($matchingRate) {
+                    $depositInterestRateId = $matchingRate->id;
+                    $baseRate = (float) $matchingRate->interest_rate;
+                    $seniorExtra = (float) ($matchingRate->senior_citizen_extra_rate ?? 0.00);
+                    if ($seniorExtra <= 0 && (float) ($scheme->senior_citizen_extra_rate ?? 0.00) > 0) {
+                        $seniorExtra = (float) $scheme->senior_citizen_extra_rate;
+                    }
+                } elseif ($termsModified) {
+                    throw ValidationException::withMessages([
+                        'tenure' => "No active interest rate configuration exists for scheme '{$scheme->name}' with duration {$tenure} {$tenureUnit} on {$startDate->format('Y-m-d')}. Please select an eligible duration.",
+                    ]);
+                } else {
+                    $baseRate = (float) ($deposit->interest_rate ?? $scheme->interest_rate ?? 0.00);
+                    $seniorExtra = (float) ($scheme->senior_citizen_extra_rate ?? 0.00);
                 }
+            } else {
+                $baseRate = (float) ($scheme->interest_rate ?? 0.00);
+                $seniorExtra = (float) ($scheme->senior_citizen_extra_rate ?? 0.00);
             }
 
             $interestRate = round($baseRate + ($isSeniorCitizen ? $seniorExtra : 0.00), 2);
@@ -1002,6 +1053,7 @@ class DepositController extends Controller
                 'deposit_scheme_id' => $scheme->id,
                 'deposit_interest_rate_id' => $depositInterestRateId,
                 'deposit_type' => $scheme->scheme_type ?? $lockedDeposit->deposit_type,
+                'collection_frequency' => $scheme->collection_frequency ?? $lockedDeposit->collection_frequency,
                 'amount' => $validated['amount'],
                 'start_date' => $startDate->format('Y-m-d'),
                 'deposit_date' => $depositDate,
@@ -1034,6 +1086,20 @@ class DepositController extends Controller
                 $firstDueColl->update(['due_amount' => $validated['amount']]);
             }
 
+            if ((int) ($oldValues['agent_id'] ?? 0) !== (int) $validated['agent_id']) {
+                $lockedDeposit->collections()
+                    ->where('status', DepositCollection::STATUS_DUE)
+                    ->update(['agent_id' => $validated['agent_id']]);
+            }
+
+            if ($lockedDeposit->status === Deposit::STATUS_ACTIVE) {
+                app(CollectionAssignmentService::class)->syncDepositAgentAssignment(
+                    $lockedDeposit,
+                    auth()->user(),
+                    reassignIfChanged: (int) ($oldValues['agent_id'] ?? 0) !== (int) $validated['agent_id']
+                );
+            }
+
             AuditLog::record(
                 event: 'deposit_updated',
                 description: "Updated deposit [{$lockedDeposit->deposit_number}] terms. Amount: ₹".number_format($lockedDeposit->amount, 2).", Tenure: {$tenure} {$tenureUnit}, Rate: {$interestRate}%.",
@@ -1057,8 +1123,31 @@ class DepositController extends Controller
                 );
             }
 
-            return $newComms;
+            $newlyConvertedLead = null;
+            if (! empty($validated['lead_id'])) {
+                $linkedLead = Lead::find($validated['lead_id']);
+                if ($linkedLead && $linkedLead->status !== Lead::STATUS_CONVERTED) {
+                    $linkedLead->update([
+                        'status' => Lead::STATUS_CONVERTED,
+                        'converted_customer_id' => $lockedDeposit->customer_id,
+                        'converted_at' => $linkedLead->converted_at ?? now(),
+                    ]);
+                    $newlyConvertedLead = $linkedLead->fresh();
+                }
+            }
+
+            return [$newComms, $newlyConvertedLead];
         });
+
+        [$recalculatedCommissions, $newlyConvertedLead] = $recalculatedCommissions;
+
+        if ($newlyConvertedLead) {
+            try {
+                app(AgentNotificationService::class)->notifyLeadConverted($newlyConvertedLead, $deposit->fresh());
+            } catch (\Throwable $e) {
+                Log::warning("Deposit update lead conversion notification error: {$e->getMessage()}");
+            }
+        }
 
         $commMsg = '';
         if ($recalculatedCommissions instanceof Collection && $recalculatedCommissions->isNotEmpty()) {
@@ -1068,6 +1157,13 @@ class DepositController extends Controller
 
         // Reload updated attributes/agent before checking promotion eligibility
         $deposit->refresh();
+
+        // Refresh promotion target contribution (independent from commissions)
+        try {
+            app(PromotionTargetService::class)->recordContributionForDeposit($deposit, auth()->user());
+        } catch (\Throwable $e) {
+            Log::warning("Promotion contribution sync error on deposit update {$deposit->deposit_number}: {$e->getMessage()}");
+        }
 
         // Automatically promote agent and upline if promotional targets are complete
         if ($deposit->agent && in_array($deposit->status, [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED], true)) {
@@ -1092,16 +1188,23 @@ class DepositController extends Controller
         $deposit->load([
             'branch',
             'customer',
-            'lead',
+            'lead.agent.rank',
+            'lead.branch',
             'agent.rank',
-            'scheme',
+            'scheme.schemeType',
             'creator',
+            'verifier',
             'approver',
             'rejecter',
             'closer',
-            'collections',
+            'collections.collector',
+            'collections.verifier',
             'commissions.rule',
             'commissions.approver',
+            'commissions.agent.rank',
+            'commissions.sourceAgent.rank',
+            'commissions.originalRank',
+            'commissions.lead',
             'auditLogs.user',
         ]);
 
@@ -1156,9 +1259,23 @@ class DepositController extends Controller
             try {
                 app(CommissionService::class)->calculateAndCreateForDeposit($deposit, auth()->user());
             } catch (\Exception $e) {
-                // Non-blocking
+                Log::warning("Deposit approval commission calculation error for {$deposit->deposit_number}: {$e->getMessage()}");
             }
+
+            app(CollectionAssignmentService::class)->syncDepositAgentAssignment($deposit->fresh(), auth()->user());
         });
+
+        try {
+            app(AgentNotificationService::class)->notifyDepositEvent($deposit->fresh(), 'approved');
+        } catch (\Throwable $e) {
+            Log::warning("Deposit approve notification error: {$e->getMessage()}");
+        }
+
+        try {
+            app(PromotionTargetService::class)->recordContributionForDeposit($deposit->fresh(), auth()->user());
+        } catch (\Throwable $e) {
+            Log::warning("Promotion contribution error on deposit approve {$deposit->deposit_number}: {$e->getMessage()}");
+        }
 
         // Automatically promote agent and upline if promotional targets are complete
         try {
@@ -1214,6 +1331,12 @@ class DepositController extends Controller
             );
         });
 
+        try {
+            app(AgentNotificationService::class)->notifyDepositEvent($deposit->fresh(), 'verified');
+        } catch (\Throwable $e) {
+            Log::warning("Deposit verify notification error: {$e->getMessage()}");
+        }
+
         return redirect()->back()
             ->with('success', "Deposit '{$deposit->deposit_number}' verified successfully and forwarded for final approval.");
     }
@@ -1260,6 +1383,12 @@ class DepositController extends Controller
                 amount: (float) $deposit->amount
             );
         });
+
+        try {
+            app(AgentNotificationService::class)->notifyDepositEvent($deposit->fresh(), 'returned', $validated['remarks']);
+        } catch (\Throwable $e) {
+            Log::warning("Deposit return notification error: {$e->getMessage()}");
+        }
 
         return redirect()->back()
             ->with('success', "Deposit '{$deposit->deposit_number}' returned for correction.");
@@ -1313,6 +1442,18 @@ class DepositController extends Controller
             app(CommissionService::class)->cancelOrReverseForDeposit($deposit, $validated['rejection_reason'], auth()->user());
         });
 
+        try {
+            app(AgentNotificationService::class)->notifyDepositEvent($deposit->fresh(), 'rejected', $validated['rejection_reason']);
+        } catch (\Throwable $e) {
+            Log::warning("Deposit reject notification error: {$e->getMessage()}");
+        }
+
+        try {
+            app(PromotionTargetService::class)->reverseDepositContributions($deposit->fresh(), $validated['rejection_reason'], auth()->user());
+        } catch (\Throwable $e) {
+            Log::warning("Promotion contribution reversal error on deposit reject {$deposit->deposit_number}: {$e->getMessage()}");
+        }
+
         return redirect()->back()
             ->with('success', "Deposit '{$deposit->deposit_number}' has been REJECTED.");
     }
@@ -1364,9 +1505,23 @@ class DepositController extends Controller
             try {
                 app(CommissionService::class)->calculateAndCreateForDeposit($deposit, auth()->user());
             } catch (\Exception $e) {
-                // Non-blocking
+                Log::warning("Deposit approval commission calculation error for {$deposit->deposit_number}: {$e->getMessage()}");
             }
+
+            app(CollectionAssignmentService::class)->syncDepositAgentAssignment($deposit->fresh(), auth()->user());
         });
+
+        try {
+            app(AgentNotificationService::class)->notifyDepositEvent($deposit->fresh(), 'activated');
+        } catch (\Throwable $e) {
+            Log::warning("Deposit activate notification error: {$e->getMessage()}");
+        }
+
+        try {
+            app(PromotionTargetService::class)->recordContributionForDeposit($deposit->fresh(), auth()->user());
+        } catch (\Throwable $e) {
+            Log::warning("Promotion contribution error on deposit activate {$deposit->deposit_number}: {$e->getMessage()}");
+        }
 
         // Automatically promote agent and upline if promotional targets are complete
         try {
@@ -1409,6 +1564,12 @@ class DepositController extends Controller
                 amount: (float) $deposit->amount
             );
         });
+
+        try {
+            app(AgentNotificationService::class)->notifyDepositEvent($deposit->fresh(), 'matured');
+        } catch (\Throwable $e) {
+            Log::warning("Deposit mature notification error: {$e->getMessage()}");
+        }
 
         return redirect()->back()
             ->with('success', "Deposit '{$deposit->deposit_number}' is now MATURED.");
@@ -1467,6 +1628,24 @@ class DepositController extends Controller
                 amount: (float) ($prematureDetails['payout_amount'] ?? $deposit->amount)
             );
         });
+
+        try {
+            app(AgentNotificationService::class)->notifyDepositEvent($deposit->fresh(), 'closed');
+        } catch (\Throwable $e) {
+            Log::warning("Deposit close notification error: {$e->getMessage()}");
+        }
+
+        if ($prematureDetails && ! empty($prematureDetails['is_premature'])) {
+            try {
+                app(PromotionTargetService::class)->reverseDepositContributions(
+                    $deposit->fresh(),
+                    'Premature deposit closure / cancellation',
+                    auth()->user()
+                );
+            } catch (\Throwable $e) {
+                Log::warning("Promotion contribution reversal error on premature close {$deposit->deposit_number}: {$e->getMessage()}");
+            }
+        }
 
         return redirect()->back()
             ->with('success', "Deposit '{$deposit->deposit_number}' has been CLOSED.");
@@ -1561,6 +1740,17 @@ class DepositController extends Controller
                 }
             }
 
+            // Reverse any promotion target contributions (flags finalized entries without auto-downgrading)
+            try {
+                app(PromotionTargetService::class)->reverseDepositContributions(
+                    $lockedDeposit,
+                    "Deposit account #{$lockedDeposit->deposit_number} deleted",
+                    auth()->user()
+                );
+            } catch (\Throwable $e) {
+                Log::warning("Promotion reversal error on deposit delete {$lockedDeposit->deposit_number}: {$e->getMessage()}");
+            }
+
             AuditLog::record(
                 event: 'deposit_deleted',
                 description: "Permanently deleted deposit account #{$lockedDeposit->deposit_number} (Principal: ₹{$lockedDeposit->amount}).",
@@ -1645,12 +1835,15 @@ class DepositController extends Controller
         $manualName = trim((string) ($validated['manual_customer_name'] ?? ''));
         $manualMobile = trim((string) ($validated['manual_customer_mobile'] ?? ''));
 
+        $name = $manualName !== '' ? $manualName : trim((string) ($lead?->name ?? 'Customer'));
+        $mobile = $manualMobile !== '' ? $manualMobile : ($lead?->mobile ?? null);
+
         $customer = Customer::create([
             'customer_number' => Customer::generateCustomerNumber(),
-            'name' => $manualName !== '' ? $manualName : trim((string) $lead?->name),
+            'name' => $name,
             'customer_type' => 'individual',
-            'mobile' => $manualMobile !== '' ? $manualMobile : ($lead?->mobile ?? null),
-            'email' => $lead?->email,
+            'mobile' => $mobile,
+            'email' => trim((string) ($validated['manual_customer_email'] ?? '')) ?: $lead?->email,
             'date_of_birth' => null,
             'address' => $lead?->address,
             'pin_code' => null,

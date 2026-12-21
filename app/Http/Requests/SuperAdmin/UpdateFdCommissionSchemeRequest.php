@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\SuperAdmin;
 
+use App\Enums\PaymentFrequency;
 use App\Models\DepositScheme;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -21,8 +22,44 @@ class UpdateFdCommissionSchemeRequest extends FormRequest
      */
     protected function prepareForValidation(): void
     {
+        if ($this->filled('scheme_type')) {
+            $this->merge([
+                'scheme_type' => strtoupper(trim((string) $this->input('scheme_type'))),
+            ]);
+        }
+
+        if ($this->filled('collection_frequency')) {
+            $this->merge([
+                'collection_frequency' => strtoupper(trim((string) $this->input('collection_frequency'))),
+            ]);
+        }
+
+        if (! $this->filled('payment_frequency')) {
+            $this->merge([
+                'payment_frequency' => strtolower(trim((string) ($this->input('collection_frequency') ?: 'one_time'))),
+            ]);
+        } else {
+            $this->merge([
+                'payment_frequency' => strtolower(trim((string) $this->input('payment_frequency'))),
+            ]);
+        }
+
+        if (! $this->filled('commission_payout_frequency')) {
+            $this->merge([
+                'commission_payout_frequency' => strtolower((string) ($this->input('payment_frequency') ?: $this->input('collection_frequency') ?: 'one_time')),
+            ]);
+        } else {
+            $this->merge([
+                'commission_payout_frequency' => strtolower(trim((string) $this->input('commission_payout_frequency'))),
+            ]);
+        }
+
         if (! $this->filled('payout_year')) {
             $this->merge(['payout_year' => 1]);
+        }
+
+        if ($this->boolean('is_double')) {
+            $this->merge(['interest_rate' => 0.00]);
         }
 
         if (! $this->filled('code') && $this->filled('name')) {
@@ -54,10 +91,14 @@ class UpdateFdCommissionSchemeRequest extends FormRequest
 
         return [
             'name' => ['required', 'string', 'max:150'],
-            'code' => ['required', 'string', 'max:50', Rule::unique('deposit_schemes', 'code')->ignore($schemeId)],
+            'code' => ['required', 'string', 'max:30', Rule::unique('deposit_schemes', 'code')->ignore($schemeId)],
+            'scheme_type_id' => ['nullable', 'integer', 'exists:scheme_types,id'],
             'scheme_type' => ['nullable', 'string', 'max:50'],
-            'collection_frequency' => ['nullable', 'string', 'max:50'],
+            'collection_frequency' => ['nullable', 'string', Rule::in(array_keys(DepositScheme::getCollectionFrequencies()))],
+            'payment_frequency' => ['nullable', 'string', Rule::in(array_map(fn (PaymentFrequency $f) => $f->value, PaymentFrequency::cases()))],
+            'commission_payout_frequency' => ['nullable', 'string', Rule::in(array_map(fn (PaymentFrequency $f) => $f->value, PaymentFrequency::cases()))],
             'interest_payout_frequency' => ['nullable', 'string', 'max:50'],
+            'is_double' => ['nullable', 'boolean'],
             'interest_rate' => ['required', 'numeric', 'min:0', 'max:100', 'regex:/^\d+(\.\d{1,2})?$/'],
             'senior_citizen_extra_rate' => ['nullable', 'numeric', 'min:0', 'max:10', 'regex:/^\d+(\.\d{1,2})?$/'],
             'tenure' => ['required', 'integer', 'min:1', 'max:1200'],
@@ -82,6 +123,8 @@ class UpdateFdCommissionSchemeRequest extends FormRequest
             'ranks.*.rank_id' => ['required', 'integer', 'exists:ranks,id'],
             'ranks.*.is_eligible' => ['nullable', 'boolean'],
             'ranks.*.commission_percentage' => ['nullable', 'numeric', 'min:0', 'max:100', 'regex:/^\d+(\.\d{1,2})?$/'],
+            'ranks.*.spot_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'ranks.*.regular_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'years_data' => ['nullable', 'string'],
             'tenure_rates' => ['nullable', 'array'],
             'tenure_rates.*.tenure' => ['nullable', 'integer', 'min:1'],

@@ -35,6 +35,11 @@ class AgentMiddleware
             abort(403, 'Access denied. Your agent account is currently inactive.');
         }
 
+        // Separate Pigmi-only collection agents from full-agent web modules
+        if ($agent->isPigmiOnly() && ! $request->routeIs('agent.pigmi.*', 'agent.notifications*')) {
+            return redirect()->route('agent.pigmi.dashboard');
+        }
+
         // Agents are free-field agents and do not require a particular branch assignment
 
         return $next($request);

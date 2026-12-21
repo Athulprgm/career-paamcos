@@ -7,6 +7,7 @@ use App\Http\Requests\SuperAdmin\StoreFdCommissionSchemeRequest;
 use App\Http\Requests\SuperAdmin\UpdateFdCommissionSchemeRequest;
 use App\Models\AgentRank;
 use App\Models\DepositScheme;
+use App\Models\SchemeType;
 use App\Services\FdCommissionSchemeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -37,7 +38,10 @@ class FdCommissionSchemeController extends Controller
                         ->orWhere('name', 'like', '%FD%');
                 });
             } else {
-                $baseQuery->where('scheme_type', $schemeType);
+                $baseQuery->where(function ($q) use ($schemeType): void {
+                    $q->where('scheme_type', $schemeType)
+                        ->orWhereHas('schemeType', fn ($typeQuery) => $typeQuery->where('code', $schemeType));
+                });
             }
         }
 
@@ -58,6 +62,13 @@ class FdCommissionSchemeController extends Controller
             $q->where('total_commission_percentage', '>', 0)
                 ->orWhereHas('rankCommissions', function ($rq) {
                     $rq->where('is_eligible', true);
+                })
+                ->orWhereHas('schemeCommissionRules', function ($sr) {
+                    $sr->where('is_active', true)
+                        ->where(function ($rateQ) {
+                            $rateQ->where('spot_commission_rate', '>', 0)
+                                ->orWhere('regular_commission_rate', '>', 0);
+                        });
                 });
         })->count();
         $avgCommission = (float) ((clone $baseQuery)
@@ -67,6 +78,8 @@ class FdCommissionSchemeController extends Controller
 
         $query = (clone $baseQuery)->with([
             'rankCommissions.rank',
+            'schemeCommissionRules.rank',
+            'schemeType',
             'creator',
         ])->withCount(['deposits', 'commissionLedgers']);
 
@@ -81,12 +94,26 @@ class FdCommissionSchemeController extends Controller
                     $q->where('total_commission_percentage', '>', 0)
                         ->orWhereHas('rankCommissions', function ($rq) {
                             $rq->where('is_eligible', true);
+                        })
+                        ->orWhereHas('schemeCommissionRules', function ($sr) {
+                            $sr->where('is_active', true)
+                                ->where(function ($rateQ) {
+                                    $rateQ->where('spot_commission_rate', '>', 0)
+                                        ->orWhere('regular_commission_rate', '>', 0);
+                                });
                         });
                 });
             } elseif ($commissionStatus === 'unconfigured') {
                 $query->where('total_commission_percentage', '<=', 0)
                     ->whereDoesntHave('rankCommissions', function ($rq) {
                         $rq->where('is_eligible', true);
+                    })
+                    ->whereDoesntHave('schemeCommissionRules', function ($sr) {
+                        $sr->where('is_active', true)
+                            ->where(function ($rateQ) {
+                                $rateQ->where('spot_commission_rate', '>', 0)
+                                    ->orWhere('regular_commission_rate', '>', 0);
+                            });
                     });
             }
         }
@@ -95,8 +122,8 @@ class FdCommissionSchemeController extends Controller
 
         $totalRanksCount = AgentRank::count();
         $schemeTypes = DepositScheme::getSchemeTypes();
-        $typeCounts = DepositScheme::selectRaw('scheme_type, count(*) as count')
-            ->groupBy('scheme_type')
+        $typeCounts = DepositScheme::selectRaw('UPPER(scheme_type) as scheme_type, count(*) as count')
+            ->groupByRaw('UPPER(scheme_type)')
             ->pluck('count', 'scheme_type')
             ->toArray();
 
@@ -118,16 +145,28 @@ class FdCommissionSchemeController extends Controller
      */
     public function create(Request $request): View
     {
-        $depositSchemes = DepositScheme::with('rankCommissions')->orderBy('name')->get();
+        $depositSchemes = DepositScheme::with(['rankCommissions', 'schemeCommissionRules'])->orderBy('name')->get();
         $ranks = AgentRank::orderBy('sort_order')->orderBy('level')->get();
         $schemeTypes = DepositScheme::getSchemeTypes();
         $collectionFrequencies = DepositScheme::getCollectionFrequencies();
+        $paymentFrequencies = DepositScheme::getPaymentFrequencies();
+        $commissionPayoutFrequencies = DepositScheme::getCommissionPayoutFrequencies();
         $tenureUnits = DepositScheme::getTenureUnits();
         $payoutFrequencies = DepositScheme::getInterestPayoutFrequencies();
 
-        $selectedSchemeId = $request->query('deposit_scheme_id', $request->query('scheme_id', $request->query('clone_from')));
+        $depositTypesConfig = SchemeType::orderBy('id')
+            ->get()
+            ->mapWithKeys(fn (SchemeType $type): array => [strtoupper($type->code) => $type->toFrontendConfig()])
+            ->toArray();
+
+        $selectedSchemeId = old('deposit_scheme_id')
+            ?? old('clone_from')
+            ?? $request->query('deposit_scheme_id', $request->query('scheme_id', $request->query('clone_from')));
         $selectedScheme = $selectedSchemeId ? $depositSchemes->firstWhere('id', (int) $selectedSchemeId) : null;
-        $isClone = $request->has('clone_from') || $request->query('mode') === 'clone';
+        $isClone = $request->filled('clone_from')
+            || $request->query('mode') === 'clone'
+            || (old('clone_from') !== null && old('clone_from') !== '')
+            || (bool) old('is_clone');
 
         // Structured JSON payload for instantaneous client-side auto-fetch without extra roundtrip
         $schemesJson = $depositSchemes->mapWithKeys(function ($s) {
@@ -136,8 +175,12 @@ class FdCommissionSchemeController extends Controller
                     'id' => $s->id,
                     'name' => $s->name,
                     'code' => $s->code,
+                    'scheme_type_id' => $s->scheme_type_id ? (int) $s->scheme_type_id : null,
                     'scheme_type' => $s->scheme_type,
+                    'is_ksp' => $s->isKsp(),
                     'collection_frequency' => $s->collection_frequency,
+                    'payment_frequency' => $s->getPaymentFrequency()->value,
+                    'commission_payout_frequency' => $s->getCommissionPayoutFrequency()->value,
                     'interest_payout_frequency' => $s->interest_payout_frequency ?? DepositScheme::PAYOUT_AT_MATURITY,
                     'interest_rate' => (float) $s->interest_rate,
                     'senior_citizen_extra_rate' => (float) ($s->senior_citizen_extra_rate ?? 0.00),
@@ -160,6 +203,15 @@ class FdCommissionSchemeController extends Controller
                             'commission_percentage' => (float) $rc->commission_percentage,
                         ])->values()->toArray())
                         ->toArray(),
+                    'scheme_rules_by_year' => $s->schemeCommissionRules
+                        ->groupBy('year_number')
+                        ->map(fn ($rows) => $rows->map(fn ($sr) => [
+                            'rank_id' => $sr->rank_id,
+                            'is_eligible' => (bool) $sr->is_active,
+                            'spot_commission_rate' => (float) $sr->spot_commission_rate,
+                            'regular_commission_rate' => (float) $sr->regular_commission_rate,
+                        ])->values()->toArray())
+                        ->toArray(),
                     'rank_commissions' => $s->rankCommissions
                         ->sortByDesc('payout_year')
                         ->unique('rank_id')
@@ -179,7 +231,10 @@ class FdCommissionSchemeController extends Controller
             'isClone',
             'ranks',
             'schemeTypes',
+            'depositTypesConfig',
             'collectionFrequencies',
+            'paymentFrequencies',
+            'commissionPayoutFrequencies',
             'tenureUnits',
             'payoutFrequencies'
         ));
@@ -190,14 +245,18 @@ class FdCommissionSchemeController extends Controller
      */
     public function getSchemeDetails(DepositScheme $fdCommissionScheme): JsonResponse
     {
-        $fdCommissionScheme->load(['rankCommissions', 'activeInterestRates']);
+        $fdCommissionScheme->load(['rankCommissions', 'schemeCommissionRules', 'activeInterestRates']);
 
         return response()->json([
             'id' => $fdCommissionScheme->id,
             'name' => $fdCommissionScheme->name,
             'code' => $fdCommissionScheme->code,
+            'scheme_type_id' => $fdCommissionScheme->scheme_type_id ? (int) $fdCommissionScheme->scheme_type_id : null,
             'scheme_type' => $fdCommissionScheme->scheme_type,
+            'is_ksp' => $fdCommissionScheme->isKsp(),
             'collection_frequency' => $fdCommissionScheme->collection_frequency,
+            'payment_frequency' => $fdCommissionScheme->getPaymentFrequency()->value,
+            'commission_payout_frequency' => $fdCommissionScheme->getCommissionPayoutFrequency()->value,
             'interest_payout_frequency' => $fdCommissionScheme->interest_payout_frequency,
             'interest_rate' => (float) $fdCommissionScheme->interest_rate,
             'senior_citizen_extra_rate' => (float) ($fdCommissionScheme->senior_citizen_extra_rate ?? 0.00),
@@ -227,6 +286,15 @@ class FdCommissionSchemeController extends Controller
                     'commission_percentage' => (float) $rc->commission_percentage,
                 ])->values()->toArray())
                 ->toArray(),
+            'scheme_rules_by_year' => $fdCommissionScheme->schemeCommissionRules
+                ->groupBy('year_number')
+                ->map(fn ($rows) => $rows->map(fn ($sr) => [
+                    'rank_id' => $sr->rank_id,
+                    'is_eligible' => (bool) $sr->is_active,
+                    'spot_commission_rate' => (float) $sr->spot_commission_rate,
+                    'regular_commission_rate' => (float) $sr->regular_commission_rate,
+                ])->values()->toArray())
+                ->toArray(),
             'rank_commissions' => $fdCommissionScheme->rankCommissions
                 ->sortByDesc('payout_year')
                 ->unique('rank_id')
@@ -254,8 +322,9 @@ class FdCommissionSchemeController extends Controller
             $validated = $request->validated();
             $payoutYear = (int) ($validated['payout_year'] ?? 1);
             $existing = $request->filled('deposit_scheme_id') ? DepositScheme::find((int) $request->deposit_scheme_id) : null;
-            $isClone = $request->has('clone_from')
+            $isClone = $request->filled('clone_from')
                 || $request->input('mode') === 'clone'
+                || $request->boolean('is_clone')
                 || ($request->input('action_mode') === 'create_new' && $existing && trim((string) $request->input('name')) !== trim((string) $existing->name));
             $existingScheme = (! $isClone && $existing) ? $existing : null;
 
@@ -277,8 +346,13 @@ class FdCommissionSchemeController extends Controller
                 $request->input('ranks', [])
             );
 
+            $yearsDecoded = ! empty($validated['years_data']) ? json_decode((string) $validated['years_data'], true) : [];
+            $yearSummary = (is_array($yearsDecoded) && count($yearsDecoded) > 1)
+                ? count($yearsDecoded).'-Year multi-year'
+                : "Year {$payoutYear}";
+
             return redirect()->route('superadmin.fd-commissions.show', $scheme)
-                ->with('success', "Deposit Scheme '{$scheme->name}' ({$scheme->code}) Year {$payoutYear} rank commission rules created successfully.");
+                ->with('success', "Deposit Scheme '{$scheme->name}' ({$scheme->code}) {$yearSummary} rank commission rules created successfully.");
         } catch (ValidationException $e) {
             return redirect()->back()->withInput()->withErrors($e->errors());
         }
@@ -291,6 +365,7 @@ class FdCommissionSchemeController extends Controller
     {
         $fdCommissionScheme->load([
             'rankCommissions.rank',
+            'schemeCommissionRules.rank',
             'commissionHistories.user',
             'creator',
         ])->loadCount(['deposits', 'commissionLedgers']);
@@ -310,6 +385,24 @@ class FdCommissionSchemeController extends Controller
             ->unique('rank_id')
             ->keyBy('rank_id');
 
+        $schemeRulesMap = $fdCommissionScheme->schemeCommissionRules
+            ->groupBy('year_number');
+
+        $rankCommissionsByYear = $fdCommissionScheme->rankCommissions
+            ->groupBy('payout_year')
+            ->map(fn ($rows) => $rows->keyBy('rank_id'));
+
+        $tenureYears = max(1, (int) $fdCommissionScheme->getTenureInYears());
+        $configuredYears = collect(array_unique(array_merge(
+            $rankCommissionsByYear->keys()->map(fn ($y) => (int) ($y ?: 1))->all(),
+            $schemeRulesMap->keys()->map(fn ($y) => (int) ($y ?: 1))->all(),
+            $tenureYears > 1 ? range(1, $tenureYears) : [1]
+        )))->sort()->values();
+
+        if ($configuredYears->isEmpty()) {
+            $configuredYears = collect([1]);
+        }
+
         $totalCommission = (float) $fdCommissionScheme->total_commission_percentage;
         $eligibleCount = $fdCommissionScheme->rankCommissions->where('is_eligible', true)->unique('rank_id')->count();
 
@@ -319,6 +412,9 @@ class FdCommissionSchemeController extends Controller
             'recentDeposits' => $recentDeposits,
             'allRanks' => $allRanks,
             'rankCommissionsMap' => $rankCommissionsMap,
+            'rankCommissionsByYear' => $rankCommissionsByYear,
+            'schemeRulesMap' => $schemeRulesMap,
+            'configuredYears' => $configuredYears,
             'totalCommission' => $totalCommission,
             'eligibleCount' => $eligibleCount,
         ]);
@@ -329,7 +425,7 @@ class FdCommissionSchemeController extends Controller
      */
     public function edit(DepositScheme $fdCommissionScheme): View
     {
-        $fdCommissionScheme->load('rankCommissions');
+        $fdCommissionScheme->load(['rankCommissions', 'schemeCommissionRules']);
 
         $rankCommissionsByYear = $fdCommissionScheme->rankCommissions
             ->groupBy('payout_year')
@@ -341,20 +437,49 @@ class FdCommissionSchemeController extends Controller
             ])->values()->toArray())
             ->toArray();
 
-        $activeYears = array_map('intval', array_keys($rankCommissionsByYear));
+        $schemeRulesByYear = $fdCommissionScheme->schemeCommissionRules
+            ->groupBy('year_number')
+            ->map(fn ($rows) => $rows->map(fn ($sr) => [
+                'rank_id' => $sr->rank_id,
+                'is_eligible' => (bool) $sr->is_active,
+                'spot_commission_rate' => (float) $sr->spot_commission_rate,
+                'regular_commission_rate' => (float) $sr->regular_commission_rate,
+                'payout_year' => (int) ($sr->year_number ?? 1),
+            ])->values()->toArray())
+            ->toArray();
+
+        $activeYears = array_unique(array_merge(
+            array_map('intval', array_keys($rankCommissionsByYear)),
+            array_map('intval', array_keys($schemeRulesByYear))
+        ));
+
+        // Always expose all Year 1..N tabs for recurring multi-year schemes (e.g., RD, Kisan/KSP)
+        // so Year 1 Spot and Year 2+ Regular rules can always be reviewed and edited independently.
+        $tenureYears = max(1, (int) $fdCommissionScheme->getTenureInYears());
+        if ($tenureYears > 1 && ($fdCommissionScheme->isRecurringFrequency() || $fdCommissionScheme->isKsp())) {
+            $activeYears = array_unique(array_merge($activeYears, range(1, $tenureYears)));
+        }
+
         if (empty($activeYears)) {
             $activeYears = [1];
         }
         sort($activeYears, SORT_NUMERIC);
 
+        $primaryEditYear = (int) ($activeYears[0] ?? 1);
         $existingRankCommissions = $fdCommissionScheme->rankCommissions
-            ->sortByDesc('payout_year')
+            ->sortBy(fn ($rc): int => (int) ($rc->payout_year ?? 1) === $primaryEditYear ? 0 : (int) ($rc->payout_year ?? 1))
             ->unique('rank_id')
             ->keyBy('rank_id');
 
         $ranks = AgentRank::orderBy('sort_order')->orderBy('level')->get();
         $schemeTypes = DepositScheme::getSchemeTypes();
+        $depositTypesConfig = SchemeType::orderBy('id')
+            ->get()
+            ->mapWithKeys(fn (SchemeType $type): array => [strtoupper($type->code) => $type->toFrontendConfig()])
+            ->toArray();
         $collectionFrequencies = DepositScheme::getCollectionFrequencies();
+        $paymentFrequencies = DepositScheme::getPaymentFrequencies();
+        $commissionPayoutFrequencies = DepositScheme::getCommissionPayoutFrequencies();
         $tenureUnits = DepositScheme::getTenureUnits();
         $payoutFrequencies = DepositScheme::getInterestPayoutFrequencies();
 
@@ -363,9 +488,13 @@ class FdCommissionSchemeController extends Controller
             'ranks' => $ranks,
             'existingRankCommissions' => $existingRankCommissions,
             'rankCommissionsByYear' => $rankCommissionsByYear,
+            'schemeRulesByYear' => $schemeRulesByYear,
             'activeYears' => $activeYears,
             'schemeTypes' => $schemeTypes,
+            'depositTypesConfig' => $depositTypesConfig,
             'collectionFrequencies' => $collectionFrequencies,
+            'paymentFrequencies' => $paymentFrequencies,
+            'commissionPayoutFrequencies' => $commissionPayoutFrequencies,
             'tenureUnits' => $tenureUnits,
             'payoutFrequencies' => $payoutFrequencies,
         ]);

@@ -22,7 +22,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#14532D">
-    <title>Login — {{ $resolvedShortName }} | MultiCred</title>
+    <title>Super Admin Login — {{ $resolvedShortName }} | MultiCred</title>
     <link rel="icon" type="image/png" href="{{ asset('logo.png') }}">
 
     <!-- Google Fonts: Inter -->
@@ -151,11 +151,17 @@
 
                 <!-- Heading -->
                 <div class="mb-5 text-left">
+                    <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 mb-2">
+                        <svg class="w-3 h-3 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                        </svg>
+                        <span>Super Admin Portal</span>
+                    </div>
                     <h1 class="text-lg sm:text-xl font-bold text-gray-900 dark:text-white tracking-tight">
-                        Welcome Back!
+                        Super Admin Sign In
                     </h1>
                     <p class="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-                        Please enter your details to sign in.
+                        Access is restricted to authorized Super Administrators only.
                     </p>
                 </div>
 
@@ -185,7 +191,7 @@
                     <!-- Identifier Field -->
                     <div>
                         <label for="login" class="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                            Email Address or User ID
+                            Super Admin Email or Username
                         </label>
                         <div class="relative rounded-lg border {{ ($showLoginFieldError || $hasAuthFailure) ? 'border-red-500 bg-red-50/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-[#16211B]' }} focus-within:ring-2 focus-within:ring-emerald-600 focus-within:border-emerald-600 transition-all flex items-center">
                             <div class="pl-3 pointer-events-none text-gray-400 dark:text-gray-500">
@@ -199,7 +205,7 @@
                                 name="login"
                                 class="w-full bg-transparent border-0 px-2.5 py-2 sm:py-2.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-0"
                                 value="{{ old('login', old('email')) }}"
-                                placeholder="e.g. user@paamco.in or BR001"
+                                placeholder="e.g. admin@paamco.in or superadmin"
                                 required
                                 autofocus
                                 autocapitalize="none"
@@ -301,8 +307,16 @@
                                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
                                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                             </svg>
-                            <span id="submitBtnText">Login Now</span>
+                            <span id="submitBtnText">Sign In as Super Admin</span>
                         </button>
+                    </div>
+
+                    <!-- Branch, Staff & Agent Portal Notice -->
+                    <div class="pt-3 border-t border-gray-100 dark:border-white/5 text-center text-xs text-gray-500 dark:text-gray-400">
+                        <p class="font-medium text-gray-700 dark:text-gray-300">Looking for Branch Login?</p>
+                        <p class="mt-0.5 text-[11px] text-gray-400 dark:text-gray-500">
+                            Branch Admins, Staff, and Agents must sign in through their designated branch portal URL.
+                        </p>
                     </div>
                 </form>
             </div>

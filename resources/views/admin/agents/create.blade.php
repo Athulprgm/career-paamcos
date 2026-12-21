@@ -49,12 +49,12 @@
                             <div class="input-group">
                                 <input type="text" id="agent_id" name="agent_id"
                                        class="form-control font-monospace @error('agent_id') is-invalid @enderror"
-                                       value="{{ old('agent_id') }}" placeholder="Auto-generated from joining date (e.g. PAG11261)">
+                                       value="{{ old('agent_id') }}" placeholder="Auto-generated from joining date (e.g. PAG11262)">
                                 <button type="button" class="btn btn-outline-secondary" id="btn_generate_agent_id" title="Generate next unique Agent ID">
                                     <i class="bi bi-arrow-repeat me-1"></i> Auto Generate
                                 </button>
                             </div>
-                            <div class="form-text text-muted" style="font-size:0.75rem;">Format: PAG + MM + YY + Seq (e.g. PAG11261). Auto-generated on save if left blank.</div>
+                            <div class="form-text text-muted" style="font-size:0.75rem;">Format: PAG + MM + YY + Seq (e.g. PAG11262). Auto-generated on save if left blank.</div>
                             @error('agent_id')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
                         </div>
 
@@ -114,6 +114,7 @@
                                 placeholder="Leave blank to auto-generate & email credentials"
                                 hint="For temporary or initial use. If left blank, a secure password will be auto-generated and emailed to the agent."
                                 checkboxLabel="Send Welcome Email with credentials to agent's email"
+                                :showPasswordToggle="true"
                             />
                         </div>
                     </div>
@@ -149,6 +150,34 @@
                                 @endforeach
                             </select>
                             @error('rank_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                        </div>
+
+                        <!-- Sponsor / Parent Upline Agent -->
+                        <div class="col-12">
+                            <label for="parent_agent_id" class="form-label fw-medium">
+                                Sponsor / Parent Upline Agent
+                                <span class="badge bg-light text-secondary border ms-1" style="font-size:0.7rem;">Top in Agent Tree: Deputy Director</span>
+                            </label>
+                            <select id="parent_agent_id" name="parent_agent_id" class="form-select @error('parent_agent_id') is-invalid @enderror">
+                                @if(isset($ddAgent) && $ddAgent)
+                                    <option value="{{ $ddAgent->id }}" {{ old('parent_agent_id', $ddAgent->id) == $ddAgent->id ? 'selected' : '' }}>
+                                        {{ $ddAgent->name }} ({{ $ddAgent->member_code ?? $ddAgent->agent_id }}) — Deputy Director (Top of Network)
+                                    </option>
+                                @else
+                                    <option value="">— Top Level / Direct —</option>
+                                @endif
+                                @foreach($parentAgents as $parent)
+                                    @if(!isset($ddAgent) || !$ddAgent || $parent->id !== $ddAgent->id)
+                                        <option value="{{ $parent->id }}" {{ old('parent_agent_id') == $parent->id ? 'selected' : '' }}>
+                                            {{ $parent->name }} ({{ $parent->member_code ?? $parent->agent_id }}) — {{ $parent->rank?->name ?? 'Agent' }}
+                                        </option>
+                                    @endif
+                                @endforeach
+                            </select>
+                            <div class="form-text text-muted" style="font-size:0.75rem;">
+                                Select sponsor agent in the hierarchy tree. Defaults to Deputy Director at the top of the tree.
+                            </div>
+                            @error('parent_agent_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
                         </div>
 
                         <!-- Status -->
@@ -200,7 +229,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (isNaN(d.getTime())) d = new Date();
         const mm = String(d.getMonth() + 1).padStart(2, '0');
         const yy = String(d.getFullYear()).slice(-2);
-        return 'PAG' + mm + yy + '1';
+        return 'PAG' + mm + yy + '2';
     }
 
     function fetchNextId(force = false) {

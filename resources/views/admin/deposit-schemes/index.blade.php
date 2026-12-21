@@ -2,326 +2,434 @@
 
 @section('page-title', 'Deposit Schemes')
 
+@push('styles')
+<style>
+    .ds-panel {
+        background: var(--surface-card, #ffffff);
+        border: 1px solid var(--border-color, #e2e8f0);
+        border-radius: 16px;
+        box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+    }
+    .ds-scheme-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 0.78rem;
+        letter-spacing: 0.03em;
+        flex-shrink: 0;
+        border: 1px solid transparent;
+    }
+    .ds-scheme-icon.fd { background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border); }
+    .ds-scheme-icon.rd { background: var(--status-active-bg); color: var(--status-active-text); border-color: var(--status-active-border); }
+    .ds-scheme-icon.dd { background: var(--status-pending-bg); color: var(--status-pending-text); border-color: var(--status-pending-border); }
+    .ds-scheme-icon.mis { background: var(--status-purple-bg); color: var(--status-purple-text); border-color: var(--status-purple-border); }
+    .ds-scheme-icon.other { background: var(--status-neutral-bg); color: var(--status-neutral-text); border-color: var(--status-neutral-border); }
+
+    .ds-meta-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 0.2rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 600;
+        border: 1px solid var(--border-color, #e2e8f0);
+        background: var(--surface-subtle, #f8fafc);
+        color: var(--text-body, #334155);
+        white-space: nowrap;
+    }
+    .ds-rate-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.15rem 0;
+    }
+</style>
+@endpush
+
 @section('content')
-<div class="page-header d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
-    <div>
-        <h1 class="page-title mb-1">Deposit Schemes</h1>
-        <div class="page-breadcrumb text-muted small">
-            <span>Deposits</span> <i class="bi bi-chevron-right mx-1" style="font-size:0.7rem;"></i> <span>Add & Manage Schemes</span>
+<div class="container-fluid py-2">
+    <!-- Enterprise Header -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+        <div>
+            <div class="d-flex align-items-center gap-2 small mb-1" style="color: var(--text-muted);">
+                <span>Deposits</span>
+                <i class="bi bi-chevron-right" style="font-size: 0.7rem;"></i>
+                <span class="fw-semibold" style="color: var(--text-secondary);">Manage Schemes</span>
+            </div>
+            <h3 class="mb-1 fw-bold" style="color: var(--text-heading);">Deposit Schemes</h3>
+            <p class="mb-0 small" style="color: var(--text-muted);">
+                Synchronized deposit product catalog linked with master Deposit Types, Commission Duration, Payment Pay &amp; Payment Out schedules.
+            </p>
+        </div>
+
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{{ route('admin.deposit-types.index') }}" class="btn btn-outline-secondary fw-semibold">
+                <i class="bi bi-tags me-1"></i> Deposit Types
+            </a>
+
+            <form action="{{ route('admin.deposit-schemes.sync-types') }}" method="POST" class="d-inline">
+                @csrf
+                <button type="submit"
+                        class="btn btn-outline-primary fw-semibold"
+                        title="Sync all Deposit Schemes with their Deposit Type Commission Duration, Payment Pay & Payment Out">
+                    <i class="bi bi-arrow-repeat me-1"></i> Sync with Deposit Types
+                </button>
+            </form>
+
+            <a href="{{ route('admin.deposit-schemes.create') }}" class="btn btn-primary fw-semibold">
+                <i class="bi bi-plus-lg me-1"></i> New Scheme
+            </a>
         </div>
     </div>
-    @if(auth()->user()->isSuperAdmin())
-    <div class="d-flex gap-2">
-        <a href="{{ route('superadmin.fd-commissions.index') }}" class="btn btn-outline-dark btn-sm d-inline-flex align-items-center gap-1">
-            <i class="bi bi-percent"></i>
-            <span>Rank Commissions Matrix</span>
-        </a>
-        <a href="{{ route('admin.deposit-schemes.create') }}" class="btn btn-dark btn-sm d-inline-flex align-items-center gap-1">
-            <i class="bi bi-plus-lg"></i>
-            <span>Add Deposit Scheme</span>
-        </a>
+
+    <!-- KPI Cards -->
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-xl-3">
+            <div class="stat-card">
+                <div class="stat-icon brand"><i class="bi bi-journal-bookmark-fill"></i></div>
+                <div>
+                    <div class="stat-value">{{ number_format($totalCount) }}</div>
+                    <div class="stat-label">Total Schemes</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-xl-3">
+            <div class="stat-card">
+                <div class="stat-icon emerald"><i class="bi bi-check-circle-fill"></i></div>
+                <div>
+                    <div class="stat-value text-success">{{ number_format($activeCount) }}</div>
+                    <div class="stat-label">Active Schemes</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-xl-3">
+            <div class="stat-card">
+                <div class="stat-icon amber"><i class="bi bi-pause-circle-fill"></i></div>
+                <div>
+                    <div class="stat-value">{{ number_format($inactiveCount) }}</div>
+                    <div class="stat-label">Inactive Schemes</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-xl-3">
+            <div class="stat-card">
+                <div class="stat-icon sky"><i class="bi bi-arrow-repeat"></i></div>
+                <div>
+                    <div class="stat-value text-info">{{ number_format($syncedCount) }} / {{ number_format($totalCount) }}</div>
+                    <div class="stat-label">Synced to Deposit Types</div>
+                </div>
+            </div>
+        </div>
     </div>
+
+    @if(($unlinkedCount ?? 0) > 0)
+        <div class="alert alert-warning border-0 shadow-sm rounded-3 d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+            <div class="small fw-medium">
+                <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                <strong>{{ $unlinkedCount }}</strong> deposit scheme(s) are not yet linked to a master Deposit Type. Click <strong>Sync with Deposit Types</strong> to align rules automatically.
+            </div>
+            <form action="{{ route('admin.deposit-schemes.sync-types') }}" method="POST">
+                @csrf
+                <button type="submit" class="btn btn-sm btn-warning fw-semibold">
+                    <i class="bi bi-arrow-repeat me-1"></i> Sync Now
+                </button>
+            </form>
+        </div>
     @endif
-</div>
 
-<!-- Quick Stat Cards -->
-<div class="row g-3 mb-4">
-    <div class="col-12 col-sm-4">
-        <div class="card border">
-            <div class="card-body p-3 d-flex align-items-center justify-content-between">
-                <div>
-                    <div class="text-muted small fw-medium">Total Schemes</div>
-                    <div class="fs-4 fw-bold text-dark mt-1 num-tabular">{{ $totalCount ?? $schemes->total() }}</div>
-                </div>
-                <div class="bg-light border text-primary d-flex align-items-center justify-content-center" style="width: 44px; height: 44px;">
-                    <i class="bi bi-journal-bookmark fs-5"></i>
-                </div>
-            </div>
-        </div>
-    </div>
-    <div class="col-12 col-sm-4">
-        <div class="card border">
-            <div class="card-body p-3 d-flex align-items-center justify-content-between">
-                <div>
-                    <div class="text-muted small fw-medium">Active Schemes</div>
-                    <div class="fs-4 fw-bold text-success mt-1 num-tabular">{{ $activeCount ?? 0 }}</div>
-                </div>
-                <div class="bg-light border text-success d-flex align-items-center justify-content-center" style="width: 44px; height: 44px;">
-                    <i class="bi bi-check-circle fs-5"></i>
-                </div>
-            </div>
-        </div>
-    </div>
-    <div class="col-12 col-sm-4">
-        <div class="card border">
-            <div class="card-body p-3 d-flex align-items-center justify-content-between">
-                <div>
-                    <div class="text-muted small fw-medium">Inactive Schemes</div>
-                    <div class="fs-4 fw-bold text-secondary mt-1 num-tabular">{{ $inactiveCount ?? 0 }}</div>
-                </div>
-                <div class="bg-light border text-secondary d-flex align-items-center justify-content-center" style="width: 44px; height: 44px;">
-                    <i class="bi bi-pause-circle fs-5"></i>
-                </div>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- Filters Card -->
-<div class="card border mb-4">
-    <div class="card-body py-3 px-3">
-        <form method="GET" action="{{ route('admin.deposit-schemes.index') }}" class="d-flex gap-2 flex-wrap align-items-end">
-            <div style="min-width: 220px;" class="flex-grow-1">
-                <label class="form-label small text-muted mb-1">Search</label>
-                <div class="input-group input-group-sm">
-                    <span class="input-group-text bg-light border-end-0"><i class="bi bi-search text-muted"></i></span>
-                    <input type="text" name="search" class="form-control border-start-0"
-                           placeholder="Search name, code, type…" value="{{ request('search') }}">
-                </div>
+    <!-- Filter Bar -->
+    <div class="ds-panel p-3 mb-4">
+        <form action="{{ route('admin.deposit-schemes.index') }}" method="GET" class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Search Scheme / Code</label>
+                <input type="text"
+                       name="search"
+                       value="{{ request('search') }}"
+                       class="form-control form-control-sm"
+                       placeholder="FD, RD, KSP, MRP...">
             </div>
 
-            <div style="min-width: 170px;">
-                <label class="form-label small text-muted mb-1">Scheme Type</label>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Deposit Type</label>
                 <select name="type" class="form-select form-select-sm">
-                    <option value="">All Scheme Types</option>
-                    @foreach($types as $key => $label)
-                        <option value="{{ $key }}" {{ request('type') == $key ? 'selected' : '' }}>
+                    <option value="">All Deposit Types</option>
+                    @foreach($types as $code => $label)
+                        <option value="{{ $code }}" @selected(strtoupper((string) (request('type') ?? request('scheme_type'))) === strtoupper((string) $code))>
                             {{ $label }}
                         </option>
                     @endforeach
                 </select>
             </div>
 
-            <div style="min-width: 140px;">
-                <label class="form-label small text-muted mb-1">Status</label>
-                <select name="status" class="form-select form-select-sm">
-                    <option value="">All Statuses</option>
-                    <option value="ACTIVE" {{ strtoupper(request('status') ?? '') === 'ACTIVE' ? 'selected' : '' }}>ACTIVE</option>
-                    <option value="INACTIVE" {{ strtoupper(request('status') ?? '') === 'INACTIVE' ? 'selected' : '' }}>INACTIVE</option>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Commission Duration</label>
+                <select name="commission_duration" class="form-select form-select-sm">
+                    <option value="">All</option>
+                    @foreach($commissionDurations as $value => $label)
+                        <option value="{{ $value }}" @selected(request('commission_duration') === $value)>{{ $label }}</option>
+                    @endforeach
                 </select>
             </div>
 
-            <div class="d-flex gap-1">
-                <button type="submit" class="btn btn-dark btn-sm">
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Payment Pay</label>
+                <select name="payment_frequency" class="form-select form-select-sm">
+                    <option value="">All</option>
+                    @foreach($paymentFrequencies as $value => $label)
+                        <option value="{{ $value }}" @selected(request('payment_frequency') === $value)>{{ $label }}</option>
+                    @endforeach
+                </select>
+            </div>
+
+            <div class="col-md-1">
+                <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Status</label>
+                <select name="status" class="form-select form-select-sm">
+                    <option value="">All</option>
+                    <option value="ACTIVE" @selected(strtoupper((string) request('status')) === 'ACTIVE')>Active</option>
+                    <option value="INACTIVE" @selected(strtoupper((string) request('status')) === 'INACTIVE')>Inactive</option>
+                </select>
+            </div>
+
+            <div class="col-md-2 d-flex gap-2">
+                <button type="submit" class="btn btn-sm btn-primary flex-grow-1 fw-semibold">
                     <i class="bi bi-funnel me-1"></i> Filter
                 </button>
-                <a href="{{ route('admin.deposit-schemes.index') }}" class="btn btn-outline-secondary btn-sm" title="Reset Filters">
-                    <i class="bi bi-arrow-counterclockwise"></i>
-                </a>
+                @if(request()->hasAny(['search', 'type', 'scheme_type', 'commission_duration', 'payment_frequency', 'payout_frequency', 'status']))
+                    <a href="{{ route('admin.deposit-schemes.index') }}" class="btn btn-sm btn-outline-secondary" title="Clear filters">
+                        <i class="bi bi-x-lg"></i>
+                    </a>
+                @endif
             </div>
         </form>
     </div>
-</div>
 
-<!-- Schemes Table Card -->
-<div class="card border">
-    <div class="card-header bg-white border-bottom py-3 d-flex align-items-center justify-content-between">
-        <div class="fw-semibold text-dark">All Deposit Schemes</div>
-        <span class="badge bg-light text-dark border num-tabular">{{ $schemes->total() }} {{ Str::plural('Scheme', $schemes->total()) }}</span>
-    </div>
-    <div class="card-body p-0">
+    <!-- Schemes Table -->
+    <div class="ds-panel overflow-hidden">
         <div class="table-responsive">
             <table class="table table-hover align-middle mb-0">
-                <thead class="table-light text-muted small text-uppercase">
+                <thead>
                     <tr>
-                        <th style="padding-left: 1.25rem;">Code</th>
-                        <th>Scheme Details</th>
-                        <th>Type</th>
-                        <th>Amount Limits</th>
-                        <th>Tenure</th>
+                        <th class="ps-4" style="min-width: 240px;">Scheme Details</th>
+                        <th style="min-width: 145px;">Deposit Type</th>
+                        <th style="min-width: 220px;">Commission / Pay / Out</th>
                         <th style="min-width: 175px;">Interest Rates</th>
-                        <th>Frequency</th>
-                        <th>Accounts</th>
+                        <th style="min-width: 155px;">Tenure &amp; Limits</th>
                         <th>Status</th>
-                        <th class="text-end" style="padding-right: 1.25rem;">Actions</th>
+                        <th class="text-end pe-4" style="min-width: 185px;">Actions</th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($schemes as $scheme)
+                        @php
+                            $typeCodeUpper = strtoupper((string) ($scheme->schemeType?->code ?? $scheme->scheme_type ?? 'FD'));
+                            $iconClass = match ($typeCodeUpper) {
+                                'RD' => 'rd',
+                                'DD' => 'dd',
+                                'MIS' => 'mis',
+                                'FD', 'KISAN', 'DOUBLE' => 'fd',
+                                default => 'other',
+                            };
+                            $applicableRate = (float) $scheme->getApplicableInterestRate($scheme->tenure, $scheme->tenure_unit);
+                            $seniorExtra = (float) $scheme->getSeniorCitizenExtraRateForTenure($scheme->tenure, $scheme->tenure_unit);
+                            $seniorTotal = $applicableRate + $seniorExtra;
+                        @endphp
                         <tr>
-                            <td style="padding-left: 1.25rem;">
-                                <a href="{{ route('admin.deposit-schemes.show', $scheme) }}" class="text-decoration-none">
-                                    <span class="badge bg-dark text-white font-monospace px-2 py-1">{{ $scheme->code }}</span>
-                                </a>
-                            </td>
-                            <td>
-                                <a href="{{ route('admin.deposit-schemes.show', $scheme) }}" class="text-dark fw-semibold text-decoration-none d-block">
-                                    {{ $scheme->name }}
-                                </a>
-                                @if($scheme->description)
-                                    <small class="text-muted text-truncate d-block" style="max-width: 240px;" title="{{ $scheme->description }}">
-                                        {{ $scheme->description }}
-                                    </small>
-                                @endif
-                            </td>
-                            <td>
-                                <span class="badge bg-light text-dark border">{{ $scheme->scheme_type }}</span>
-                            </td>
-                            <td>
-                                <div class="fw-medium num-tabular">₹{{ number_format($scheme->min_amount, 2) }}</div>
-                                <small class="text-muted num-tabular">
-                                    to {{ $scheme->max_amount ? '₹' . number_format($scheme->max_amount, 2) : 'No Max' }}
-                                </small>
-                            </td>
-                            <td>
-                                <span class="fw-medium num-tabular">{{ $scheme->tenure }}</span>
-                                <small class="text-muted">{{ strtolower($scheme->tenure_unit) }}</small>
-                            </td>
-                            <td>
-                                @if($scheme->isKsp())
-                                    @php
-                                        $kspCfg = $scheme->getKspConfig();
-                                        $rStart = (int) $kspCfg['return_start_year'];
-                                        $rEnd = (int) $kspCfg['return_end_year'];
-                                        $winBadge = $rStart === $rEnd ? "{$rStart}th Yr" : ($rEnd === $rStart + 1 ? "{$rStart} & {$rEnd} Yr" : "Yr {$rStart}–{$rEnd}");
-                                    @endphp
-                                    <div class="d-flex align-items-center justify-content-between mb-1">
-                                        <span class="badge bg-success-subtle text-success border border-success-subtle fw-semibold" style="font-size:0.675rem;">
-                                            {{ $winBadge }}
-                                        </span>
-                                        <span class="fw-bold text-success fs-7 num-tabular">
-                                            ₹{{ \App\Services\CurrencyFormatter::formatIndianNumber($kspCfg['annual_return_amount'], 0) }}<small class="text-muted fw-normal" style="font-size:0.65rem;">/yr</small>
-                                        </span>
+                            <td class="ps-4">
+                                <div class="d-flex align-items-center gap-3">
+                                    <div class="ds-scheme-icon {{ $iconClass }}">
+                                        {{ \Illuminate\Support\Str::limit($typeCodeUpper, 4, '') }}
                                     </div>
-                                    <div class="d-flex align-items-center justify-content-between">
-                                        <span class="badge bg-light text-muted border fw-normal" style="font-size:0.65rem;">Insurance</span>
-                                        <span class="text-primary fw-semibold num-tabular" style="font-size:0.75rem;">
-                                            ₹{{ \App\Services\CurrencyFormatter::formatIndianNumber($kspCfg['insurance_coverage'], 0) }}
-                                        </span>
+                                    <div>
+                                        <a href="{{ route('admin.deposit-schemes.show', $scheme) }}"
+                                           class="fw-bold text-decoration-none d-block"
+                                           style="color: var(--text-heading);">
+                                            {{ $scheme->name }}
+                                        </a>
+                                        <div class="d-flex flex-wrap align-items-center gap-1 mt-1">
+                                            <span class="badge bg-secondary-subtle text-secondary font-monospace" style="font-size: 0.7rem;">
+                                                {{ $scheme->code }}
+                                            </span>
+                                            @if($scheme->isDouble())
+                                                <span class="badge" style="background: var(--status-pending-bg); color: var(--status-pending-text); font-size: 0.68rem;">
+                                                    2x Double
+                                                </span>
+                                            @endif
+                                            @if($scheme->isKsp())
+                                                <span class="badge" style="background: var(--status-active-bg); color: var(--status-active-text); font-size: 0.68rem;">
+                                                    KSP Plan
+                                                </span>
+                                            @endif
+                                            @if($scheme->isMrp())
+                                                <span class="badge" style="background: var(--status-purple-bg); color: var(--status-purple-text); font-size: 0.68rem;">
+                                                    MRP
+                                                </span>
+                                            @endif
+                                            <span class="small ms-1" style="color: var(--text-muted); font-size: 0.72rem;">
+                                                {{ number_format($scheme->deposits_count) }} {{ Str::plural('a/c', $scheme->deposits_count) }}
+                                            </span>
+                                        </div>
                                     </div>
+                                </div>
+                            </td>
+
+                            <td>
+                                @if($scheme->schemeType)
+                                    <a href="{{ route('admin.deposit-types.edit', $scheme->schemeType) }}"
+                                       class="text-decoration-none d-inline-flex flex-column gap-1">
+                                        <span class="ds-meta-pill" style="background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border);">
+                                            <i class="bi bi-link-45deg"></i> {{ $scheme->schemeType->code }}
+                                        </span>
+                                        <span class="small" style="color: var(--text-muted); font-size: 0.72rem;">
+                                            {{ $scheme->schemeType->name }}
+                                        </span>
+                                    </a>
                                 @else
-                                    @php
-                                        $applicableRate = $scheme->getInterestRateForTenure($scheme->tenure, $scheme->tenure_unit);
-                                        $seniorExtra = (float) $scheme->getSeniorCitizenExtraRateForTenure($scheme->tenure, $scheme->tenure_unit);
-                                        $seniorTotal = $applicableRate + $seniorExtra;
-                                        $activeTiersCount = $scheme->activeInterestRates->count();
-                                    @endphp
-                                    <!-- Type 1: Standard / Regular Rate -->
-                                    <div class="d-flex align-items-center justify-content-between mb-1">
-                                        <span class="badge bg-light text-dark border fw-semibold" style="font-size:0.675rem;">Standard</span>
-                                        <span class="fw-bold text-success fs-7 num-tabular">
-                                            {{ number_format($applicableRate, 2) }}% <small class="text-muted fw-normal" style="font-size:0.65rem;">p.a.</small>
-                                        </span>
-                                    </div>
-
-                                    <!-- Senior Citizen Rate (if configured) -->
-                                    @if($seniorExtra > 0)
-                                        <div class="d-flex align-items-center justify-content-between mb-1">
-                                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle fw-semibold" style="font-size:0.675rem;">
-                                                <i class="bi bi-person-heart me-1"></i>Senior
-                                            </span>
-                                            <span class="fw-bold text-primary num-tabular" style="font-size:0.8rem;">
-                                                {{ number_format($seniorTotal, 2) }}%
-                                                <small class="text-muted fw-normal" style="font-size:0.65rem;">(+{{ number_format($seniorExtra, 2) }}%)</small>
-                                            </span>
-                                        </div>
-                                    @endif
-
-                                    @if($activeTiersCount > 1)
-                                        <div class="pt-1 mt-1 border-top d-flex align-items-center justify-content-between">
-                                            <span class="badge bg-primary-subtle text-primary border border-primary-subtle num-tabular" style="font-size:0.65rem;">
-                                                <i class="bi bi-clock-history me-1"></i>{{ $activeTiersCount }} Tiers
-                                            </span>
-                                        </div>
-                                    @endif
+                                    <span class="ds-meta-pill">
+                                        {{ $scheme->scheme_type ?: 'UNLINKED' }}
+                                    </span>
+                                    <div class="small text-warning" style="font-size: 0.7rem;">Needs type sync</div>
                                 @endif
                             </td>
+
                             <td>
-                                <span class="badge bg-light text-secondary border small text-uppercase">
-                                    {{ str_replace('_', ' ', $scheme->collection_frequency) }}
-                                </span>
+                                <div class="d-flex flex-column gap-1">
+                                    <div class="d-flex flex-wrap gap-1">
+                                        <span class="ds-meta-pill" style="background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border);">
+                                            Comm: {{ $scheme->getCommissionPayoutFrequency()->label() }}
+                                        </span>
+                                        <span class="ds-meta-pill" style="background: var(--status-active-bg); color: var(--status-active-text); border-color: var(--status-active-border);">
+                                            Pay: {{ $scheme->getPaymentFrequency()->label() }}
+                                        </span>
+                                    </div>
+                                    <div>
+                                        <span class="ds-meta-pill" style="background: var(--status-purple-bg); color: var(--status-purple-text); border-color: var(--status-purple-border);">
+                                            Out: {{ $scheme->getInterestPayoutFrequencyLabel() }}
+                                        </span>
+                                    </div>
+                                </div>
                             </td>
+
                             <td>
-                                <span class="badge bg-secondary-subtle text-secondary border num-tabular">{{ $scheme->deposits_count ?? 0 }}</span>
+                                @if($scheme->isDouble())
+                                    <span class="badge" style="background: var(--status-pending-bg); color: var(--status-pending-text); border: 1px solid var(--status-pending-border);">
+                                        Double Maturity (0% Rate)
+                                    </span>
+                                @else
+                                    <div class="d-flex flex-column gap-1">
+                                        <div class="ds-rate-row">
+                                            <span class="badge bg-light text-dark border fw-semibold" style="font-size: 0.675rem;">Standard</span>
+                                            <span class="fw-bold num-tabular" style="color: var(--text-heading);">
+                                                {{ number_format($applicableRate, 2) }}%
+                                            </span>
+                                        </div>
+                                        @if($seniorExtra > 0)
+                                            <div class="ds-rate-row">
+                                                <span class="badge bg-success-subtle text-success border border-success-subtle fw-semibold" style="font-size: 0.675rem;">
+                                                    <i class="bi bi-person-heart me-1"></i>Senior
+                                                </span>
+                                                <span class="fw-bold text-success num-tabular">
+                                                    {{ number_format($seniorTotal, 2) }}%
+                                                    <small class="text-muted fw-normal" style="font-size: 0.65rem;">(+{{ number_format($seniorExtra, 2) }}%)</small>
+                                                </span>
+                                            </div>
+                                        @endif
+                                    </div>
+                                @endif
                             </td>
+
                             <td>
-                                <span class="{{ $scheme->getStatusBadgeClass() }}">
-                                    {{ strtoupper($scheme->status) }}
-                                </span>
+                                <div class="fw-semibold" style="color: var(--text-heading);">
+                                    {{ $scheme->tenure }} {{ ucfirst(strtolower((string) $scheme->tenure_unit)) }}
+                                </div>
+                                <div class="small num-tabular" style="color: var(--text-muted); font-size: 0.74rem;">
+                                    Min ₹{{ number_format((float) $scheme->min_amount, 0) }}
+                                    @if($scheme->max_amount)
+                                        – ₹{{ number_format((float) $scheme->max_amount, 0) }}
+                                    @endif
+                                </div>
                             </td>
-                            <td class="text-end" style="padding-right: 1.25rem;">
-                                <div class="d-inline-flex gap-1 align-items-center">
-                                    <!-- View Option -->
+
+                            <td>
+                                @if(strtoupper((string) $scheme->status) === 'ACTIVE')
+                                    <span class="badge rounded-pill" style="background: var(--status-active-bg); color: var(--status-active-text); border: 1px solid var(--status-active-border);">
+                                        Active
+                                    </span>
+                                @else
+                                    <span class="badge rounded-pill" style="background: var(--status-neutral-bg); color: var(--status-neutral-text); border: 1px solid var(--status-neutral-border);">
+                                        Inactive
+                                    </span>
+                                @endif
+                            </td>
+
+                            <td class="text-end pe-4">
+                                <div class="d-inline-flex align-items-center gap-1">
                                     <a href="{{ route('admin.deposit-schemes.show', $scheme) }}"
-                                       class="btn btn-sm btn-outline-dark" title="View Scheme Details">
+                                       class="btn btn-sm btn-outline-secondary"
+                                       title="View Details">
                                         <i class="bi bi-eye"></i>
                                     </a>
 
-                                    @if(auth()->user()->isSuperAdmin())
-                                    <!-- Rank Commissions Matrix Option -->
-                                    <a href="{{ route('superadmin.fd-commissions.edit', $scheme) }}"
-                                       class="btn btn-sm btn-outline-info" title="Configure / Manage Rank Commissions ({{ number_format((float) $scheme->total_commission_percentage, 2) }}%)">
-                                        <i class="bi bi-percent"></i>
-                                    </a>
-
-                                    <!-- Edit Option -->
                                     <a href="{{ route('admin.deposit-schemes.edit', $scheme) }}"
-                                       class="btn btn-sm btn-outline-primary" title="Edit Scheme">
-                                        <i class="bi bi-pencil"></i>
+                                       class="btn btn-sm btn-outline-primary"
+                                       title="Edit Scheme">
+                                        <i class="bi bi-pencil-square"></i>
                                     </a>
 
-                                    <!-- Clone Option -->
                                     <a href="{{ route('admin.deposit-schemes.clone', $scheme) }}"
-                                       class="btn btn-sm btn-outline-secondary" title="Clone Scheme: {{ $scheme->name }}">
+                                       class="btn btn-sm btn-outline-info"
+                                       title="Clone Scheme: {{ $scheme->name }}">
                                         <i class="bi bi-copy"></i>
                                     </a>
 
-                                    <!-- Status Toggle Option -->
-                                    <form action="{{ route('admin.deposit-schemes.toggle-status', $scheme) }}"
-                                          method="POST" class="d-inline"
-                                          data-confirm="Are you sure you want to {{ $scheme->isActive() ? 'deactivate' : 'activate' }} this scheme?"
-                                          data-confirm-title="{{ $scheme->isActive() ? 'Deactivate Scheme' : 'Activate Scheme' }}"
-                                          data-confirm-type="{{ $scheme->isActive() ? 'warning' : 'success' }}"
-                                          data-confirm-btn="{{ $scheme->isActive() ? 'Deactivate' : 'Activate' }}">
+                                    <form action="{{ route('admin.deposit-schemes.toggle-status', $scheme) }}" method="POST" class="d-inline">
                                         @csrf
-                                        <button type="submit" class="btn btn-sm {{ $scheme->isActive() ? 'btn-outline-warning' : 'btn-outline-success' }}"
-                                                title="{{ $scheme->isActive() ? 'Deactivate Scheme' : 'Activate Scheme' }}">
-                                            <i class="bi {{ $scheme->isActive() ? 'bi-slash-circle' : 'bi-check-circle' }}"></i>
+                                        <button type="submit"
+                                                class="btn btn-sm {{ strtoupper((string) $scheme->status) === 'ACTIVE' ? 'btn-outline-warning' : 'btn-outline-success' }}"
+                                                title="{{ strtoupper((string) $scheme->status) === 'ACTIVE' ? 'Deactivate' : 'Activate' }}">
+                                            <i class="bi {{ strtoupper((string) $scheme->status) === 'ACTIVE' ? 'bi-pause-fill' : 'bi-play-fill' }}"></i>
                                         </button>
                                     </form>
 
-                                    <!-- Delete Option -->
                                     <form action="{{ route('admin.deposit-schemes.destroy', $scheme) }}"
-                                          method="POST" class="d-inline"
-                                          data-confirm="Are you sure you want to delete scheme: {{ $scheme->name }} ({{ $scheme->code }})? This action cannot be undone."
-                                          data-confirm-title="Delete Deposit Scheme"
-                                          data-confirm-type="danger"
-                                          data-confirm-btn="Delete Scheme">
+                                          method="POST"
+                                          class="d-inline"
+                                          onsubmit="return confirm('Delete deposit scheme {{ $scheme->name }}?');">
                                         @csrf
                                         @method('DELETE')
-                                        <input type="hidden" name="force" value="1">
                                         <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete Scheme">
                                             <i class="bi bi-trash"></i>
                                         </button>
                                     </form>
-                                    @endif
                                 </div>
                             </td>
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="10" class="text-center py-5 text-muted">
-                                <div class="py-3">
-                                    <i class="bi bi-journal-x fs-1 d-block mb-2 text-muted"></i>
-                                    <h6 class="fw-semibold text-dark mb-1">No Deposit Schemes Found</h6>
-                                    <p class="small text-muted mb-3">No deposit schemes match the current filters or none have been configured yet.</p>
-                                    @if(auth()->user()->isSuperAdmin())
-                                    <a href="{{ route('admin.deposit-schemes.create') }}" class="btn btn-dark btn-sm">
-                                        <i class="bi bi-plus-lg me-1"></i> Add New Scheme
-                                    </a>
-                                    @endif
-                                </div>
+                            <td colspan="7" class="text-center py-5">
+                                <div class="mb-2" style="font-size: 2rem; color: var(--text-muted);"><i class="bi bi-journal-bookmark"></i></div>
+                                <div class="fw-bold mb-1" style="color: var(--text-heading);">No Deposit Schemes Found</div>
+                                <p class="small mb-3" style="color: var(--text-muted);">Create a new deposit scheme or adjust your search criteria.</p>
+                                <a href="{{ route('admin.deposit-schemes.create') }}" class="btn btn-sm btn-primary">
+                                    <i class="bi bi-plus-lg me-1"></i> Create Deposit Scheme
+                                </a>
                             </td>
                         </tr>
                     @endforelse
                 </tbody>
             </table>
         </div>
+
+        @if($schemes->hasPages())
+            <div class="p-3 border-top" style="border-color: var(--border-color) !important;">
+                {{ $schemes->links() }}
+            </div>
+        @endif
     </div>
-    @if($schemes->hasPages())
-        <div class="card-footer bg-white border-top py-2 px-3">
-            {{ $schemes->links() }}
-        </div>
-    @endif
 </div>
 @endsection

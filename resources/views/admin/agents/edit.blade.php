@@ -18,6 +18,32 @@
     </div>
 </div>
 
+@php
+    $pendingProfileRequest = \App\Models\AgentProfileChangeRequest::where('agent_id', $agent->id)->where('status', 'pending')->latest()->first();
+@endphp
+@if($pendingProfileRequest)
+<div class="alert alert-warning border-warning d-flex align-items-center justify-content-between p-3 mb-4 rounded-3 shadow-sm">
+    <div class="d-flex align-items-center gap-2">
+        <i class="bi bi-exclamation-triangle-fill fs-4 text-warning"></i>
+        <div>
+            <strong>Pending Profile Change Request:</strong>
+            This agent submitted Change Request #{{ $pendingProfileRequest->request_number }}
+            @if($pendingProfileRequest->is_urgent)
+                <span class="badge bg-danger text-white ms-1">Urgent</span>
+            @endif
+            @if($pendingProfileRequest->reason)
+                &mdash; <em>"{{ Str::limit($pendingProfileRequest->reason, 80) }}"</em>
+            @endif
+        </div>
+    </div>
+    @if(auth()->user()->isSuperAdmin())
+        <a href="{{ route('superadmin.agent-requests.show', $pendingProfileRequest) }}" class="btn btn-warning btn-sm fw-bold">
+            <i class="bi bi-box-arrow-up-right me-1"></i> Review Request
+        </a>
+    @endif
+</div>
+@endif
+
 <form method="POST" action="{{ route('admin.agents.update', $agent) }}" enctype="multipart/form-data">
     @csrf
     @method('PUT')
@@ -113,14 +139,19 @@
 
                         <!-- Reset Password with Auto-Generation -->
                         <div class="col-12">
-                            <x-password-generator-input
-                                name="password"
-                                id="agent_edit_password"
-                                label="Reset Agent Password"
-                                placeholder="Leave blank to keep existing password"
-                                hint="Leave empty to retain current password, or auto-generate/enter a new one."
-                                checkboxLabel="Send updated credentials email to agent"
-                            />
+                            @include('superadmin.agent-passwords._inline-credential-box', ['agent' => $agent, 'showResetButton' => false])
+
+                            <div class="mt-2">
+                                <x-password-generator-input
+                                    name="password"
+                                    id="agent_edit_password"
+                                    label="Reset Agent Password"
+                                    placeholder="Leave blank to keep existing password"
+                                    hint="Leave empty to retain current password, or auto-generate/enter a new one."
+                                    checkboxLabel="Send updated credentials email to agent"
+                                    :showPasswordToggle="true"
+                                />
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -167,6 +198,40 @@
                             @endif
                             @error('rank_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
                         </div>
+
+                        <!-- Sponsor / Parent Upline Agent -->
+                        @if($agent->isDeputyDirector())
+                            <div class="col-12">
+                                <label class="form-label fw-medium">Sponsor / Parent Upline Agent</label>
+                                <input type="text" class="form-control bg-light" value="Apex / Top of Network (No Upline)" readonly>
+                                <div class="form-text text-muted" style="font-size:0.75rem;">Deputy Director is the top of the society agent tree.</div>
+                            </div>
+                        @else
+                            <div class="col-12">
+                                <label for="parent_agent_id" class="form-label fw-medium">
+                                    Sponsor / Parent Upline Agent
+                                    <span class="badge bg-light text-secondary border ms-1" style="font-size:0.7rem;">Top in Agent Tree: Deputy Director</span>
+                                </label>
+                                <select id="parent_agent_id" name="parent_agent_id" class="form-select @error('parent_agent_id') is-invalid @enderror">
+                                    @if(isset($ddAgent) && $ddAgent && $agent->id !== $ddAgent->id)
+                                        <option value="{{ $ddAgent->id }}" {{ old('parent_agent_id', $agent->parent_agent_id) == $ddAgent->id ? 'selected' : '' }}>
+                                            {{ $ddAgent->name }} ({{ $ddAgent->member_code ?? $ddAgent->agent_id }}) — Deputy Director (Top of Network)
+                                        </option>
+                                    @endif
+                                    @foreach($parentAgents as $parent)
+                                        @if((!isset($ddAgent) || !$ddAgent || $parent->id !== $ddAgent->id) && $parent->id !== $agent->id)
+                                            <option value="{{ $parent->id }}" {{ old('parent_agent_id', $agent->parent_agent_id) == $parent->id ? 'selected' : '' }}>
+                                                {{ $parent->name }} ({{ $parent->member_code ?? $parent->agent_id }}) — {{ $parent->rank?->name ?? 'Agent' }}
+                                            </option>
+                                        @endif
+                                    @endforeach
+                                </select>
+                                <div class="form-text text-muted" style="font-size:0.75rem;">
+                                    Supervisor/sponsor in the recruitment tree. Direct agents are sponsored by Deputy Director.
+                                </div>
+                                @error('parent_agent_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                            </div>
+                        @endif
 
                         <!-- Status -->
                         <div class="col-12">

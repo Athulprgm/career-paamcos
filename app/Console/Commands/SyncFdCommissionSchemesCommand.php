@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\AgentRank;
 use App\Models\AuditLog;
 use App\Models\Commission;
 use App\Models\Deposit;
@@ -36,19 +37,56 @@ class SyncFdCommissionSchemesCommand extends Command
     ): int {
         $this->info('Starting FD Deposit Schemes Commission Synchronization...');
 
-        // 1. Locate Master Golden Scheme: FD 7 Year (FD7Y)
-        $masterScheme = DepositScheme::where('code', 'FD7Y')
-            ->orWhere(function ($q) {
-                $q->where('scheme_type', 'FD')
-                    ->where('tenure', 7)
-                    ->where('tenure_unit', 'YEARS');
-            })
-            ->first();
+        // 1. Locate Master Golden Scheme: FD 7 Year (FD7Y) or initialize standard template
+        $masterScheme = DepositScheme::where('code', 'FD7Y')->first()
+            ?? DepositScheme::where('scheme_type', 'FD')
+                ->where('tenure', 7)
+                ->where('tenure_unit', 'YEARS')
+                ->where('code', 'not like', 'KSP%')
+                ->first();
+
+        $allRanks = AgentRank::orderBy('level')->get();
 
         if (! $masterScheme) {
-            $this->error('Master FD 7 Year deposit scheme (FD7Y) not found.');
+            $masterScheme = DepositScheme::firstOrCreate(
+                ['code' => 'FD7Y'],
+                [
+                    'name' => 'FD 7 Year (84 Months)',
+                    'scheme_type' => 'FD',
+                    'tenure' => 7,
+                    'tenure_unit' => 'YEARS',
+                    'interest_rate' => 10.0,
+                    'total_commission_percentage' => 74.00,
+                    'status' => 'ACTIVE',
+                    'collection_frequency' => 'ONE_TIME',
+                    'payment_frequency' => 'one_time',
+                    'commission_payout_frequency' => 'one_time',
+                ]
+            );
 
-            return self::FAILURE;
+            if ($allRanks->isNotEmpty()) {
+                foreach (range(1, 7) as $yr) {
+                    foreach ($allRanks as $r) {
+                        $level = (int) $r->level;
+                        if ($yr === 1) {
+                            $pct = $level <= 6 ? 1.00 : ($level <= 8 ? 0.50 : 0.25);
+                        } else {
+                            $pct = $level === 1 ? (float) $yr : ($level <= 6 ? 1.00 : ($level <= 8 ? 0.50 : 0.25));
+                        }
+                        DepositSchemeRankCommission::firstOrCreate(
+                            [
+                                'deposit_scheme_id' => $masterScheme->id,
+                                'rank_id' => $r->id,
+                                'payout_year' => $yr,
+                            ],
+                            [
+                                'commission_percentage' => $pct,
+                                'is_eligible' => true,
+                            ]
+                        );
+                    }
+                }
+            }
         }
 
         $this->info("Found Master Scheme: [{$masterScheme->name}] (Code: {$masterScheme->code}, ID: {$masterScheme->id})");
@@ -82,13 +120,12 @@ class SyncFdCommissionSchemesCommand extends Command
 
         try {
             foreach ($targetCodes as $tenureYears => $code) {
-                $scheme = DepositScheme::where('code', $code)
-                    ->orWhere(function ($q) use ($tenureYears) {
-                        $q->where('scheme_type', 'FD')
-                            ->where('tenure', $tenureYears)
-                            ->where('tenure_unit', 'YEARS');
-                    })
-                    ->first();
+                $scheme = DepositScheme::where('code', $code)->first()
+                    ?? DepositScheme::where('scheme_type', 'FD')
+                        ->where('tenure', $tenureYears)
+                        ->where('tenure_unit', 'YEARS')
+                        ->where('code', 'not like', 'KSP%')
+                        ->first();
 
                 if (! $scheme) {
                     $this->warn("Scheme for {$tenureYears} Year(s) ({$code}) not found, skipping.");
@@ -131,6 +168,8 @@ class SyncFdCommissionSchemesCommand extends Command
                             'sort_order' => $masterRow->rank?->sort_order,
                             'is_eligible' => (bool) $masterRow->is_eligible,
                             'commission_percentage' => (float) $masterRow->commission_percentage,
+                            'regular_commission_rate' => $year === 1 ? 0.00 : (float) $masterRow->commission_percentage,
+                            'spot_commission_rate' => $year === 1 ? (float) $masterRow->commission_percentage : 0.00,
                             'payout_year' => $year,
                         ];
                     }
@@ -162,6 +201,7 @@ class SyncFdCommissionSchemesCommand extends Command
 
                 // Sync CommissionRules table
                 $schemeService->syncCommissionRules($scheme, $syncedSnapshot);
+                $schemeService->syncDynamicSchemeCommissionRules($scheme, $syncedSnapshot);
 
                 $this->info(" -> Synced {$scheme->code}: {$tenureYears} year(s) configured. Total commission updated: {$oldTotal}% => {$newTotalCommission}%");
 
@@ -175,7 +215,21 @@ class SyncFdCommissionSchemesCommand extends Command
             }
 
             // Also make sure master scheme rules are completely in sync
-            $schemeService->syncCommissionRules($masterScheme);
+            $masterSnapshot = [];
+            foreach ($masterScheme->rankCommissions as $mRow) {
+                $mYr = (int) $mRow->payout_year;
+                $mPct = (float) $mRow->commission_percentage;
+                $masterSnapshot[] = [
+                    'rank_id' => $mRow->rank_id,
+                    'is_eligible' => (bool) $mRow->is_eligible,
+                    'commission_percentage' => $mPct,
+                    'regular_commission_rate' => $mYr === 1 ? 0.00 : $mPct,
+                    'spot_commission_rate' => $mYr === 1 ? $mPct : 0.00,
+                    'payout_year' => $mYr,
+                ];
+            }
+            $schemeService->syncCommissionRules($masterScheme, $masterSnapshot);
+            $schemeService->syncDynamicSchemeCommissionRules($masterScheme, $masterSnapshot);
 
             // 3. Fix & Synchronize existing active deposit commissions if requested or default
             if ($this->option('fix-deposits') || ! $this->option('no-interaction')) {

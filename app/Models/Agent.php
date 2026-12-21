@@ -6,6 +6,11 @@ use App\Services\NumberingService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\URL;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Unique;
+use Illuminate\Validation\ValidationException;
 
 class Agent extends Model
 {
@@ -17,7 +22,7 @@ class Agent extends Model
     {
         static::creating(function (Agent $agent) {
             if (empty($agent->agent_id) && empty($agent->member_code)) {
-                $code = static::generateAgentId($agent->name, $agent->joining_date);
+                $code = static::generateAgentId($agent->name, $agent->joining_date, $agent->isSuperAdmin());
                 $agent->agent_id = $code;
                 $agent->member_code = $code;
             } elseif (empty($agent->agent_id)) {
@@ -25,6 +30,11 @@ class Agent extends Model
             } elseif (empty($agent->member_code)) {
                 $agent->member_code = $agent->agent_id;
             }
+
+            static::releaseTrashedUniqueConflicts(
+                $agent->agent_id ?? $agent->member_code,
+                $agent->email
+            );
         });
 
         static::created(function (Agent $agent) {
@@ -32,11 +42,188 @@ class Agent extends Model
                 app(NumberingService::class)->recordUsage('agent', (string) $agent->agent_id);
             }
         });
+
+        static::saving(function (Agent $agent) {
+            if ($agent->exists && $agent->isDirty('parent_agent_id') && $agent->parent_agent_id !== null) {
+                $parentId = (int) $agent->parent_agent_id;
+                if ($parentId === (int) $agent->id) {
+                    throw ValidationException::withMessages([
+                        'parent_agent_id' => 'An agent cannot be their own parent upline agent.',
+                    ]);
+                }
+
+                if (static::wouldCreateHierarchyCycle($agent, $parentId)) {
+                    throw ValidationException::withMessages([
+                        'parent_agent_id' => 'Circular hierarchy detected: assigning this parent agent would create an upline loop.',
+                    ]);
+                }
+            }
+        });
+
+        static::deleted(function (Agent $agent) {
+            if (! $agent->isForceDeleting()) {
+                $agent->releaseUniqueIdentifiers();
+            }
+        });
     }
 
-    public static function generateAgentId(?string $name = null, $joiningDate = null): string
+    public static function generateAgentId(?string $name = null, $joiningDate = null, bool $isSuperAdmin = false): string
     {
-        return app(NumberingService::class)->generateAgentId($name, $joiningDate);
+        return app(NumberingService::class)->generateAgentId($name, $joiningDate, $isSuperAdmin);
+    }
+
+    /**
+     * Build a unique placeholder member code for a soft-deleted agent record.
+     */
+    public static function buildDeletedMemberCode(int $id): string
+    {
+        return 'DEL#'.$id;
+    }
+
+    /**
+     * Build a unique archived email address for a soft-deleted agent record.
+     */
+    public static function buildDeletedEmail(int $id, ?string $email): string
+    {
+        $prefix = 'deleted_'.$id.'_';
+        $emailValue = (string) $email;
+
+        if (str_starts_with($emailValue, $prefix)) {
+            return substr($emailValue, 0, 255);
+        }
+
+        return substr($prefix.$emailValue, 0, 255);
+    }
+
+    /**
+     * Release unique identifier columns on a soft-deleted agent so deleted codes can be reused.
+     */
+    public function releaseUniqueIdentifiers(): void
+    {
+        DB::table($this->getTable())
+            ->where('id', $this->id)
+            ->whereNotNull('deleted_at')
+            ->update([
+                'agent_id' => null,
+                'member_code' => static::buildDeletedMemberCode((int) $this->id),
+                'email' => static::buildDeletedEmail((int) $this->id, $this->email),
+            ]);
+    }
+
+    /**
+     * Release unique identifiers on any soft-deleted agents colliding with a code or email.
+     */
+    public static function releaseTrashedUniqueConflicts(?string $agentCode = null, ?string $email = null, ?int $ignoreId = null): void
+    {
+        $cleanCode = $agentCode !== null ? trim($agentCode) : '';
+        $cleanEmail = $email !== null ? trim($email) : '';
+
+        if ($cleanCode === '' && $cleanEmail === '') {
+            return;
+        }
+
+        $query = static::onlyTrashed();
+
+        if ($ignoreId !== null) {
+            $query->where('id', '!=', $ignoreId);
+        }
+
+        $query->where(function ($sub) use ($cleanCode, $cleanEmail) {
+            if ($cleanCode !== '') {
+                $sub->where('agent_id', $cleanCode)
+                    ->orWhere('member_code', $cleanCode);
+            }
+
+            if ($cleanEmail !== '') {
+                if ($cleanCode !== '') {
+                    $sub->orWhere('email', $cleanEmail);
+                } else {
+                    $sub->where('email', $cleanEmail);
+                }
+            }
+        });
+
+        $query->get()->each(function (Agent $trashedAgent): void {
+            $trashedAgent->releaseUniqueIdentifiers();
+        });
+    }
+
+    /**
+     * Build unique validation rules for agent_id and member_code excluding soft-deleted agents.
+     *
+     * @return array<int, Unique>
+     */
+    public static function uniqueCodeValidationRules(?int $ignoreId = null): array
+    {
+        $agentIdRule = Rule::unique('agents', 'agent_id')->whereNull('deleted_at');
+        $memberCodeRule = Rule::unique('agents', 'member_code')->whereNull('deleted_at');
+
+        if ($ignoreId !== null) {
+            $agentIdRule->ignore($ignoreId);
+            $memberCodeRule->ignore($ignoreId);
+        }
+
+        return [$agentIdRule, $memberCodeRule];
+    }
+
+    /**
+     * Build a unique validation rule for email excluding soft-deleted agents.
+     */
+    public static function uniqueEmailValidationRule(?int $ignoreId = null): Unique
+    {
+        $rule = Rule::unique('agents', 'email')->whereNull('deleted_at');
+
+        if ($ignoreId !== null) {
+            $rule->ignore($ignoreId);
+        }
+
+        return $rule;
+    }
+
+    /**
+     * Check whether assigning $parentAgentId as parent of $agent would create a self-reference or upline cycle.
+     */
+    public static function wouldCreateHierarchyCycle(Agent $agent, ?int $parentAgentId): bool
+    {
+        if (! $agent->exists || $parentAgentId === null) {
+            return false;
+        }
+
+        if ((int) $agent->id === $parentAgentId) {
+            return true;
+        }
+
+        $visited = [(int) $agent->id => true];
+        $cursorId = $parentAgentId;
+        $depth = 0;
+
+        while ($cursorId !== null && $depth < 100) {
+            if (isset($visited[$cursorId])) {
+                return true;
+            }
+
+            $visited[$cursorId] = true;
+            $nextParentId = static::withTrashed()->where('id', $cursorId)->value('parent_agent_id');
+            $cursorId = $nextParentId !== null ? (int) $nextParentId : null;
+            $depth++;
+        }
+
+        return false;
+    }
+
+    /**
+     * Generate a cryptographically signed direct login link for this agent.
+     */
+    public function generateLoginLink(int $expirationDays = 7): string
+    {
+        return URL::temporarySignedRoute(
+            'agent.magic-login',
+            now()->addDays($expirationDays),
+            [
+                'agent' => $this->id,
+                'hash' => sha1($this->id.$this->email.$this->created_at),
+            ]
+        );
     }
 
     protected $fillable = [
@@ -61,11 +248,13 @@ class Agent extends Model
 
     protected $hidden = [
         'password',
+        'encrypted_password',
     ];
 
     protected $casts = [
         'joining_date' => 'date',
         'password' => 'hashed',
+        'encrypted_password' => 'encrypted',
     ];
 
     // ─── Accessors & Mutators ─────────────────────────────────────────────────
@@ -90,7 +279,9 @@ class Agent extends Model
                 return asset($image);
             }
 
-            return asset('storage/'.ltrim($image, '/'));
+            $relativePath = ltrim((string) preg_replace('#^/?storage/#', '', $image), '/');
+
+            return asset('storage/'.$relativePath);
         }
 
         if ($this->isSuperAdmin()) {
@@ -101,6 +292,19 @@ class Agent extends Model
             if (file_exists(public_path('logo-transparent.png'))) {
                 return asset('logo-transparent.png');
             }
+        }
+
+        return null;
+    }
+
+    public function getIdCoverUrlAttribute(): ?string
+    {
+        if (file_exists(public_path('images/agent-id-cover.jpg'))) {
+            return asset('images/agent-id-cover.jpg');
+        }
+
+        if (file_exists(public_path('agent-id-cover.jpg'))) {
+            return asset('agent-id-cover.jpg');
         }
 
         return null;
@@ -118,6 +322,42 @@ class Agent extends Model
 
         return strtolower((string) ($this->email ?? '')) === 'superadmin@multicred.com'
             || strtolower((string) ($this->name ?? '')) === 'super administrator';
+    }
+
+    /**
+     * Check if this agent holds the top career rank (Deputy Director, Level 12) or is Super Admin.
+     */
+    public function isDeputyDirector(): bool
+    {
+        return (int) ($this->rank?->level ?? $this->careerLevel?->level ?? 0) === 12
+            || in_array(strtoupper((string) ($this->rank?->code ?? $this->careerLevel?->code ?? '')), ['DEPUTY_DIRECTOR', 'DEPUTY DIRECTOR'], true)
+            || $this->isSuperAdmin();
+    }
+
+    /**
+     * Retrieve the society's apex Deputy Director (Rank 12) agent profile.
+     */
+    public static function getDeputyDirectorAgent(): ?Agent
+    {
+        // 1. Try to get through Super Admin user profile
+        $superAdmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))
+            ->first()
+            ?? User::where('email', 'superadmin@multicred.com')->first();
+
+        if ($superAdmin) {
+            $agent = $superAdmin->ensureSuperAdminAgentProfile();
+            if ($agent) {
+                return $agent;
+            }
+        }
+
+        // 2. Query active agent with Rank Level 12 (Deputy Director)
+        return static::whereHas('rank', function ($q) {
+            $q->where('level', 12)->orWhere('code', 'DEPUTY_DIRECTOR');
+        })->where('status', self::STATUS_ACTIVE)->first()
+            ?? static::whereHas('rank', function ($q) {
+                $q->where('level', 12)->orWhere('code', 'DEPUTY_DIRECTOR');
+            })->first();
     }
 
     public function getAgentIdAttribute(): ?string
@@ -208,6 +448,11 @@ class Agent extends Model
         return $this->hasMany(PromotionRequest::class, 'agent_id');
     }
 
+    public function profileChangeRequests()
+    {
+        return $this->hasMany(AgentProfileChangeRequest::class, 'agent_id');
+    }
+
     public function careerHistories()
     {
         return $this->hasMany(CareerHistory::class, 'agent_id')->latest('promotion_date');
@@ -226,6 +471,79 @@ class Agent extends Model
     public function user()
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    public function agentNotifications()
+    {
+        return $this->hasMany(AgentNotification::class, 'agent_id');
+    }
+
+    public function deviceTokens()
+    {
+        return $this->hasMany(AgentDeviceToken::class, 'agent_id');
+    }
+
+    public function shareAccount()
+    {
+        return $this->hasOne(ShareAccount::class, 'agent_id');
+    }
+
+    public function shareTransactions()
+    {
+        return $this->hasMany(ShareTransaction::class, 'agent_id')->latest('id');
+    }
+
+    public function pigmiSetting()
+    {
+        return $this->hasOne(PigmiAgentSetting::class, 'agent_id');
+    }
+
+    public function pigmiCustomerAccounts()
+    {
+        return $this->hasMany(PigmiCustomerAccount::class, 'assigned_agent_id');
+    }
+
+    public function pigmiCollections()
+    {
+        return $this->hasMany(PigmiCollection::class, 'agent_id')->latest('id');
+    }
+
+    public function isPigmiEnabled(): bool
+    {
+        $setting = $this->relationLoaded('pigmiSetting')
+            ? $this->getRelation('pigmiSetting')
+            : $this->pigmiSetting()->first();
+
+        return (bool) ($setting?->is_pigmi_enabled ?? false);
+    }
+
+    public function isPigmiOnly(): bool
+    {
+        $setting = $this->relationLoaded('pigmiSetting')
+            ? $this->getRelation('pigmiSetting')
+            : $this->pigmiSetting()->first();
+
+        return (bool) ($setting?->is_pigmi_only ?? false);
+    }
+
+    public function schemePermissions()
+    {
+        return $this->hasMany(PigmiAgentSchemePermission::class, 'agent_id');
+    }
+
+    public function collectionAssignments()
+    {
+        return $this->hasMany(CollectionCustomerAssignment::class, 'agent_id');
+    }
+
+    public function depositCollectionSubmissions()
+    {
+        return $this->hasMany(DepositCollectionSubmission::class, 'agent_id');
+    }
+
+    public function cashSettlements()
+    {
+        return $this->hasMany(AgentCashSettlement::class, 'agent_id');
     }
 
     public const STATUS_ACTIVE = 'active';
@@ -265,6 +583,99 @@ class Agent extends Model
     public function scopeByBranch($query, $branchId)
     {
         return $query->where('branch_id', $branchId);
+    }
+
+    /**
+     * Scope to normal agents (excludes dedicated Pigmi-only collection agents).
+     */
+    public function scopeNormalAgents($query)
+    {
+        return $query->whereDoesntHave('pigmiSetting', function ($q): void {
+            $q->where('is_pigmi_only', true);
+        });
+    }
+
+    /**
+     * Scope to dedicated Pigmi-only collection agents.
+     */
+    public function scopeCollectionAgents($query)
+    {
+        return $query->whereHas('pigmiSetting', function ($q): void {
+            $q->where('is_pigmi_only', true);
+        });
+    }
+
+    /**
+     * Scope to all agents configured for Pigmi collection (dedicated or dual-role).
+     */
+    public function scopePigmiConfigured($query)
+    {
+        return $query->whereHas('pigmiSetting');
+    }
+
+    /**
+     * Exclude the Super Admin's apex Deputy Director profile from general agent credential listings.
+     */
+    public function scopeExcludeSuperAdmin($query)
+    {
+        return $query->where(function ($q): void {
+            $q->whereNull('email')
+                ->orWhereRaw('LOWER(email) != ?', ['superadmin@multicred.com']);
+        })->where(function ($q): void {
+            $q->whereNull('name')
+                ->orWhereRaw('LOWER(name) != ?', ['super administrator']);
+        })->whereDoesntHave('user.roles', function ($q): void {
+            $q->where('slug', 'super_admin');
+        });
+    }
+
+    /**
+     * Persist an AES-encrypted recoverable copy of the agent's password
+     * for Super Admin viewing/recovery without storing Super Admin's own password.
+     */
+    public function saveViewablePassword(?string $plainPassword): void
+    {
+        if ($plainPassword === null || $plainPassword === '' || $this->isSuperAdmin()) {
+            return;
+        }
+
+        if ($this->getViewablePassword() === $plainPassword) {
+            return;
+        }
+
+        $this->encrypted_password = $plainPassword;
+        $this->saveQuietly();
+    }
+
+    /**
+     * Decrypt and return the stored agent password if available.
+     */
+    public function getViewablePassword(): ?string
+    {
+        $rawEncrypted = $this->getAttributes()['encrypted_password'] ?? null;
+        if ($rawEncrypted === null || $rawEncrypted === '') {
+            return null;
+        }
+
+        if ($this->isSuperAdmin()) {
+            return null;
+        }
+
+        try {
+            $decrypted = $this->encrypted_password;
+
+            return is_string($decrypted) && $decrypted !== '' ? $decrypted : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Determine whether an encrypted recoverable password is available for this agent.
+     */
+    public function hasViewablePassword(): bool
+    {
+        return $this->getViewablePassword() !== null;
     }
 
     public function isActive(): bool

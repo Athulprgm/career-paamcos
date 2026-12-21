@@ -1,175 +1,119 @@
-@extends('emails.layout', ['preheader' => 'Your ' . ($accountType ?? 'Portal') . ' login credentials for ' . config('app.name', 'MultiCred')])
+@extends('emails.layout', ['preheader' => 'Your ' . ($accountType ?? 'Portal') . ' login credentials for ' . config('app.name', 'Pristine Agro')])
 
-@section('content')
-<!-- ONBOARDING STATUS PILL -->
-<table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin-bottom: 16px;">
+@section('hero')
+<div style="font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #0D7A43; margin-bottom: 10px;">
+    OFFICIAL ONBOARDING &nbsp;&bull;&nbsp; PORTAL ACCESS GRANTED
+</div>
+
+<h1 style="margin: 0 0 14px 0; font-family: 'Manrope', 'Google Sans', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; font-size: 27px; font-weight: 800; line-height: 1.24; letter-spacing: -0.03em; color: #0D7A43;">
+    Welcome, {{ $recipientName }}<br />
+    {{ $accountType }} Portal
+</h1>
+
+<p style="margin: 0 auto 24px auto; max-width: 455px; font-size: 13px; line-height: 1.75; color: #4A5568;">
+    Your <strong style="color: #1E293B;">{{ $accountType }}</strong> account has been provisioned. Review your official system credentials below to sign in to your dedicated banking workspace.
+</p>
+
+<table role="presentation" border="0" cellpadding="0" cellspacing="0" align="center" style="margin: 0 auto;">
     <tr>
-        <td class="status-pill" style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; background-color: #ECFDF5; border: 1px solid #A7F3D0; color: #14532D; border-radius: 9999px; padding: 4px 12px; display: inline-block;">
-            &bull; Official Onboarding &bull; Portal Access Granted
+        <td align="center" bgcolor="#24352D" style="background-color: #24352D; border-radius: 2px;">
+            <a href="{{ $magicLoginUrl ?: $loginUrl }}" target="_blank" class="cta-btn" style="display: inline-block; background-color: #24352D; color: #FFFFFF; font-size: 12.5px; font-weight: 700; text-decoration: none; padding: 12px 28px; border-radius: 2px;">
+                {{ !empty($magicLoginUrl) ? 'Sign In to Portal (Instant Access)' : 'Sign In to Portal' }}
+            </a>
         </td>
     </tr>
 </table>
+@endsection
 
-<!-- HEADLINE -->
-<h1 class="title-text" style="margin: 0 0 12px 0; font-size: 22px; font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; color: #0F172A;">
-    Welcome to {{ config('app.name', 'MultiCred') }}, {{ $recipientName }}
-</h1>
-
-<!-- BODY COPY -->
-<p class="body-text" style="margin: 0 0 24px 0; font-size: 14px; line-height: 1.6; color: #334155;">
-    Your <strong>{{ $accountType }}</strong> account has been successfully provisioned within the {{ config('app.name', 'MultiCred') }} Deposit &amp; Commission management platform. Below are your official system credentials to sign in to your dedicated portal.
-</p>
-
+@section('content')
 @if(!empty($customMessage))
-<!-- CUSTOM MESSAGE / NOTICE -->
 <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom: 24px;">
     <tr>
-        <td class="notice-box" style="background-color: #F8FAFC; border: 1px solid #CBD5E1; border-left: 3px solid #C2410C; border-radius: 8px; padding: 14px 18px;">
-            <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-                <tr>
-                    <td class="notice-text" style="font-size: 13px; line-height: 1.55; color: #334155;">
-                        <strong style="color: #0F172A; font-weight: 600;">Note:</strong> {{ $customMessage }}
-                    </td>
-                </tr>
-            </table>
+        <td bgcolor="#F3F5FB" style="background-color: #F3F5FB; border-left: 3px solid #0D7A43; padding: 14px 18px; font-size: 12.5px; line-height: 1.6; color: #334155;">
+            <strong style="color: #0D7A43;">Official Notice:</strong> {{ $customMessage }}
         </td>
     </tr>
 </table>
 @endif
 
 <!-- CREDENTIALS SPECIFICATIONS CARD -->
-<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" class="spec-container" style="background-color: #FAFAFA; border: 1px solid #CBD5E1; border-radius: 12px; margin-bottom: 28px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);">
+<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#F8FAFC" style="background-color: #F8FAFC; border: 1px solid #E2E8F0; margin-bottom: 24px;">
     <tr>
-        <td style="padding: 22px 24px;">
+        <td style="padding: 20px 22px;">
             <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-                
                 <!-- ROW 1: Login Email & Temporary Password -->
                 <tr>
-                    <td width="48%" class="spec-cell" style="vertical-align: top; padding-bottom: 16px;">
-                        <div class="spec-label" style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #64748B; margin-bottom: 6px;">
+                    <td width="48%" class="spec-cell" valign="top" style="vertical-align: top; padding-bottom: 16px;">
+                        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #64748B; margin-bottom: 5px;">
                             Login Email / Username
                         </div>
-                        <div class="spec-value" style="font-size: 13px; font-weight: 600; color: #0F172A; word-break: break-all;">
-                            <span class="mono-pill" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; background-color: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 6px; padding: 4px 10px; color: #0F172A; display: inline-block;">
-                                {{ $loginEmail }}
-                            </span>
+                        <div style="font-size: 13.5px; font-weight: 600; color: #1E293B; word-break: break-all;">
+                            {{ $loginEmail }}
                         </div>
                     </td>
-
-                    <td width="4%" class="spec-spacer" style="font-size: 1px; line-height: 1px;">&nbsp;</td>
-
-                    <td width="48%" class="spec-cell" style="vertical-align: top; padding-bottom: 16px;">
-                        <div class="spec-label" style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #6B7280; margin-bottom: 6px;">
+                    <td width="4%" class="spec-spacer">&nbsp;</td>
+                    <td width="48%" class="spec-cell" valign="top" style="vertical-align: top; padding-bottom: 16px;">
+                        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #64748B; margin-bottom: 5px;">
                             Temporary Password
                         </div>
-                        <div class="spec-value" style="font-size: 13px; font-weight: 700; color: #111827;">
-                            <span class="mono-pill" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; letter-spacing: 0.04em; background-color: #FFFFFF; border: 1px solid #111827; border-radius: 6px; padding: 4px 10px; color: #111827; display: inline-block; font-weight: 700;">
-                                {{ $rawPassword }}
-                            </span>
+                        <div style="font-family: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 14px; font-weight: 700; letter-spacing: 0.04em; color: #111827; word-break: break-all;">
+                            {{ $rawPassword }}
                         </div>
                     </td>
                 </tr>
 
-                <!-- HAIRLINE DIVIDER -->
                 <tr>
-                    <td colspan="3" class="spec-divider" style="border-top: 1px solid #EAEAEA; padding: 0; font-size: 1px; line-height: 1px;">&nbsp;</td>
+                    <td colspan="3" style="border-top: 1px solid #E2E8F0; font-size: 1px; line-height: 1px; height: 1px;">&nbsp;</td>
                 </tr>
 
-                <!-- ROW 2: Account Role & Assigned Branch -->
+                <!-- ROW 2: Account Role & Branch -->
                 <tr>
-                    <td width="48%" class="spec-cell" style="vertical-align: top; padding-top: 16px; padding-bottom: 16px;">
-                        <div class="spec-label" style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #6B7280; margin-bottom: 6px;">
+                    <td width="48%" class="spec-cell" valign="top" style="vertical-align: top; padding-top: 16px; @if(!empty($identifier)) padding-bottom: 16px; @endif">
+                        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #64748B; margin-bottom: 5px;">
                             Account Role / Designation
                         </div>
-                        <div class="spec-value" style="font-size: 13px; font-weight: 600; color: #111827;">
-                            {{ $accountType }} @if(!empty($roleOrRank)) &bull; {{ $roleOrRank }} @endif
+                        <div style="font-size: 13px; font-weight: 600; color: #1E293B;">
+                            {{ $accountType }}@if(!empty($roleOrRank)) &bull; {{ $roleOrRank }}@endif
                         </div>
                     </td>
-
-                    <td width="4%" class="spec-spacer" style="font-size: 1px; line-height: 1px;">&nbsp;</td>
-
-                    <td width="48%" class="spec-cell" style="vertical-align: top; padding-top: 16px; padding-bottom: 16px;">
-                        <div class="spec-label" style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #6B7280; margin-bottom: 6px;">
+                    <td width="4%" class="spec-spacer">&nbsp;</td>
+                    <td width="48%" class="spec-cell @if(empty($identifier)) spec-cell-last @endif" valign="top" style="vertical-align: top; padding-top: 16px; @if(!empty($identifier)) padding-bottom: 16px; @endif">
+                        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #64748B; margin-bottom: 5px;">
                             Assigned Branch
                         </div>
-                        <div class="spec-value" style="font-size: 13px; font-weight: 600; color: #111827;">
+                        <div style="font-size: 13px; font-weight: 600; color: #1E293B;">
                             {{ $branchName ?: 'Central Administration' }}
                         </div>
                     </td>
                 </tr>
 
                 @if(!empty($identifier))
-                <!-- HAIRLINE DIVIDER -->
                 <tr>
-                    <td colspan="3" class="spec-divider" style="border-top: 1px solid #EAEAEA; padding: 0; font-size: 1px; line-height: 1px;">&nbsp;</td>
+                    <td colspan="3" style="border-top: 1px solid #E2E8F0; font-size: 1px; line-height: 1px; height: 1px;">&nbsp;</td>
                 </tr>
 
-                <!-- ROW 3: Official Code / Identifier -->
+                <!-- ROW 3: Official Reference Identifier -->
                 <tr>
-                    <td colspan="3" class="spec-cell spec-cell-last" style="vertical-align: top; padding-top: 16px;">
-                        <div class="spec-label" style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #64748B; margin-bottom: 6px;">
+                    <td colspan="3" class="spec-cell spec-cell-last" valign="top" style="vertical-align: top; padding-top: 16px;">
+                        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #64748B; margin-bottom: 5px;">
                             Official Reference Identifier
                         </div>
-                        <div class="spec-value" style="font-size: 13px; font-weight: 600; color: #0F172A;">
-                            <span class="mono-pill" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; background-color: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 6px; padding: 3px 8px; color: #334155; display: inline-block;">
-                                {{ $identifier }}
-                            </span>
+                        <div style="font-family: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13.5px; font-weight: 700; color: #0D7A43;">
+                            {{ $identifier }}
                         </div>
                     </td>
                 </tr>
                 @endif
-
             </table>
         </td>
     </tr>
 </table>
 
-<!-- PRIMARY CTA BUTTON -->
-<table role="presentation" border="0" cellpadding="0" cellspacing="0" class="btn-table" style="margin-bottom: 28px;">
-    <tr>
-        <td>
-            <!--[if !mso]><!-->
-            <a href="{{ $loginUrl }}" target="_blank" class="cta-btn" style="display: inline-block; background-color: #14532D; color: #FFFFFF; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; text-decoration: none; padding: 12px 28px; border-radius: 8px;">
-                Sign In to Portal &rarr;
-            </a>
-            <!--<![endif]-->
-        </td>
-    </tr>
-</table>
-
-<!-- CRITICAL SECURITY NOTICE -->
-<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom: 20px;">
-    <tr>
-        <td class="notice-box" style="background-color: #F8FAFC; border: 1px solid #CBD5E1; border-left: 3px solid #14532D; border-radius: 8px; padding: 16px 18px;">
-            <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-                <tr>
-                    <td class="notice-text" style="font-size: 12px; line-height: 1.6; color: #475569;">
-                        <strong style="color: #0F172A; font-weight: 600;">Security Guidelines:</strong>
-                        <ol style="margin: 6px 0 0 0; padding-left: 18px;">
-                            <li>Sign in using the temporary credentials above and navigate to <strong>Profile Settings</strong> to update your password immediately.</li>
-                            <li>Never disclose your login details, temporary password, or OTP to anyone. MultiCred personnel will never ask for your password.</li>
-                            <li>Ensure you access the system only via the verified official domain: <code>{{ parse_url($loginUrl, PHP_URL_HOST) ?? url('/') }}</code>.</li>
-                        </ol>
-                    </td>
-                </tr>
-            </table>
-        </td>
-    </tr>
-</table>
-
-<!-- TRUST & TRANSMISSION VERIFICATION FOOTER -->
-<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-    <tr>
-        <td style="border-top: 1px solid #F3F4F6; padding-top: 16px;" class="card-divider">
-            <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-                <tr>
-                    <td class="trust-text" style="font-size: 11px; line-height: 1.6; color: #6B7280;">
-                        <span style="font-size: 12px; vertical-align: middle; margin-right: 4px;">🔒</span>
-                        System-generated security notification &bull; Encrypted dispatch &bull; MultiCred Multi-State Co-operative Society Ltd.
-                    </td>
-                </tr>
-            </table>
-        </td>
-    </tr>
-</table>
+<!-- SECURITY GUIDELINES -->
+<div style="border-top: 1px solid #E2E8F0; padding-top: 16px; font-size: 12px; line-height: 1.75; color: #4A5568;">
+    <strong style="color: #1E293B;">Security guidelines:</strong><br />
+    1. Sign in using the temporary credentials above and update your password in Profile Settings immediately.<br />
+    2. Never share your login details, temporary password, or OTP with anyone.<br />
+    3. Verify you are signing in only on the official domain: <strong style="color: #1E293B;">{{ parse_url($loginUrl, PHP_URL_HOST) ?? url('/') }}</strong>.
+</div>
 @endsection

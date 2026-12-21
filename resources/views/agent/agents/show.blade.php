@@ -11,7 +11,7 @@
             <span class="text-dark fw-semibold">{{ $agent->member_code ?? $agent->agent_id }}</span>
         </div>
     </div>
-    <div class="d-flex flex-wrap gap-2 w-100 w-sm-auto">
+    <div class="d-flex flex-wrap gap-2">
         <a href="{{ route('agent.agents.index') }}" class="btn btn-outline-dark btn-sm flex-fill flex-sm-grow-0 text-nowrap">
             <i class="bi bi-arrow-left me-1"></i> Back
         </a>
@@ -37,10 +37,10 @@
         <div class="card border mb-3 mb-md-4">
             <div class="card-body text-center p-3 p-md-4">
                 @if($agent->profile_image_url)
-                    <img src="{{ $agent->profile_image_url }}" alt="{{ $agent->name }}" class="mx-auto mb-3 border border-2 border-white object-fit-cover d-block" style="width: 76px; height: 76px;">
+                    <img src="{{ $agent->profile_image_url }}" alt="{{ $agent->name }}" class="mx-auto mb-3 border border-2 border-white object-fit-cover rounded-circle shadow-sm d-block" style="width: 76px; height: 76px;">
                 @else
-                    <div class="bg-dark text-white mx-auto mb-3 d-flex align-items-center justify-content-center" style="width: 72px; height: 72px;">
-                        <i class="bi bi-person-fill fs-1"></i>
+                    <div class="rounded-circle text-white mx-auto mb-3 d-flex align-items-center justify-content-center shadow-sm" style="width: 72px; height: 72px; background: linear-gradient(135deg, #14532D 0%, #0F3F22 100%);">
+                        <span class="fw-bold fs-3">{{ strtoupper(substr($agent->name, 0, 1)) }}</span>
                     </div>
                 @endif
                 <h5 class="fw-bold mb-1 text-truncate">{{ $agent->name }}</h5>

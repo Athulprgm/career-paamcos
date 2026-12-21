@@ -2,21 +2,29 @@
 
 namespace App\Services;
 
+use App\Enums\PaymentFrequency;
 use App\Models\Agent;
 use App\Models\AgentRank;
 use App\Models\AuditLog;
 use App\Models\CareerHistory;
+use App\Models\CollectionPayment;
 use App\Models\Commission;
+use App\Models\CommissionRankAllocation;
 use App\Models\CommissionRule;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
+use App\Models\DepositScheme;
 use App\Models\DepositSchemeRankCommission;
 use App\Models\Lead;
+use App\Models\SchemeCommissionRule;
 use App\Models\User;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class CommissionService
@@ -94,6 +102,36 @@ class CommissionService
         $schemeId = $deposit->deposit_scheme_id;
         $rankId = $agent->rank_id;
         $today = Carbon::today()->toDateString();
+        $policyYear = $payoutYear ?? $this->determinePolicyYear($deposit, $subject->installment_number ?? 1, $subject->collection_date?->toDateString());
+        $tenureMonths = $deposit->getTenureInMonths();
+
+        // 0. Check dynamic scheme commission rules first (dynamic frequency & policy year)
+        if ($deposit->scheme) {
+            if ($this->isRankExplicitlyIneligibleForYear($deposit->scheme, $policyYear, $agent->rank)) {
+                return null;
+            }
+
+            $dynRule = $this->resolveDynamicRule($deposit->scheme, $policyYear, $tenureMonths, $agent->rank, $subject->collection_date?->toDateString());
+            if ($dynRule) {
+                $effectiveRate = ($policyYear === 1 && (float) $dynRule->spot_commission_rate > 0)
+                    ? (float) $dynRule->spot_commission_rate
+                    : (float) ((float) $dynRule->regular_commission_rate > 0 ? $dynRule->regular_commission_rate : $dynRule->spot_commission_rate);
+
+                if ($effectiveRate > 0) {
+                    return new CommissionRule([
+                        'name' => ($deposit->scheme->name ?? 'Deposit Scheme').' - '.($agent->rank?->name ?? 'Rank')." (Year {$policyYear})",
+                        'code' => CommissionRule::generateRuleCode(),
+                        'commission_type' => CommissionRule::TYPE_PERCENTAGE,
+                        'calculation_basis' => CommissionRule::BASIS_COLLECTION_AMOUNT,
+                        'rate' => $effectiveRate,
+                        'deposit_scheme_id' => $schemeId,
+                        'rank_id' => $rankId,
+                        'effective_from' => $today,
+                        'status' => CommissionRule::STATUS_ACTIVE,
+                    ]);
+                }
+            }
+        }
 
         $rulesQuery = CommissionRule::active()
             ->where('effective_from', '<=', $today)
@@ -102,17 +140,29 @@ class CommissionService
                     ->orWhere('effective_to', '>=', $today);
             });
 
-        // 0. If the deposit scheme has explicit rank commission rules configured, respect rank eligibility
+        // 0b. If the deposit scheme has explicit rank commission rules configured, respect rank eligibility
         if ($schemeId) {
             $hasSchemeRankRules = DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)->exists();
             if ($hasSchemeRankRules) {
                 if (! $rankId) {
                     return null;
                 }
-                $rankRule = DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)
+                $exactYearRankRule = DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)
                     ->where('rank_id', $rankId)
-                    ->where('is_eligible', true)
+                    ->where('payout_year', $policyYear)
                     ->first();
+
+                if ($exactYearRankRule && ! $exactYearRankRule->is_eligible) {
+                    return null;
+                }
+
+                $rankRule = ($exactYearRankRule && $exactYearRankRule->is_eligible)
+                    ? $exactYearRankRule
+                    : DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)
+                        ->where('rank_id', $rankId)
+                        ->where('is_eligible', true)
+                        ->where('payout_year', 1)
+                        ->first();
                 if (! $rankRule) {
                     // Agent rank is explicitly ineligible under this scheme; prevent fallback to generic rules
                     return null;
@@ -245,17 +295,19 @@ class CommissionService
                     ->where('payout_year', $year)
                     ->first();
 
-                $hasOtherYears = DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)
-                    ->where('payout_year', '>', 1)
-                    ->exists();
-
-                // Single-tier scheme fallback: if scheme only has Year 1 configured and no other years exist,
-                // the full Year 1 configured rate applies directly as the single commission (never divided).
-                if (! $rankRule && ! $hasOtherYears) {
+                // If exact year rule doesn't exist, try Year 1 fallback or first available rule for this rank
+                if (! $rankRule) {
                     $rankRule = DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)
                         ->where('rank_id', $rankId)
                         ->where('payout_year', 1)
-                        ->first();
+                        ->first()
+                        ?? DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)
+                            ->where('rank_id', $rankId)
+                            ->where('is_eligible', true)
+                            ->first()
+                        ?? DepositSchemeRankCommission::where('deposit_scheme_id', $schemeId)
+                            ->where('rank_id', $rankId)
+                            ->first();
                 }
 
                 if (! $rankRule || ! $rankRule->is_eligible) {
@@ -427,15 +479,587 @@ class CommissionService
     }
 
     /**
-     * Automatically calculate and generate single pending commission for a deposit for its exact tenure
-     * (e.g. 1 Year -> 1-year commission only, 2 Years -> 2-year commission only, 3 Years -> 3-year commission only),
-     * including direct commission for the eligible lead-generating agent and hierarchical override distribution
-     * for higher-rank recruiters for that exact tenure.
-     * Never accumulates commissions from shorter tenures.
+     * Check whether a rank is explicitly marked ineligible for a specific scheme year.
+     */
+    protected function isRankExplicitlyIneligibleForYear(DepositScheme $scheme, int $yearNumber, ?AgentRank $rank): bool
+    {
+        if (! $rank) {
+            return false;
+        }
+
+        $explicitRule = SchemeCommissionRule::query()
+            ->where('deposit_scheme_id', $scheme->id)
+            ->where('rank_id', $rank->id)
+            ->where('year_number', $yearNumber)
+            ->first();
+
+        if ($explicitRule !== null) {
+            return ! $explicitRule->is_active;
+        }
+
+        $explicitRankComm = DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+            ->where('rank_id', $rank->id)
+            ->where('payout_year', $yearNumber)
+            ->first();
+
+        if ($explicitRankComm !== null) {
+            return ! $explicitRankComm->is_eligible;
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve the active dynamic commission rule for a deposit scheme.
+     * Evaluates SchemeCommissionRule table first, with fallback to legacy rules.
+     */
+    /**
+     * Generate a detailed month-by-month commission schedule for Monthly recurring deposits (e.g., RD).
+     *
+     * Year 1 (Months 1-12) awards Spot Commission each month; Year 2+ (Months 13+) awards Regular Commission
+     * each month, including direct agent and upline/Deputy Director override commissions.
+     *
+     * @param  Collection<int, Commission>  $commissions
+     * @return Collection<int, Commission>
+     */
+    protected function generateMonthlyRecurringScheduleForDeposit(
+        Deposit $deposit,
+        ?DepositScheme $scheme,
+        Agent $directAgent,
+        ?AgentRank $effectiveRank,
+        int $exactTenureYear,
+        int $tenureMonths,
+        CarbonInterface|string|null $depositDate,
+        ?User $creator,
+        Collection $commissions
+    ): Collection {
+        $totalMonths = max(1, $tenureMonths > 0 ? $tenureMonths : ($exactTenureYear * 12));
+        $baseDate = Carbon::parse($deposit->start_date ?? $deposit->deposit_date ?? now())->startOfDay();
+        $totalTenureYears = max(1, (int) ceil($totalMonths / 12));
+
+        $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $effectiveRank, $depositDate) : null;
+        $year1Rate = 0.0;
+        $year1UsedSpotFallback = false;
+        if ($ruleYear1) {
+            if ((float) $ruleYear1->spot_commission_rate > 0) {
+                $year1Rate = (float) $ruleYear1->spot_commission_rate;
+            } else {
+                $year1Rate = (float) $ruleYear1->regular_commission_rate;
+                $year1UsedSpotFallback = $year1Rate > 0;
+            }
+        }
+
+        for ($monthIndex = 1; $monthIndex <= $totalMonths; $monthIndex++) {
+            $yearNumber = (int) ceil($monthIndex / 12);
+            $periodDate = $baseDate->copy()->addMonthsNoOverflow($monthIndex - 1);
+            $period = $periodDate->format('Y-m');
+            $monthLabel = $periodDate->format('M Y');
+
+            if ($yearNumber === 1) {
+                if ($year1Rate > 0) {
+                    $notes = "Year 1 - Month {$monthIndex}/{$totalMonths} ({$monthLabel}) Spot Commission for Deposit {$deposit->deposit_number}";
+                    $remarks = "Month {$monthIndex} of {$totalMonths} ({$monthLabel}) - Spot Commission";
+
+                    $spotComm = $this->calculateAndCreateForDepositYear(
+                        deposit: $deposit,
+                        year: 1,
+                        creator: $creator,
+                        totalTenureYears: $totalTenureYears,
+                        targetAgent: $directAgent,
+                        isOverride: false,
+                        sourceAgent: null,
+                        commissionType: Commission::TYPE_SPOT,
+                        customRate: $year1Rate,
+                        period: $period,
+                        allowMultiplePerYear: true,
+                        customNotes: $notes,
+                        customRemarks: $remarks
+                    );
+                    if ($spotComm) {
+                        $commissions->push($spotComm);
+                    }
+                }
+
+                $overrides = $this->calculateAndCreateOverridesForDepositYear(
+                    deposit: $deposit,
+                    year: 1,
+                    directAgent: $directAgent,
+                    creator: $creator,
+                    totalTenureYears: $totalTenureYears,
+                    period: $period,
+                    spotOnly: true,
+                    regularCommissionType: Commission::TYPE_REGULAR,
+                    allowSpotFallbackToRegular: $year1UsedSpotFallback,
+                    allowMultiplePerYear: true
+                );
+                foreach ($overrides as $overrideComm) {
+                    $commissions->push($overrideComm);
+                }
+
+                continue;
+            }
+
+            $ruleYearN = $scheme ? $this->resolveDynamicRule($scheme, $yearNumber, $tenureMonths, $effectiveRank, $depositDate) : null;
+            $regularRate = (float) ($ruleYearN?->regular_commission_rate ?? 0);
+
+            if ($regularRate > 0) {
+                $notes = "Year {$yearNumber} - Month {$monthIndex}/{$totalMonths} ({$monthLabel}) Regular Monthly Commission for Deposit {$deposit->deposit_number}";
+                $remarks = "Month {$monthIndex} of {$totalMonths} ({$monthLabel}) - Regular Monthly Commission";
+
+                $regularComm = $this->calculateAndCreateForDepositYear(
+                    deposit: $deposit,
+                    year: $yearNumber,
+                    creator: $creator,
+                    totalTenureYears: $totalTenureYears,
+                    targetAgent: $directAgent,
+                    isOverride: false,
+                    sourceAgent: null,
+                    commissionType: Commission::TYPE_REGULAR,
+                    customRate: $regularRate,
+                    period: $period,
+                    allowMultiplePerYear: true,
+                    customNotes: $notes,
+                    customRemarks: $remarks
+                );
+                if ($regularComm) {
+                    $commissions->push($regularComm);
+                }
+            }
+
+            $overrides = $this->calculateAndCreateOverridesForDepositYear(
+                deposit: $deposit,
+                year: $yearNumber,
+                directAgent: $directAgent,
+                creator: $creator,
+                totalTenureYears: $totalTenureYears,
+                period: $period,
+                spotOnly: false,
+                regularCommissionType: Commission::TYPE_REGULAR,
+                allowSpotFallbackToRegular: false,
+                allowMultiplePerYear: true
+            );
+            foreach ($overrides as $overrideComm) {
+                $commissions->push($overrideComm);
+            }
+        }
+
+        return $commissions;
+    }
+
+    /**
+     * Generate a yearly commission schedule for Yearly recurring deposits (e.g., Kisan / KSP).
+     *
+     * Year 1 awards 1 Spot Commission (yearly); Year 2+ awards 1 Regular Commission per year (no monthly splitting).
+     *
+     * @param  Collection<int, Commission>  $commissions
+     * @return Collection<int, Commission>
+     */
+    protected function generateYearlyRecurringScheduleForDeposit(
+        Deposit $deposit,
+        ?DepositScheme $scheme,
+        Agent $directAgent,
+        ?AgentRank $effectiveRank,
+        int $exactTenureYear,
+        int $tenureMonths,
+        CarbonInterface|string|null $depositDate,
+        ?User $creator,
+        Collection $commissions
+    ): Collection {
+        $totalYears = max(1, $exactTenureYear);
+        $baseDate = Carbon::parse($deposit->start_date ?? $deposit->deposit_date ?? now())->startOfDay();
+
+        for ($year = 1; $year <= $totalYears; $year++) {
+            $periodDate = $baseDate->copy()->addYearsNoOverflow($year - 1);
+            $period = $periodDate->format('Y-m');
+            $yearLabel = $periodDate->format('Y');
+
+            if ($year === 1) {
+                $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $effectiveRank, $depositDate) : null;
+                $spotRate = 0.0;
+                $usedSpotFallback = false;
+                if ($ruleYear1) {
+                    if ((float) $ruleYear1->spot_commission_rate > 0) {
+                        $spotRate = (float) $ruleYear1->spot_commission_rate;
+                    } else {
+                        $spotRate = (float) $ruleYear1->regular_commission_rate;
+                        $usedSpotFallback = $spotRate > 0;
+                    }
+                }
+
+                if ($spotRate > 0) {
+                    $notes = "Year 1 ({$yearLabel}) Yearly Spot Commission for Deposit {$deposit->deposit_number}";
+                    $remarks = "Year 1 of {$totalYears} ({$yearLabel}) - Spot Commission (Yearly)";
+
+                    $spotComm = $this->calculateAndCreateForDepositYear(
+                        deposit: $deposit,
+                        year: 1,
+                        creator: $creator,
+                        totalTenureYears: $totalYears,
+                        targetAgent: $directAgent,
+                        isOverride: false,
+                        sourceAgent: null,
+                        commissionType: Commission::TYPE_SPOT,
+                        customRate: $spotRate,
+                        period: $period,
+                        allowMultiplePerYear: false,
+                        customNotes: $notes,
+                        customRemarks: $remarks
+                    );
+                    if ($spotComm) {
+                        $commissions->push($spotComm);
+                    }
+                }
+
+                $overrides = $this->calculateAndCreateOverridesForDepositYear(
+                    deposit: $deposit,
+                    year: 1,
+                    directAgent: $directAgent,
+                    creator: $creator,
+                    totalTenureYears: $totalYears,
+                    period: $period,
+                    spotOnly: true,
+                    regularCommissionType: Commission::TYPE_REGULAR,
+                    allowSpotFallbackToRegular: $usedSpotFallback
+                );
+                foreach ($overrides as $overrideComm) {
+                    $commissions->push($overrideComm);
+                }
+
+                continue;
+            }
+
+            $ruleYearN = $scheme ? $this->resolveDynamicRule($scheme, $year, $tenureMonths, $effectiveRank, $depositDate) : null;
+            $regularRate = (float) ($ruleYearN?->regular_commission_rate ?? 0);
+
+            if ($regularRate > 0) {
+                $notes = "Year {$year} ({$yearLabel}) Yearly Regular Commission for Deposit {$deposit->deposit_number}";
+                $remarks = "Year {$year} of {$totalYears} ({$yearLabel}) - Yearly Commission (No Monthly)";
+
+                $regularComm = $this->calculateAndCreateForDepositYear(
+                    deposit: $deposit,
+                    year: $year,
+                    creator: $creator,
+                    totalTenureYears: $totalYears,
+                    targetAgent: $directAgent,
+                    isOverride: false,
+                    sourceAgent: null,
+                    commissionType: Commission::TYPE_REGULAR,
+                    customRate: $regularRate,
+                    period: $period,
+                    allowMultiplePerYear: false,
+                    customNotes: $notes,
+                    customRemarks: $remarks
+                );
+                if ($regularComm) {
+                    $commissions->push($regularComm);
+                }
+            }
+
+            $overrides = $this->calculateAndCreateOverridesForDepositYear(
+                deposit: $deposit,
+                year: $year,
+                directAgent: $directAgent,
+                creator: $creator,
+                totalTenureYears: $totalYears,
+                period: $period,
+                spotOnly: false,
+                regularCommissionType: Commission::TYPE_REGULAR
+            );
+            foreach ($overrides as $overrideComm) {
+                $commissions->push($overrideComm);
+            }
+        }
+
+        return $commissions;
+    }
+
+    /**
+     * Describe a commission ledger entry's schedule slot cleanly for month-based, yearly, and one-time views.
+     *
+     * @return array{
+     *     payout_year: int,
+     *     period: string,
+     *     period_label: string,
+     *     is_monthly: bool,
+     *     is_yearly: bool,
+     *     month_number: ?int,
+     *     month_in_year: ?int,
+     *     frequency_label: string,
+     *     short_label: string
+     * }
+     */
+    public static function describeScheduleEntry(Commission $commission, ?Deposit $deposit = null): array
+    {
+        $resolvedDeposit = $deposit ?? ($commission->relationLoaded('deposit') ? $commission->deposit : null);
+        $scheme = $resolvedDeposit?->relationLoaded('scheme') ? $resolvedDeposit->scheme : $resolvedDeposit?->scheme;
+
+        $paymentFreq = $scheme?->getPaymentFrequency() ?? PaymentFrequency::OneTime;
+        $payoutFreq = $scheme?->getCommissionPayoutFrequency() ?? PaymentFrequency::OneTime;
+        $isKsp = (bool) ($scheme?->isKsp() ?? false);
+
+        $rawText = trim((string) ($commission->payout_remarks.' '.$commission->notes));
+        $parsedMonthNumber = null;
+        if (preg_match('/\bMonth\s+(\d+)\b/i', $rawText, $matches) === 1) {
+            $parsedMonthNumber = (int) $matches[1];
+        }
+
+        $isYearly = $isKsp || $paymentFreq === PaymentFrequency::Yearly || ($paymentFreq === PaymentFrequency::OneTime && $payoutFreq === PaymentFrequency::Yearly);
+        $isMonthly = ! $isYearly && (
+            $paymentFreq === PaymentFrequency::Monthly
+            || $payoutFreq === PaymentFrequency::Monthly
+            || $parsedMonthNumber !== null
+        );
+
+        $period = (string) ($commission->period ?? '');
+        $periodLabel = $period !== '' ? $period : 'N/A';
+        $periodCarbon = null;
+        if (preg_match('/^\d{4}-\d{2}$/', $period) === 1) {
+            $periodCarbon = Carbon::createFromFormat('Y-m', $period)->startOfMonth();
+            $periodLabel = $periodCarbon->format('M Y');
+        }
+
+        $monthNumber = $parsedMonthNumber;
+        if ($monthNumber === null && $isMonthly && $periodCarbon !== null && $resolvedDeposit) {
+            $startRaw = $resolvedDeposit->start_date ?? $resolvedDeposit->deposit_date;
+            if ($startRaw) {
+                $startMonth = Carbon::parse($startRaw)->startOfMonth();
+                if ($periodCarbon->gte($startMonth)) {
+                    $monthNumber = (int) $startMonth->diffInMonths($periodCarbon) + 1;
+                }
+            }
+        }
+
+        $payoutYear = max(1, (int) ($commission->payout_year ?? ($monthNumber ? ceil($monthNumber / 12) : 1)));
+        $monthInYear = $monthNumber !== null ? ((($monthNumber - 1) % 12) + 1) : null;
+        $isMultiYearOneTime = ! $isMonthly && ! $isYearly && ($resolvedDeposit?->getTenureInYears() > 1 || $payoutYear > 1);
+
+        if ($isMonthly) {
+            $frequencyLabel = 'Monthly';
+            $shortLabel = $monthNumber !== null
+                ? "Month {$monthNumber} ({$periodLabel})"
+                : ($periodLabel !== 'N/A' ? $periodLabel : "Year {$payoutYear}");
+        } elseif ($isYearly || $isMultiYearOneTime) {
+            $frequencyLabel = $isYearly ? 'Yearly (No Monthly)' : 'Yearly Schedule';
+            $shortLabel = $periodLabel !== 'N/A'
+                ? "Year {$payoutYear} ({$periodLabel})"
+                : "Year {$payoutYear}";
+        } else {
+            $frequencyLabel = 'One-Time';
+            $shortLabel = $periodLabel !== 'N/A'
+                ? "One-Time ({$periodLabel})"
+                : "Year {$payoutYear}";
+        }
+
+        return [
+            'payout_year' => $payoutYear,
+            'period' => $period,
+            'period_label' => $periodLabel,
+            'is_monthly' => $isMonthly,
+            'is_yearly' => $isYearly,
+            'month_number' => $monthNumber,
+            'month_in_year' => $monthInYear,
+            'frequency_label' => $frequencyLabel,
+            'short_label' => $shortLabel,
+        ];
+    }
+
+    public function resolveDynamicRule(
+        DepositScheme $scheme,
+        int $yearNumber = 1,
+        ?int $tenureMonths = null,
+        ?AgentRank $rank = null,
+        ?string $date = null
+    ): ?SchemeCommissionRule {
+        $targetDate = $date ?? now()->toDateString();
+        $rankId = $rank?->id;
+
+        $baseQuery = SchemeCommissionRule::query()
+            ->where('deposit_scheme_id', $scheme->id)
+            ->effectiveOn($targetDate);
+
+        $query = (clone $baseQuery)->active();
+
+        // If rank is provided:
+        if ($rankId) {
+            // Priority a: Exact rank, exact year, matching tenure (including explicit inactive check)
+            if ($tenureMonths) {
+                $exactRule = (clone $baseQuery)->where('rank_id', $rankId)
+                    ->where('year_number', $yearNumber)
+                    ->where('tenure_months', $tenureMonths)
+                    ->first();
+                if ($exactRule) {
+                    return $exactRule->is_active ? $exactRule : null;
+                }
+            }
+
+            // Priority b: Exact rank, exact year (any/null tenure, including explicit inactive check)
+            $yearRule = (clone $baseQuery)->where('rank_id', $rankId)
+                ->where('year_number', $yearNumber)
+                ->first();
+            if ($yearRule) {
+                return $yearRule->is_active ? $yearRule : null;
+            }
+
+            // Respect explicit Year N ineligibility in legacy DepositSchemeRankCommission before falling back to Year 1
+            $rankYearRule = DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+                ->where('rank_id', $rankId)
+                ->where('payout_year', $yearNumber)
+                ->first();
+            if ($rankYearRule) {
+                if (! $rankYearRule->is_eligible) {
+                    return null;
+                }
+
+                return new SchemeCommissionRule([
+                    'deposit_scheme_id' => $scheme->id,
+                    'rank_id' => $rankId,
+                    'year_number' => $yearNumber,
+                    'tenure_months' => $tenureMonths,
+                    'spot_commission_rate' => 0.000,
+                    'regular_commission_rate' => (float) $rankYearRule->commission_percentage,
+                    'is_active' => true,
+                ]);
+            }
+
+            // Priority c: For Year N (> 1), fall back cleanly: nearest lower regular year (2..N-1),
+            // then Year 1 if it carries a regular rate or no higher year exists, otherwise nearest higher regular year.
+            if ($yearNumber > 1) {
+                $lowerRegularRule = (clone $query)->where('rank_id', $rankId)
+                    ->where('year_number', '>', 1)
+                    ->where('year_number', '<', $yearNumber)
+                    ->orderByDesc('year_number')
+                    ->first();
+                if ($lowerRegularRule) {
+                    return $lowerRegularRule;
+                }
+
+                $year1Rule = (clone $query)->where('rank_id', $rankId)
+                    ->where('year_number', 1)
+                    ->first();
+                if ($year1Rule && (float) $year1Rule->regular_commission_rate > 0) {
+                    return $year1Rule;
+                }
+
+                $higherRegularRule = (clone $query)->where('rank_id', $rankId)
+                    ->where('year_number', '>', $yearNumber)
+                    ->orderBy('year_number')
+                    ->first();
+                if ($higherRegularRule) {
+                    return $higherRegularRule;
+                }
+
+                if ($year1Rule) {
+                    return $year1Rule;
+                }
+            }
+        }
+
+        // Generic scheme rule (no rank_id specified)
+        if ($tenureMonths) {
+            $rule = (clone $query)->whereNull('rank_id')
+                ->where('year_number', $yearNumber)
+                ->where('tenure_months', $tenureMonths)
+                ->first();
+            if ($rule) {
+                return $rule;
+            }
+        }
+
+        $rule = (clone $query)->whereNull('rank_id')
+            ->where('year_number', $yearNumber)
+            ->first();
+        if ($rule) {
+            return $rule;
+        }
+
+        // Backward compatibility fallback to DepositSchemeRankCommission
+        if ($rankId) {
+            $rankRule = DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+                ->where('rank_id', $rankId)
+                ->where('payout_year', 1)
+                ->first()
+                ?? DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+                    ->where('rank_id', $rankId)
+                    ->first();
+
+            if ($rankRule && $rankRule->is_eligible) {
+                return new SchemeCommissionRule([
+                    'deposit_scheme_id' => $scheme->id,
+                    'rank_id' => $rankId,
+                    'year_number' => $yearNumber,
+                    'tenure_months' => $tenureMonths,
+                    'spot_commission_rate' => 0.000,
+                    'regular_commission_rate' => (float) $rankRule->commission_percentage,
+                    'is_active' => true,
+                ]);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Determine the policy year dynamically from installment number and scheme frequency.
+     * Completely dynamic with zero hardcoded scheme names or types.
+     */
+    public function determinePolicyYear(Deposit $deposit, ?int $installmentNumber = null, ?string $paymentDate = null): int
+    {
+        $frequency = $deposit->scheme?->getPaymentFrequency()->value ?? 'one_time';
+
+        if ($installmentNumber && $installmentNumber > 0) {
+            $installmentsPerYear = match ($frequency) {
+                'daily' => 365,
+                'weekly' => 52,
+                'monthly' => 12,
+                'quarterly' => 4,
+                'half_yearly' => 2,
+                default => 1, // 'yearly', 'one_time'
+            };
+
+            return (int) max(1, (int) ceil($installmentNumber / $installmentsPerYear));
+        }
+
+        if ($deposit->start_date && $paymentDate) {
+            $years = Carbon::parse($deposit->start_date)->diffInYears(Carbon::parse($paymentDate));
+
+            return (int) max(1, $years + 1);
+        }
+
+        return 1;
+    }
+
+    /**
+     * Automatically calculate and generate pending commission for a deposit for its exact tenure,
+     * strictly separating First-Year Spot Commission from Regular Commission into distinct ledger rows,
+     * respecting the scheme's Commission Payout Frequency (one_time, yearly, monthly, quarterly, half_yearly),
+     * and calculating hierarchical overrides for higher-rank recruiters and Deputy Director.
      *
      * @return Collection<int, Commission>
      */
     public function calculateAndCreateForDeposit(Deposit $deposit, ?User $creator = null): Collection
+    {
+        $commissions = $this->buildDepositCommissions($deposit, $creator)
+            ->unique('id')
+            ->values();
+        $newlyCreated = $commissions->filter(fn (Commission $c): bool => $c->wasRecentlyCreated)->values();
+
+        if ($newlyCreated->isNotEmpty()) {
+            try {
+                app(AgentNotificationService::class)->notifyDepositCommissionBatch($deposit, $newlyCreated, $creator);
+            } catch (\Throwable $e) {
+                Log::warning("Commission batch notification error for deposit {$deposit->deposit_number}: {$e->getMessage()}");
+            }
+        }
+
+        return $commissions;
+    }
+
+    /**
+     * Build and persist commissions for a deposit across its configured schedule.
+     *
+     * @return Collection<int, Commission>
+     */
+    protected function buildDepositCommissions(Deposit $deposit, ?User $creator = null): Collection
     {
         // Direct commission: Award the eligible lead-generating agent according to priority attribution rules
         $directAgent = $this->resolveLeadGeneratingAgent($deposit);
@@ -448,28 +1072,195 @@ class CommissionService
             return collect();
         }
 
+        $scheme = $deposit->scheme;
+        $depositDate = $deposit->deposit_date ?? $deposit->start_date;
+        $effectiveRank = $this->getEffectiveRankForAgent($directAgent, $depositDate);
         $exactTenureYear = max(1, $deposit->getTenureInYears());
+        $tenureMonths = $deposit->getTenureInMonths();
         $commissions = collect();
 
-        // 1. Direct commission for the lead-generating agent for the EXACT tenure year ONLY
-        $commission = $this->calculateAndCreateForDepositYear(
-            deposit: $deposit,
-            year: $exactTenureYear,
-            creator: $creator,
-            totalTenureYears: $exactTenureYear,
-            targetAgent: $directAgent
-        );
-        if ($commission) {
-            $commissions->push($commission);
+        $paymentFreq = $scheme?->getPaymentFrequency() ?? PaymentFrequency::OneTime;
+        $isKisanYearly = $paymentFreq === PaymentFrequency::Yearly || ($scheme?->isKsp() ?? false);
+        $isMonthlyRecurring = $paymentFreq === PaymentFrequency::Monthly;
+
+        // RD / Monthly recurring deposits generate detailed month-by-month commissions upfront:
+        // Year 1 (Months 1-12) = Spot Commission (monthly), Year 2+ (Months 13+) = Regular Commission (monthly).
+        if ($isMonthlyRecurring) {
+            return $this->generateMonthlyRecurringScheduleForDeposit(
+                deposit: $deposit,
+                scheme: $scheme,
+                directAgent: $directAgent,
+                effectiveRank: $effectiveRank,
+                exactTenureYear: $exactTenureYear,
+                tenureMonths: $tenureMonths,
+                depositDate: $depositDate,
+                creator: $creator,
+                commissions: $commissions
+            );
         }
 
-        // 2. Hierarchical overrides for higher-rank recruiters in the recruitment chain for the EXACT tenure year ONLY
+        // Kisan / Yearly recurring deposits generate yearly commissions (no monthly splitting):
+        // Year 1 = Spot Commission (yearly), Year 2+ = Regular Commission (yearly).
+        if ($isKisanYearly) {
+            return $this->generateYearlyRecurringScheduleForDeposit(
+                deposit: $deposit,
+                scheme: $scheme,
+                directAgent: $directAgent,
+                effectiveRank: $effectiveRank,
+                exactTenureYear: $exactTenureYear,
+                tenureMonths: $tenureMonths,
+                depositDate: $depositDate,
+                creator: $creator,
+                commissions: $commissions
+            );
+        }
+
+        $baseDate = Carbon::parse($depositDate ?? now());
+        $year1Period = $baseDate->format('Y-m');
+
+        // Resolve dynamic rule for Year 1 (which defines Spot and Year 1 rates)
+        $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $effectiveRank, $depositDate) : null;
+
+        // 1. First-Year Spot Commission (if configured > 0)
+        $spotRate = (float) ($ruleYear1?->spot_commission_rate ?? 0);
+        if ($spotRate > 0) {
+            $spotComm = $this->calculateAndCreateForDepositYear(
+                deposit: $deposit,
+                year: 1,
+                creator: $creator,
+                totalTenureYears: $exactTenureYear,
+                targetAgent: $directAgent,
+                isOverride: false,
+                sourceAgent: null,
+                commissionType: Commission::TYPE_SPOT,
+                customRate: $spotRate,
+                period: $year1Period
+            );
+            if ($spotComm) {
+                $commissions->push($spotComm);
+            }
+
+            $spotOverrides = $this->calculateAndCreateOverridesForDepositYear(
+                deposit: $deposit,
+                year: 1,
+                directAgent: $directAgent,
+                creator: $creator,
+                totalTenureYears: $exactTenureYear,
+                period: $year1Period,
+                spotOnly: true
+            );
+            foreach ($spotOverrides as $overrideComm) {
+                $commissions->push($overrideComm);
+            }
+        }
+
+        // 2. Regular Commission & Hierarchical Overrides.
+        //    - Recurring deposit collection schemes (e.g. RD monthly, Kisan yearly, Pigmy daily):
+        //      * Year 1 (all installments in Year 1, e.g. Months 1-12 for RD) = Full Spot Commission.
+        //      * Year 2+ (installments from 2nd year onwards, e.g. Month 13+ for RD) = Regular Commission.
+        //    - One-Time lump-sum schemes (e.g. FD):
+        //      * Multi-year schemes or recurring payout frequencies generate all scheduled payouts across Year 1..N.
+        //      * Single-year schemes without regular add-on keep single Spot/Regular payout.
+        $isCollectionRecurring = (bool) $scheme?->isRecurringFrequency();
+        $commissionPayoutFreq = $scheme?->getCommissionPayoutFrequency() ?? PaymentFrequency::OneTime;
+
+        $hasMultiYearRules = false;
+        if (! $isCollectionRecurring && $exactTenureYear > 1 && $scheme) {
+            $distinctDynamicYears = $scheme->schemeCommissionRules()
+                ->active()
+                ->whereBetween('year_number', [1, $exactTenureYear])
+                ->distinct('year_number')
+                ->count('year_number');
+
+            $distinctLegacyYears = $scheme->rankCommissions()
+                ->whereBetween('payout_year', [1, $exactTenureYear])
+                ->where('is_eligible', true)
+                ->distinct('payout_year')
+                ->count('payout_year');
+
+            $hasMultiYearRules = $distinctDynamicYears > 1 || $distinctLegacyYears > 1;
+        }
+
+        if (! $isCollectionRecurring && ($commissionPayoutFreq->isRecurring() || $hasMultiYearRules)) {
+            $effectivePayoutFreq = $commissionPayoutFreq->isRecurring()
+                ? $commissionPayoutFreq
+                : PaymentFrequency::Yearly;
+
+            return $this->generateScheduledPayoutsForDeposit(
+                deposit: $deposit,
+                directAgent: $directAgent,
+                payoutFreq: $effectivePayoutFreq,
+                commissions: $commissions,
+                creator: $creator,
+                exactTenureYear: $exactTenureYear,
+                tenureMonths: $tenureMonths,
+                depositDate: $depositDate,
+                ruleYear1: $ruleYear1,
+                skipYear1Spot: $spotRate > 0
+            );
+        }
+
+        // If this is a recurring scheme (e.g. RD monthly, Kisan yearly) and Year 1 Spot rate was already applied above,
+        // opening is Installment #1 (Year 1 = Full Spot); later installments pay as collections are recorded.
+        if ($isCollectionRecurring && $spotRate > 0) {
+            $overrides = $this->calculateAndCreateOverridesForDepositYear(
+                deposit: $deposit,
+                year: 1,
+                directAgent: $directAgent,
+                creator: $creator,
+                totalTenureYears: $exactTenureYear,
+                spotOnly: true
+            );
+            foreach ($overrides as $overrideComm) {
+                $commissions->push($overrideComm);
+            }
+
+            return $commissions;
+        }
+
+        $regularYear = $exactTenureYear;
+
+        $regRule = ($regularYear === 1 && $ruleYear1)
+            ? $ruleYear1
+            : ($scheme ? $this->resolveDynamicRule($scheme, $regularYear, $tenureMonths, $effectiveRank, $depositDate) : null);
+
+        $regularRate = $regRule ? (float) $regRule->regular_commission_rate : null;
+
+        // If Year 1 spot was already awarded and there is no additional regular rate configured (e.g. FD 1 Year), do not duplicate
+        if ($spotRate > 0 && ($regularRate === null || $regularRate <= 0)) {
+            return $commissions;
+        }
+
+        // For 1-year recurring schemes (e.g. RD 1 Year 12 Months) without an explicit spotRate column set,
+        // Year 1 is Full Spot Commission; Year 2+ is Regular Commission.
+        $effectiveCommissionType = ($isCollectionRecurring && $regularYear === 1 && $spotRate <= 0)
+            ? Commission::TYPE_SPOT
+            : Commission::TYPE_REGULAR;
+
+        $regComm = $this->calculateAndCreateForDepositYear(
+            deposit: $deposit,
+            year: $regularYear,
+            creator: $creator,
+            totalTenureYears: $exactTenureYear,
+            targetAgent: $directAgent,
+            isOverride: false,
+            sourceAgent: null,
+            commissionType: $effectiveCommissionType,
+            customRate: $regularRate
+        );
+        if ($regComm) {
+            $commissions->push($regComm);
+        }
+
+        // 3. Hierarchical overrides for higher-rank recruiters and apex Deputy Director
         $overrides = $this->calculateAndCreateOverridesForDepositYear(
             deposit: $deposit,
-            year: $exactTenureYear,
+            year: $regularYear,
             directAgent: $directAgent,
             creator: $creator,
-            totalTenureYears: $exactTenureYear
+            totalTenureYears: $exactTenureYear,
+            regularCommissionType: $effectiveCommissionType,
+            allowSpotFallbackToRegular: ($effectiveCommissionType === Commission::TYPE_SPOT && $spotRate <= 0)
         );
         foreach ($overrides as $overrideComm) {
             $commissions->push($overrideComm);
@@ -479,7 +1270,327 @@ class CommissionService
     }
 
     /**
+     * Generate multi-year or sub-annual scheduled commission payouts for a one-time lump-sum deposit
+     * when Commission Payout Frequency is Yearly, Half-Yearly, Quarterly, or Monthly.
+     *
+     * @param  Collection<int, Commission>  $commissions
+     * @return Collection<int, Commission>
+     */
+    protected function generateScheduledPayoutsForDeposit(
+        Deposit $deposit,
+        Agent $directAgent,
+        PaymentFrequency $payoutFreq,
+        Collection $commissions,
+        ?User $creator,
+        int $exactTenureYear,
+        int $tenureMonths,
+        CarbonInterface|string|null $depositDate,
+        ?SchemeCommissionRule $ruleYear1,
+        bool $skipYear1Spot = false
+    ): Collection {
+        $scheme = $deposit->scheme;
+        $baseDate = Carbon::parse($depositDate ?? now());
+        $effectiveRank = $this->getEffectiveRankForAgent($directAgent, $depositDate);
+
+        // Yearly (or daily/weekly fallback on lump-sum deposits): generate 1 regular payout per tenure year (Year 1..N)
+        if (! in_array($payoutFreq, [PaymentFrequency::Monthly, PaymentFrequency::Quarterly, PaymentFrequency::HalfYearly], true)) {
+            for ($yr = 1; $yr <= $exactTenureYear; $yr++) {
+                $yrRule = ($yr === 1 && $ruleYear1)
+                    ? $ruleYear1
+                    : ($scheme ? $this->resolveDynamicRule($scheme, $yr, $tenureMonths, $effectiveRank, $depositDate) : null);
+
+                $regularRate = $yrRule ? (float) $yrRule->regular_commission_rate : null;
+                $yrPeriod = $baseDate->copy()->addYears($yr - 1)->format('Y-m');
+
+                $regComm = $this->calculateAndCreateForDepositYear(
+                    deposit: $deposit,
+                    year: $yr,
+                    creator: $creator,
+                    totalTenureYears: $exactTenureYear,
+                    targetAgent: $directAgent,
+                    isOverride: false,
+                    sourceAgent: null,
+                    commissionType: Commission::TYPE_REGULAR,
+                    customRate: $regularRate,
+                    period: $yrPeriod
+                );
+                if ($regComm) {
+                    $commissions->push($regComm);
+                }
+
+                $overrides = $this->calculateAndCreateOverridesForDepositYear(
+                    deposit: $deposit,
+                    year: $yr,
+                    directAgent: $directAgent,
+                    creator: $creator,
+                    totalTenureYears: $exactTenureYear,
+                    period: $yrPeriod,
+                    skipSpotSlot: $yr === 1 && $skipYear1Spot
+                );
+                foreach ($overrides as $overrideComm) {
+                    $commissions->push($overrideComm);
+                }
+            }
+
+            return $commissions;
+        }
+
+        // Sub-annual (Monthly / Quarterly / Half-Yearly): split each year's regular rate evenly across its periods
+        $totalMonths = max(1, $tenureMonths);
+        $scheduleYears = max(1, (int) ceil($totalMonths / 12));
+        $stepMonths = match ($payoutFreq) {
+            PaymentFrequency::Monthly => 1,
+            PaymentFrequency::Quarterly => 3,
+            PaymentFrequency::HalfYearly => 6,
+            default => 12,
+        };
+
+        // Ensure Year 1 Spot overrides are generated once before periodic regular slices
+        if (! $skipYear1Spot) {
+            $year1SpotOverrides = $this->calculateAndCreateOverridesForDepositYear(
+                deposit: $deposit,
+                year: 1,
+                directAgent: $directAgent,
+                creator: $creator,
+                totalTenureYears: $exactTenureYear,
+                period: $baseDate->format('Y-m'),
+                spotOnly: true
+            );
+            foreach ($year1SpotOverrides as $spotOverride) {
+                $commissions->push($spotOverride);
+            }
+        }
+
+        for ($yr = 1; $yr <= $scheduleYears; $yr++) {
+            $monthsCoveredBefore = ($yr - 1) * 12;
+            $monthsInThisYear = min(12, max(1, $totalMonths - $monthsCoveredBefore));
+            $slicesInYear = max(1, (int) ceil($monthsInThisYear / $stepMonths));
+
+            $yrRule = ($yr === 1 && $ruleYear1)
+                ? $ruleYear1
+                : ($scheme ? $this->resolveDynamicRule($scheme, $yr, $tenureMonths, $effectiveRank, $depositDate) : null);
+
+            $annualRate = $yrRule
+                ? (float) $yrRule->regular_commission_rate
+                : (float) ($this->findApplicableRuleForDeposit($deposit, $yr, $directAgent, $effectiveRank, true)?->rate ?? 0);
+
+            if ($annualRate > 0) {
+                $directSlices = $this->splitAndCreateScheduledSlices(
+                    deposit: $deposit,
+                    targetAgent: $directAgent,
+                    year: $yr,
+                    annualRate: $annualRate,
+                    slicesInYear: $slicesInYear,
+                    monthsCoveredBefore: $monthsCoveredBefore,
+                    stepMonths: $stepMonths,
+                    baseDate: $baseDate,
+                    payoutFreq: $payoutFreq,
+                    creator: $creator,
+                    totalTenureYears: $exactTenureYear,
+                    isOverride: false,
+                    sourceAgent: null
+                );
+                foreach ($directSlices as $sliceComm) {
+                    $commissions->push($sliceComm);
+                }
+            }
+
+            // Hierarchical overrides & apex Deputy Director (including gap commissions) for each year's scheduled slices
+            foreach ($this->resolveEligibleOverrideAgentsForYear($deposit, $yr, $directAgent, $depositDate) as $entry) {
+                $recruiterSlices = $this->splitAndCreateScheduledSlices(
+                    deposit: $deposit,
+                    targetAgent: $entry['agent'],
+                    year: $yr,
+                    annualRate: $entry['regular_rate'],
+                    slicesInYear: $slicesInYear,
+                    monthsCoveredBefore: $monthsCoveredBefore,
+                    stepMonths: $stepMonths,
+                    baseDate: $baseDate,
+                    payoutFreq: $payoutFreq,
+                    creator: $creator,
+                    totalTenureYears: $exactTenureYear,
+                    isOverride: true,
+                    sourceAgent: $directAgent,
+                    isGap: (bool) ($entry['is_gap'] ?? false),
+                    missingRanks: $entry['missing_ranks'] ?? null,
+                    originalRank: $entry['original_rank'] ?? null,
+                    allocationReason: $entry['allocation_reason'] ?? null,
+                    ownAllocation: $entry['own_allocation'] ?? null
+                );
+                foreach ($recruiterSlices as $sliceComm) {
+                    $commissions->push($sliceComm);
+                }
+            }
+        }
+
+        return $commissions;
+    }
+
+    /**
+     * Split an annual commission rate into equal periodic slices (Monthly / Quarterly / Half-Yearly) with penny reconciliation.
+     *
+     * @param  array<int, array<string, mixed>>|null  $missingRanks
+     * @param  array<string, mixed>|null  $ownAllocation
+     * @return Collection<int, Commission>
+     */
+    protected function splitAndCreateScheduledSlices(
+        Deposit $deposit,
+        Agent $targetAgent,
+        int $year,
+        float $annualRate,
+        int $slicesInYear,
+        int $monthsCoveredBefore,
+        int $stepMonths,
+        CarbonInterface $baseDate,
+        PaymentFrequency $payoutFreq,
+        ?User $creator,
+        int $totalTenureYears,
+        bool $isOverride,
+        ?Agent $sourceAgent,
+        bool $isGap = false,
+        ?array $missingRanks = null,
+        ?AgentRank $originalRank = null,
+        ?string $allocationReason = null,
+        ?array $ownAllocation = null
+    ): Collection {
+        $created = collect();
+        $baseAmount = number_format((float) $deposit->amount, 2, '.', '');
+        $annualRateDecimal = number_format($annualRate, 3, '.', '');
+        $annualAmountStr = $this->decimalMulPercent($baseAmount, $annualRateDecimal);
+        $annualAmount = (float) $annualAmountStr;
+        if ($annualAmount <= 0 || $slicesInYear < 1) {
+            return $created;
+        }
+
+        $sliceRate = (float) $this->roundHalfUpDecimal(bcdiv($annualRateDecimal, (string) $slicesInYear, 6), 3);
+        $baseSliceAmountStr = bcdiv($annualAmountStr, (string) $slicesInYear, 2);
+        $freqLabel = $payoutFreq->label();
+        $allocatedSum = '0.00';
+
+        for ($sliceIdx = 0; $sliceIdx < $slicesInYear; $sliceIdx++) {
+            $sliceNum = $sliceIdx + 1;
+            $sliceAmountStr = ($sliceIdx === $slicesInYear - 1)
+                ? $this->decimalSub($annualAmountStr, $allocatedSum, 2)
+                : $baseSliceAmountStr;
+            $allocatedSum = $this->decimalAdd($allocatedSum, $sliceAmountStr, 2);
+            $sliceAmount = (float) $sliceAmountStr;
+
+            if ($sliceAmount <= 0) {
+                continue;
+            }
+
+            $slicePeriod = $baseDate->copy()->addMonths($monthsCoveredBefore + ($sliceIdx * $stepMonths))->format('Y-m');
+            $kindLabel = $isGap ? 'gap commission' : ($isOverride ? 'override commission' : 'commission');
+            $customNotes = $isOverride
+                ? "Year {$year} ({$freqLabel} {$sliceNum}/{$slicesInYear}, {$slicePeriod}) {$kindLabel} from downline Agent {$sourceAgent?->name} for Deposit {$deposit->deposit_number}"
+                : "Year {$year} ({$freqLabel} {$sliceNum}/{$slicesInYear}, {$slicePeriod}) commission for Deposit {$deposit->deposit_number}";
+            $customRemarks = $isOverride
+                ? "Year {$year} {$freqLabel} {$sliceNum}/{$slicesInYear} ".($isGap ? 'gap' : 'override')." at {$sliceRate}% ({$annualRate}% p.a.)"
+                : "Year {$year} {$freqLabel} {$sliceNum}/{$slicesInYear} at {$sliceRate}% ({$annualRate}% p.a.)";
+
+            $sliceMissingRanks = null;
+            if ($isGap && is_array($missingRanks) && $missingRanks !== []) {
+                $sliceMissingRanks = $this->scaleMissingRanksForSlice($missingRanks, $slicesInYear, $sliceIdx === $slicesInYear - 1);
+            }
+
+            $sliceOwnAllocation = null;
+            if ($isGap && is_array($ownAllocation) && $ownAllocation !== []) {
+                $scaledOwn = $this->scaleMissingRanksForSlice([$ownAllocation], $slicesInYear, $sliceIdx === $slicesInYear - 1);
+                $sliceOwnAllocation = $scaledOwn[0] ?? null;
+            }
+
+            $comm = $this->calculateAndCreateForDepositYear(
+                deposit: $deposit,
+                year: $year,
+                creator: $creator,
+                totalTenureYears: $totalTenureYears,
+                targetAgent: $targetAgent,
+                isOverride: $isOverride,
+                sourceAgent: $sourceAgent,
+                commissionType: Commission::TYPE_REGULAR,
+                customRate: $sliceRate,
+                period: $slicePeriod,
+                customAmount: $sliceAmount,
+                allowMultiplePerYear: true,
+                customNotes: $customNotes,
+                customRemarks: $customRemarks,
+                isGap: $isGap,
+                missingRanks: $sliceMissingRanks,
+                originalRank: $originalRank,
+                allocationReason: $allocationReason,
+                ownAllocation: $sliceOwnAllocation
+            );
+            if ($comm) {
+                $created->push($comm);
+            }
+        }
+
+        return $created;
+    }
+
+    /**
+     * Collect eligible upline recruiters, missing-rank gap bundles, and apex Deputy Director
+     * with their regular rates for a given year using the unified gap allocation planner.
+     *
+     * @return array<int, array{
+     *     agent: Agent,
+     *     regular_rate: float,
+     *     is_gap: bool,
+     *     missing_ranks: array<int, array<string, mixed>>|null,
+     *     original_rank: ?AgentRank,
+     *     allocation_reason: ?string
+     * }>
+     */
+    protected function resolveEligibleOverrideAgentsForYear(
+        Deposit $deposit,
+        int $year,
+        Agent $directAgent,
+        CarbonInterface|string|null $depositDate
+    ): array {
+        $baseAmount = number_format((float) $deposit->amount, 2, '.', '');
+        $effectiveRank = $this->getEffectiveRankForAgent($directAgent, $depositDate);
+        $txDate = $depositDate ? Carbon::parse($depositDate)->toDateString() : now()->toDateString();
+
+        $plan = $this->planGapDistribution(
+            originatingAgent: $directAgent,
+            originatingRank: $effectiveRank,
+            scheme: $deposit->scheme,
+            deposit: $deposit,
+            year: $year,
+            tenureMonths: $deposit->getTenureInMonths(),
+            baseAmount: $baseAmount,
+            commissionType: Commission::TYPE_REGULAR,
+            transactionDate: $txDate,
+            includeDirectBundle: false,
+            allowSpotFallbackToRegular: false
+        );
+
+        $result = [];
+        foreach ($plan['bundles'] as $bundle) {
+            if ((float) $bundle['rate'] <= 0) {
+                continue;
+            }
+
+            $result[] = [
+                'agent' => $bundle['recipient_agent'],
+                'regular_rate' => (float) $bundle['rate'],
+                'is_gap' => (bool) $bundle['is_gap'],
+                'missing_ranks' => $bundle['missing_ranks'],
+                'original_rank' => $bundle['original_rank'],
+                'allocation_reason' => $bundle['allocation_reason'],
+                'own_allocation' => $bundle['own_allocation'] ?? null,
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
      * Calculate and generate pending commission for a single year of a deposit's tenure.
+     * Supports strict separation between Spot, Regular, Occupied Override, and Gap commissions.
+     *
+     * @param  array<int, array<string, mixed>>|null  $missingRanks
+     * @param  array<string, mixed>|null  $ownAllocation
      */
     public function calculateAndCreateForDepositYear(
         Deposit $deposit,
@@ -488,7 +1599,19 @@ class CommissionService
         ?int $totalTenureYears = null,
         ?Agent $targetAgent = null,
         bool $isOverride = false,
-        ?Agent $sourceAgent = null
+        ?Agent $sourceAgent = null,
+        string $commissionType = Commission::TYPE_REGULAR,
+        ?float $customRate = null,
+        ?string $period = null,
+        ?float $customAmount = null,
+        bool $allowMultiplePerYear = false,
+        ?string $customNotes = null,
+        ?string $customRemarks = null,
+        bool $isGap = false,
+        ?array $missingRanks = null,
+        ?AgentRank $originalRank = null,
+        ?string $allocationReason = null,
+        ?array $ownAllocation = null
     ): ?Commission {
         $agent = $targetAgent ?? $this->resolveLeadGeneratingAgent($deposit);
 
@@ -501,18 +1624,33 @@ class CommissionService
         }
 
         $totalYears = $totalTenureYears ?? max(1, $deposit->getTenureInYears());
+        $effectivePeriod = $period ?? now()->format('Y-m');
+        $transactionDate = ($deposit->deposit_date ?? $deposit->start_date)
+            ? Carbon::parse($deposit->deposit_date ?? $deposit->start_date)->toDateString()
+            : now()->toDateString();
 
-        // 1. Check if commission already generated for this deposit, agent, and payout_year (ignoring rejected ones)
-        $existing = Commission::where('deposit_id', $deposit->id)
+        // 1. Check if commission already generated for this deposit, agent, commission_type, is_gap, and payout_year (and period if multi-period)
+        $isMonthlyDepositSchedule = $period !== null
+            && ($deposit->scheme?->getPaymentFrequency() === PaymentFrequency::Monthly);
+        $allowMultiplePerYear = $allowMultiplePerYear || $isMonthlyDepositSchedule;
+
+        $existingQuery = Commission::where('deposit_id', $deposit->id)
             ->where('agent_id', $agent->id)
+            ->where('commission_type', $commissionType)
+            ->where('is_gap', $isGap)
             ->where('status', '!=', Commission::STATUS_REJECTED)
             ->where(function ($q) use ($year) {
                 $q->where('payout_year', $year);
                 if ($year === 1) {
                     $q->orWhereNull('payout_year');
                 }
-            })
-            ->first();
+            });
+
+        if ($allowMultiplePerYear) {
+            $existingQuery->where('period', $effectivePeriod);
+        }
+
+        $existing = $existingQuery->first();
 
         if ($existing) {
             if ($existing->payout_year === null && $year === 1) {
@@ -522,26 +1660,59 @@ class CommissionService
             return $existing;
         }
 
-        $effectiveRank = $this->getEffectiveRankForAgent($agent, $deposit->deposit_date ?? $deposit->start_date);
-        $allowGenericFallback = ! $isOverride;
-        $rule = $this->findApplicableRuleForDeposit($deposit, $year, $agent, $effectiveRank, $allowGenericFallback);
+        $effectiveRank = $this->getEffectiveRankForAgent($agent, $transactionDate);
+        $allowGenericFallback = ! $isOverride && ! $isGap;
+        $rule = null;
 
-        if (! $rule) {
-            return null;
+        if ($customRate === null) {
+            $rule = $this->findApplicableRuleForDeposit($deposit, $year, $agent, $effectiveRank, $allowGenericFallback);
+            if (! $rule) {
+                return null;
+            }
+            $rate = (float) $rule->rate;
+        } else {
+            $rate = (float) $customRate;
+            if ($rate <= 0) {
+                return null;
+            }
+            if (! $isGap) {
+                $rule = $this->findApplicableRuleForDeposit($deposit, $year, $agent, $effectiveRank, $allowGenericFallback);
+            }
         }
 
-        return DB::transaction(function () use ($deposit, $agent, $effectiveRank, $rule, $year, $totalYears, $creator, $isOverride, $sourceAgent) {
-            $existing = Commission::where('deposit_id', $deposit->id)
+        $allocationSlot = $this->buildAllocationSlot(
+            CommissionRankAllocation::SOURCE_DEPOSIT,
+            (int) $deposit->id,
+            $year,
+            $commissionType,
+            $effectivePeriod,
+            $allowMultiplePerYear
+        );
+
+        $callback = function () use (
+            $deposit, $agent, $effectiveRank, $rule, $year, $totalYears,
+            $creator, $isOverride, $sourceAgent, $commissionType, $rate,
+            $effectivePeriod, $customAmount, $allowMultiplePerYear, $customNotes,
+            $customRemarks, $isGap, $missingRanks, $originalRank, $allocationReason,
+            $ownAllocation, $transactionDate, $allocationSlot
+        ) {
+            $lockedQuery = Commission::where('deposit_id', $deposit->id)
                 ->where('agent_id', $agent->id)
+                ->where('commission_type', $commissionType)
+                ->where('is_gap', $isGap)
                 ->where('status', '!=', Commission::STATUS_REJECTED)
                 ->where(function ($q) use ($year) {
                     $q->where('payout_year', $year);
                     if ($year === 1) {
                         $q->orWhereNull('payout_year');
                     }
-                })
-                ->lockForUpdate()
-                ->first();
+                });
+
+            if ($allowMultiplePerYear) {
+                $lockedQuery->where('period', $effectivePeriod);
+            }
+
+            $existing = $lockedQuery->lockForUpdate()->first();
 
             if ($existing) {
                 if ($existing->payout_year === null && $year === 1) {
@@ -551,63 +1722,176 @@ class CommissionService
                 return $existing;
             }
 
-            $baseAmount = (float) $deposit->amount;
-            $rate = (float) $rule->rate;
-            $calculatedAmount = round($baseAmount * ($rate / 100), 2);
+            $baseAmountStr = number_format((float) $deposit->amount, 2, '.', '');
+            $rateStr = number_format($rate, 3, '.', '');
+            $calculatedAmountStr = $customAmount !== null
+                ? number_format($customAmount, 2, '.', '')
+                : $this->decimalMulPercent($baseAmountStr, $rateStr);
 
-            if ($calculatedAmount < 0) {
+            if (bccomp($calculatedAmountStr, '0.00', 2) < 0) {
                 return null;
             }
 
+            $baseAmount = (float) $baseAmountStr;
+            $calculatedAmount = (float) $calculatedAmountStr;
+            $recipientLevel = $this->getRankOrder($effectiveRank);
+            $effectiveSourceAgent = $sourceAgent ?? $agent;
+            $allocationType = $isGap
+                ? Commission::ALLOCATION_GAP
+                : ($isOverride ? Commission::ALLOCATION_OVERRIDE : Commission::ALLOCATION_DIRECT);
+
+            $hasBundledOwn = $isGap && is_array($ownAllocation) && $ownAllocation !== [];
+            $singleGapItem = ($isGap && is_array($missingRanks) && count($missingRanks) === 1) ? $missingRanks[0] : null;
+            $ownRankObj = $hasBundledOwn ? ($ownAllocation['rank'] ?? $originalRank ?? $effectiveRank) : null;
+            $resolvedOriginalRankId = $hasBundledOwn
+                ? ($ownRankObj?->id ?? $originalRank?->id ?? $effectiveRank?->id)
+                : ($isGap
+                    ? ($singleGapItem['rank_id'] ?? null)
+                    : ($originalRank?->id ?? $effectiveRank?->id ?? $agent->rank_id));
+            $resolvedOriginalLevel = $hasBundledOwn
+                ? ($this->getRankOrder($ownRankObj) ?: null)
+                : ($isGap
+                    ? (isset($singleGapItem['rank_level']) ? (int) $singleGapItem['rank_level'] : null)
+                    : ($this->getRankOrder($originalRank ?? $effectiveRank) ?: null));
+            $resolvedOriginalName = $hasBundledOwn
+                ? ($ownRankObj?->name ?? $originalRank?->name ?? $effectiveRank?->name)
+                : ($isGap
+                    ? ($singleGapItem['rank_name'] ?? null)
+                    : ($originalRank?->name ?? $effectiveRank?->name));
+
+            $missingLabel = ($isGap && is_array($missingRanks) && $missingRanks !== [])
+                ? $this->formatRankRangesLabel(array_column($missingRanks, 'rank_level'))
+                : '';
+
+            $resolvedReason = $allocationReason ?? (
+                $hasBundledOwn
+                    ? "Super Admin (Rank {$resolvedOriginalLevel} {$resolvedOriginalName}) + Gap commission for vacant {$missingLabel} allocated to {$agent->name} from originating member {$effectiveSourceAgent->name}."
+                    : ($isGap
+                        ? "Gap commission for vacant {$missingLabel} allocated to next available eligible higher-ranking member {$agent->name} (Rank {$recipientLevel}".($effectiveRank ? " {$effectiveRank->name}" : '').').'
+                        : ($isOverride
+                            ? "Occupied rank commission (Rank {$resolvedOriginalLevel}".($resolvedOriginalName ? " {$resolvedOriginalName}" : '').") allocated to {$agent->name} from originating member {$effectiveSourceAgent->name}."
+                            : "Direct commission for originating member {$agent->name} (Rank {$recipientLevel}".($effectiveRank ? " {$effectiveRank->name}" : '').').'))
+            );
+
             $commissionNumber = Commission::generateCommissionNumber();
+            $typeLabel = $commissionType === Commission::TYPE_SPOT ? 'Spot' : "Year {$year}";
+            $notes = $customNotes ?? (
+                $hasBundledOwn
+                    ? "{$typeLabel} Super Admin + Gap commission ({$missingLabel}) from originating member {$effectiveSourceAgent->name} ({$effectiveSourceAgent->member_code}) for Deposit {$deposit->deposit_number}"
+                    : ($isGap
+                        ? "{$typeLabel} gap commission ({$missingLabel}) from originating member {$effectiveSourceAgent->name} ({$effectiveSourceAgent->member_code}) for Deposit {$deposit->deposit_number}"
+                        : ($isOverride
+                            ? "{$typeLabel} ({$totalYears}-year deposit) override commission from downline Agent {$effectiveSourceAgent->name} ({$effectiveSourceAgent->member_code}) for Deposit {$deposit->deposit_number}"
+                            : ($commissionType === Commission::TYPE_SPOT
+                                ? "Spot commission (Year 1 opening) for Deposit {$deposit->deposit_number}"
+                                : "Tenure Year {$year} ({$totalYears}-year deposit) commission for Deposit {$deposit->deposit_number}")))
+            );
 
-            $notes = $isOverride
-                ? "Tenure Year {$year} ({$totalYears}-year deposit) override commission from downline Agent {$sourceAgent?->name} ({$sourceAgent?->member_code}) for Deposit {$deposit->deposit_number}"
-                : "Tenure Year {$year} ({$totalYears}-year deposit) commission for Deposit {$deposit->deposit_number}";
+            $payoutRemarks = $customRemarks ?? (
+                $hasBundledOwn
+                    ? "{$typeLabel} Super Admin + Gap ({$missingLabel}) at {$rate}%"
+                    : ($isGap
+                        ? "{$typeLabel} gap commission ({$missingLabel}) at {$rate}%"
+                        : ($isOverride
+                            ? "{$typeLabel} override commission at {$rate}%"
+                            : ($commissionType === Commission::TYPE_SPOT
+                                ? "Spot commission at {$rate}%"
+                                : "Year {$year} commission at {$rate}%")))
+            );
 
-            $payoutRemarks = $isOverride
-                ? "Year {$year} override commission at {$rate}%"
-                : "Year {$year} commission at {$rate}%";
+            try {
+                $commission = Commission::create([
+                    'commission_number' => $commissionNumber,
+                    'commission_id' => $commissionNumber,
+                    'agent_id' => $agent->id,
+                    'source_agent_id' => $effectiveSourceAgent->id,
+                    'branch_id' => $agent->branch_id ?? $deposit->branch_id,
+                    'customer_id' => $deposit->customer_id,
+                    'lead_id' => $deposit->lead_id,
+                    'deposit_id' => $deposit->id,
+                    'deposit_scheme_id' => $deposit->deposit_scheme_id,
+                    'rule_id' => ($rule instanceof CommissionRule && $rule->exists) ? $rule->id : null,
+                    'commission_type' => $commissionType,
+                    'is_override' => $isOverride || $isGap,
+                    'allocation_type' => $allocationType,
+                    'is_gap' => $isGap,
+                    'base_amount' => $baseAmount,
+                    'rate' => $rate,
+                    'commission_rate' => $rate,
+                    'calculated_amount' => $calculatedAmount,
+                    'commission_amount' => $calculatedAmount,
+                    'status' => Commission::STATUS_PENDING,
+                    'period' => $effectivePeriod,
+                    'transaction_date' => $transactionDate,
+                    'created_by' => $creator?->id ?? auth()->id(),
+                    'member_code' => $agent->member_code ?? $agent->agent_id,
+                    'rank_id' => $effectiveRank?->id ?? $agent->rank_id,
+                    'original_rank_id' => $resolvedOriginalRankId,
+                    'original_rank_level' => $resolvedOriginalLevel,
+                    'original_rank_name' => $resolvedOriginalName,
+                    'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : null,
+                    'recipient_rank_name' => $effectiveRank?->name,
+                    'missing_ranks' => ($isGap && is_array($missingRanks) && $missingRanks !== []) ? array_values($missingRanks) : null,
+                    'allocation_reason' => $resolvedReason,
+                    'payout_year' => $year,
+                    'notes' => $notes,
+                    'payout_remarks' => $payoutRemarks,
+                ]);
 
-            $commission = Commission::create([
-                'commission_number' => $commissionNumber,
-                'commission_id' => $commissionNumber,
-                'agent_id' => $agent->id,
-                'branch_id' => $agent->branch_id ?? $deposit->branch_id,
-                'customer_id' => $deposit->customer_id,
-                'deposit_id' => $deposit->id,
-                'deposit_scheme_id' => $deposit->deposit_scheme_id,
-                'rule_id' => $rule->id,
-                'base_amount' => $baseAmount,
-                'rate' => $rate,
-                'commission_rate' => $rate,
-                'calculated_amount' => $calculatedAmount,
-                'commission_amount' => $calculatedAmount,
-                'status' => Commission::STATUS_PENDING,
-                'period' => now()->format('Y-m'),
-                'created_by' => $creator?->id ?? auth()->id(),
-                'member_code' => $agent->member_code ?? $agent->agent_id,
-                'rank_id' => $effectiveRank?->id ?? $agent->rank_id,
-                'payout_year' => $year,
-                'notes' => $notes,
-                'payout_remarks' => $payoutRemarks,
-            ]);
+                // Persist per-rank allocation snapshot rows enforcing single active allocation per rank & slot
+                $this->recordRankAllocationsForCommission(
+                    commission: $commission,
+                    sourceType: CommissionRankAllocation::SOURCE_DEPOSIT,
+                    sourceId: (int) $deposit->id,
+                    allocationSlot: $allocationSlot,
+                    originatingAgent: $effectiveSourceAgent,
+                    recipientAgent: $agent,
+                    recipientRank: $effectiveRank,
+                    baseAmount: $baseAmountStr,
+                    rate: $rateStr,
+                    allocatedAmount: $calculatedAmountStr,
+                    isGap: $isGap,
+                    missingRanks: $missingRanks,
+                    originalRank: $originalRank ?? $effectiveRank,
+                    allocationReason: $resolvedReason,
+                    ownAllocation: $ownAllocation
+                );
+            } catch (UniqueConstraintViolationException $e) {
+                throw $e;
+            }
 
-            $eventDesc = $isOverride
-                ? "Automatically calculated Year {$year} recruiter override commission [{$commission->commission_number}] of ₹".number_format($calculatedAmount, 2)." ({$rate}%) for Recruiter [{$agent->name}] from downline Agent [{$sourceAgent?->name}] on Deposit [{$deposit->deposit_number}]. Status: PENDING Admin Approval."
-                : "Automatically calculated Year {$year} agent commission [{$commission->commission_number}] of ₹".number_format($calculatedAmount, 2)." ({$rate}%) for Agent [{$agent->name}] on Deposit [{$deposit->deposit_number}]. Status: PENDING Admin Approval.";
+            $eventName = $isGap
+                ? 'gap_commission_calculated'
+                : ($isOverride ? 'deposit_override_commission_calculated' : ($commissionType === Commission::TYPE_SPOT ? 'spot_commission_calculated' : 'deposit_commission_calculated'));
+
+            $eventDesc = $isGap
+                ? "Automatically calculated {$typeLabel} gap commission [{$commission->commission_number}] ({$missingLabel}) of ₹".number_format($calculatedAmount, 2)." ({$rate}%) for [{$agent->name}] (Rank {$recipientLevel}) from originating member [{$effectiveSourceAgent->name}] on Deposit [{$deposit->deposit_number}]. Status: PENDING Admin Approval."
+                : ($isOverride
+                    ? "Automatically calculated {$typeLabel} recruiter override commission [{$commission->commission_number}] of ₹".number_format($calculatedAmount, 2)." ({$rate}%) for Recruiter [{$agent->name}] from downline Agent [{$effectiveSourceAgent->name}] on Deposit [{$deposit->deposit_number}]. Status: PENDING Admin Approval."
+                    : "Automatically calculated {$typeLabel} agent commission [{$commission->commission_number}] of ₹".number_format($calculatedAmount, 2)." ({$rate}%) for Agent [{$agent->name}] on Deposit [{$deposit->deposit_number}]. Status: PENDING Admin Approval.");
 
             AuditLog::record(
-                event: $isOverride ? 'deposit_override_commission_calculated' : 'deposit_commission_calculated',
+                event: $eventName,
                 description: $eventDesc,
                 auditable: $commission,
                 newValues: [
                     'commission_number' => $commission->commission_number,
                     'deposit_id' => $deposit->id,
+                    'lead_id' => $deposit->lead_id,
                     'agent_id' => $agent->id,
-                    'is_override' => $isOverride,
-                    'source_agent_id' => $sourceAgent?->id,
+                    'source_agent_id' => $effectiveSourceAgent->id,
+                    'is_override' => $isOverride || $isGap,
+                    'is_gap' => $isGap,
+                    'allocation_type' => $allocationType,
+                    'commission_type' => $commissionType,
+                    'original_rank_id' => $resolvedOriginalRankId,
+                    'original_rank_level' => $resolvedOriginalLevel,
+                    'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : null,
+                    'missing_ranks' => $isGap ? $missingRanks : null,
+                    'allocation_reason' => $resolvedReason,
                     'payout_year' => $year,
+                    'period' => $effectivePeriod,
+                    'transaction_date' => $transactionDate,
                     'base_amount' => $baseAmount,
                     'rate' => $rate,
                     'calculated_amount' => $calculatedAmount,
@@ -617,18 +1901,47 @@ class CommissionService
             );
 
             return $commission;
-        });
+        };
+
+        try {
+            return DB::transaction($callback);
+        } catch (UniqueConstraintViolationException $e) {
+            $retryQuery = Commission::where('deposit_id', $deposit->id)
+                ->where('agent_id', $agent->id)
+                ->where('commission_type', $commissionType)
+                ->where('is_gap', $isGap)
+                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->where(function ($q) use ($year) {
+                    $q->where('payout_year', $year);
+                    if ($year === 1) {
+                        $q->orWhereNull('payout_year');
+                    }
+                });
+
+            if ($allowMultiplePerYear) {
+                $retryQuery->where('period', $effectivePeriod);
+            }
+
+            $existingAfterRace = $retryQuery->first();
+            if ($existingAfterRace) {
+                return $existingAfterRace;
+            }
+
+            throw $e;
+        }
     }
 
     /**
-     * Calculate and generate override commissions for higher-rank recruiters in the recruitment hierarchy.
-     * Evaluates ancestors up the recruitment tree according to established rules:
-     * - Same-rank recruitment: No override solely for recruiting an agent at the same rank.
-     * - Higher-rank recruiter: Override is permitted only when rank eligibility and existing commission rules authorize it.
-     * - Rank comparisons: Uses actual rank ordering (level / sort_order), never database IDs.
-     * - Recruitment hierarchy: Preserves recruiter relationships after promotion.
-     * - Historical preservation: Uses effective rank as of deposit date; later promotions do not retroactively alter awards.
-     * - Independent agents: Branch-independent agents (null branch) are preserved.
+     * Calculate and generate occupied-rank override commissions AND vacant-rank gap commissions
+     * for higher-rank members in the recruitment hierarchy, with Super Admin (Rank 12) fallback.
+     *
+     * Rules enforced:
+     * - Originating member receives their eligible rank commission directly.
+     * - Same-rank or lower-rank upline members receive no override.
+     * - Missing/inactive/ineligible intermediate ranks pass upward to the next available eligible higher-ranking member.
+     * - Remaining unallocated upper-rank commissions fall back to the Super Admin (Rank 12).
+     * - Every eligible rank commission is allocated exactly once within the transaction slot.
+     * - Total distributed commission never exceeds the configured commission pool.
      *
      * @return Collection<int, Commission>
      */
@@ -637,77 +1950,475 @@ class CommissionService
         int $year,
         Agent $directAgent,
         ?User $creator = null,
-        ?int $totalTenureYears = null
+        ?int $totalTenureYears = null,
+        ?string $period = null,
+        bool $spotOnly = false,
+        string $regularCommissionType = Commission::TYPE_REGULAR,
+        bool $allowSpotFallbackToRegular = false,
+        bool $allowMultiplePerYear = false,
+        bool $skipSpotSlot = false
     ): Collection {
         $overrides = collect();
-
         $depositDate = $deposit->deposit_date ?? $deposit->start_date;
-        $directRank = $this->getEffectiveRankForAgent($directAgent, $depositDate);
-        $highestRankLevelSoFar = $this->getRankOrder($directRank);
+        $txDate = $depositDate ? Carbon::parse($depositDate)->toDateString() : now()->toDateString();
+        $directRank = $this->getEffectiveRankForAgent($directAgent, $txDate);
+        $baseAmount = number_format((float) $deposit->amount, 2, '.', '');
+        $tenureMonths = $deposit->getTenureInMonths();
+        $scheme = $deposit->scheme;
+        $effectivePeriod = $period ?? now()->format('Y-m');
 
-        $current = $directAgent;
-        $visited = [$directAgent->id];
+        $isMonthlyDepositSchedule = $period !== null
+            && ($scheme?->getPaymentFrequency() === PaymentFrequency::Monthly);
+        $effectiveAllowMultiple = $allowMultiplePerYear || $isMonthlyDepositSchedule;
 
-        while ($current->parent_agent_id) {
-            $recruiter = $current->parentAgent;
+        $lockKey = 'commission_alloc_dep_'.$deposit->id.'_y'.$year.'_'.($effectiveAllowMultiple ? $effectivePeriod : 'single');
 
-            if (! $recruiter || in_array($recruiter->id, $visited, true)) {
-                break;
+        $execute = function () use (
+            $deposit, $year, $directAgent, $directRank, $scheme, $tenureMonths,
+            $baseAmount, $txDate, $creator, $totalTenureYears, $effectivePeriod,
+            $spotOnly, $regularCommissionType, $allowSpotFallbackToRegular,
+            $effectiveAllowMultiple, $skipSpotSlot, &$overrides
+        ): void {
+            $deferFallbackToRegularStep = ! $spotOnly
+                && $regularCommissionType === Commission::TYPE_SPOT
+                && $allowSpotFallbackToRegular;
+
+            // 1. Year 1 Spot slot (when Year 1 and spot rates are configured, or explicit spotOnly fallback)
+            if ($year === 1 && ! $deferFallbackToRegularStep && ! $skipSpotSlot) {
+                $spotPlan = $this->planGapDistribution(
+                    originatingAgent: $directAgent,
+                    originatingRank: $directRank,
+                    scheme: $scheme,
+                    deposit: $deposit,
+                    year: 1,
+                    tenureMonths: $tenureMonths,
+                    baseAmount: $baseAmount,
+                    commissionType: Commission::TYPE_SPOT,
+                    transactionDate: $txDate,
+                    includeDirectBundle: false,
+                    allowSpotFallbackToRegular: $spotOnly && $allowSpotFallbackToRegular
+                );
+
+                foreach ($spotPlan['bundles'] as $bundle) {
+                    $comm = $this->calculateAndCreateForDepositYear(
+                        deposit: $deposit,
+                        year: 1,
+                        creator: $creator,
+                        totalTenureYears: $totalTenureYears,
+                        targetAgent: $bundle['recipient_agent'],
+                        isOverride: true,
+                        sourceAgent: $directAgent,
+                        commissionType: Commission::TYPE_SPOT,
+                        customRate: (float) $bundle['rate'],
+                        period: $effectivePeriod,
+                        customAmount: (float) $bundle['amount'],
+                        allowMultiplePerYear: $effectiveAllowMultiple,
+                        isGap: (bool) $bundle['is_gap'],
+                        missingRanks: $bundle['missing_ranks'],
+                        originalRank: $bundle['original_rank'],
+                        allocationReason: $bundle['allocation_reason'],
+                        ownAllocation: $bundle['own_allocation'] ?? null
+                    );
+                    if ($comm) {
+                        $overrides->push($comm);
+                    }
+                }
             }
 
-            $visited[] = $recruiter->id;
-            $current = $recruiter;
-
-            // 1. Recruiter must be active
-            if (! $recruiter->isActive()) {
-                continue;
+            if ($spotOnly) {
+                return;
             }
 
-            // 2. Get recruiter's effective rank as of deposit date
-            $recruiterRank = $this->getEffectiveRankForAgent($recruiter, $depositDate);
-            if (! $recruiterRank) {
-                continue;
-            }
-
-            $recruiterLevel = $this->getRankOrder($recruiterRank);
-
-            // 3. Higher-rank recruiter check:
-            // "Same-rank recruitment: No override solely for recruiting an agent at the same rank."
-            // "Higher-rank recruiter: Override is permitted only when rank eligibility and existing commission rules authorize it."
-            // "Rank comparisons: Use actual rank ordering, never assume database IDs represent rank order."
-            if ($recruiterLevel <= $highestRankLevelSoFar) {
-                continue;
-            }
-
-            // 4. Check if existing commission rules authorize an override for this rank
-            $rule = $this->findApplicableRuleForDeposit($deposit, $year, $recruiter, $recruiterRank, false);
-            if (! $rule || ! $rule->isActive() || (float) $rule->rate <= 0) {
-                // Not eligible or no active rule with rate > 0
-                $highestRankLevelSoFar = $recruiterLevel;
-
-                continue;
-            }
-
-            // 5. Generate override commission for this recruiter
-            $commission = $this->calculateAndCreateForDepositYear(
+            // 2. Regular slot (or Year 1 fallback slot matching direct agent's commission type)
+            $regularPlan = $this->planGapDistribution(
+                originatingAgent: $directAgent,
+                originatingRank: $directRank,
+                scheme: $scheme,
                 deposit: $deposit,
                 year: $year,
-                creator: $creator,
-                totalTenureYears: $totalTenureYears,
-                targetAgent: $recruiter,
-                isOverride: true,
-                sourceAgent: $directAgent
+                tenureMonths: $tenureMonths,
+                baseAmount: $baseAmount,
+                commissionType: $regularCommissionType === Commission::TYPE_SPOT ? Commission::TYPE_SPOT : Commission::TYPE_REGULAR,
+                transactionDate: $txDate,
+                includeDirectBundle: false,
+                allowSpotFallbackToRegular: $deferFallbackToRegularStep
             );
 
-            if ($commission) {
-                $overrides->push($commission);
+            foreach ($regularPlan['bundles'] as $bundle) {
+                $comm = $this->calculateAndCreateForDepositYear(
+                    deposit: $deposit,
+                    year: $year,
+                    creator: $creator,
+                    totalTenureYears: $totalTenureYears,
+                    targetAgent: $bundle['recipient_agent'],
+                    isOverride: true,
+                    sourceAgent: $directAgent,
+                    commissionType: $regularCommissionType,
+                    customRate: (float) $bundle['rate'],
+                    period: $effectivePeriod,
+                    customAmount: (float) $bundle['amount'],
+                    allowMultiplePerYear: $effectiveAllowMultiple,
+                    isGap: (bool) $bundle['is_gap'],
+                    missingRanks: $bundle['missing_ranks'],
+                    originalRank: $bundle['original_rank'],
+                    allocationReason: $bundle['allocation_reason'],
+                    ownAllocation: $bundle['own_allocation'] ?? null
+                );
+                if ($comm) {
+                    $overrides->push($comm);
+                }
             }
+        };
 
-            // Update highest rank reached in this hierarchy path
-            $highestRankLevelSoFar = $recruiterLevel;
+        $lock = Cache::lock($lockKey, 10);
+        try {
+            $lock->block(5, function () use ($execute): void {
+                DB::transaction(function () use ($execute): void {
+                    $execute();
+                });
+            });
+        } catch (\BadMethodCallException) {
+            DB::transaction(function () use ($execute): void {
+                $execute();
+            });
         }
 
         return $overrides;
+    }
+
+    /**
+     * Process dynamic installment/collection payment commission.
+     * - Year 1 (all installments in Year 1, e.g. Months 1-12 for RD, Year 1 for Kisan) = Spot Commission.
+     * - Year 2+ (installments from 2nd year onwards, e.g. Month 13+ for RD, Year 2+ for Kisan) = Regular Commission.
+     * Guarantees idempotency via unique constraints on collection_payment_id + agent_id + commission_type.
+     *
+     * @return Collection<int, Commission>
+     */
+    public function processCollectionPaymentCommission(CollectionPayment $payment, ?User $creator = null): Collection
+    {
+        $deposit = $payment->deposit;
+        if (! $deposit) {
+            return collect();
+        }
+
+        $agent = $payment->agent ?? $this->resolveLeadGeneratingAgent($deposit);
+        if (! $agent || ! $agent->isActive()) {
+            return collect();
+        }
+
+        $paymentAmount = (float) $payment->amount;
+        if ($paymentAmount <= 0) {
+            return collect();
+        }
+
+        $scheme = $deposit->scheme;
+        if (! $scheme) {
+            return collect();
+        }
+
+        $installmentNumber = $payment->collection?->installment_number ?? 1;
+        $paymentDate = $payment->payment_date?->toDateString() ?? now()->toDateString();
+        $policyYear = $this->determinePolicyYear($deposit, $installmentNumber, $paymentDate);
+        $tenureMonths = $deposit->getTenureInMonths();
+        $effectiveRank = $this->getEffectiveRankForAgent($agent, $paymentDate);
+
+        $rule = $this->resolveDynamicRule($scheme, $policyYear, $tenureMonths, $effectiveRank, $paymentDate);
+
+        $spotRate = (float) ($rule?->spot_commission_rate ?? 0);
+        $regularRate = (float) ($rule?->regular_commission_rate ?? $rule?->rate ?? 0);
+        $ruleId = ($rule instanceof CommissionRule) ? $rule->id : null;
+
+        return DB::transaction(function () use (
+            $payment, $deposit, $scheme, $agent, $effectiveRank, $creator,
+            $policyYear, $installmentNumber, $paymentAmount, $paymentDate,
+            $tenureMonths, $spotRate, $regularRate, $ruleId
+        ) {
+            $created = collect();
+
+            // Year 1 installments (e.g. Months 1-12 for RD, Year 1 for Kisan) earn Spot Commission.
+            // Year 2+ installments (e.g. Month 13+ for RD, Year 2+ for Kisan) earn Regular Commission.
+            $isYear1Spot = ($policyYear === 1) && ($spotRate > 0 || $scheme->isRecurringFrequency());
+            $targetType = $isYear1Spot ? Commission::TYPE_SPOT : Commission::TYPE_REGULAR;
+            $rateToApply = $isYear1Spot
+                ? ($spotRate > 0 ? $spotRate : $regularRate)
+                : ($regularRate > 0 ? $regularRate : $spotRate);
+
+            if ($rateToApply <= 0) {
+                return $created;
+            }
+
+            $commissionPayoutFreq = $scheme->getCommissionPayoutFrequency();
+            $depositPayFreq = $scheme->getPaymentFrequency();
+            $skipForSchedule = false;
+
+            if ($commissionPayoutFreq === PaymentFrequency::OneTime) {
+                $skipForSchedule = Commission::where('deposit_id', $deposit->id)
+                    ->where('agent_id', $agent->id)
+                    ->where('is_override', false)
+                    ->where('status', '!=', Commission::STATUS_REJECTED)
+                    ->lockForUpdate()
+                    ->exists();
+            } elseif ($commissionPayoutFreq === PaymentFrequency::Yearly && $depositPayFreq !== PaymentFrequency::Yearly) {
+                $skipForSchedule = Commission::where('deposit_id', $deposit->id)
+                    ->where('agent_id', $agent->id)
+                    ->where('is_override', false)
+                    ->where('payout_year', $policyYear)
+                    ->where('status', '!=', Commission::STATUS_REJECTED)
+                    ->lockForUpdate()
+                    ->exists();
+            }
+
+            if (! $skipForSchedule) {
+                $existingComm = Commission::where('collection_payment_id', $payment->id)
+                    ->where('agent_id', $agent->id)
+                    ->where('commission_type', $targetType)
+                    ->where('is_gap', false)
+                    ->lockForUpdate()
+                    ->first();
+
+                $paymentSlot = $this->buildAllocationSlot(
+                    CommissionRankAllocation::SOURCE_COLLECTION_PAYMENT,
+                    (int) $payment->id,
+                    $policyYear,
+                    $targetType
+                );
+                $paymentAmountStr = number_format($paymentAmount, 2, '.', '');
+                $effectivePeriod = now()->format('Y-m');
+                $effectiveLevel = $this->getRankOrder($effectiveRank);
+
+                if ($existingComm) {
+                    $created->push($existingComm);
+                } else {
+                    $rateStr = number_format($rateToApply, 3, '.', '');
+                    $calculatedAmountStr = $this->decimalMulPercent($paymentAmountStr, $rateStr);
+                    $calculatedAmount = (float) $calculatedAmountStr;
+                    $commNum = Commission::generateCommissionNumber();
+                    $typeLabel = $targetType === Commission::TYPE_SPOT ? 'Spot' : 'Regular';
+                    $reason = "Direct {$typeLabel} installment commission (Year {$policyYear}, installment #{$installmentNumber}) for {$agent->name} (Rank {$effectiveLevel}".($effectiveRank ? " {$effectiveRank->name}" : '').').';
+
+                    $comm = Commission::create([
+                        'commission_number' => $commNum,
+                        'commission_id' => $commNum,
+                        'agent_id' => $agent->id,
+                        'source_agent_id' => $agent->id,
+                        'branch_id' => $payment->branch_id ?? $agent->branch_id,
+                        'customer_id' => $payment->customer_id ?? $deposit->customer_id,
+                        'lead_id' => $deposit->lead_id,
+                        'deposit_id' => $deposit->id,
+                        'deposit_scheme_id' => $deposit->deposit_scheme_id,
+                        'deposit_collection_id' => $payment->deposit_collection_id,
+                        'collection_payment_id' => $payment->id,
+                        'rule_id' => $ruleId,
+                        'commission_type' => $targetType,
+                        'is_override' => false,
+                        'allocation_type' => Commission::ALLOCATION_DIRECT,
+                        'is_gap' => false,
+                        'base_amount' => $paymentAmount,
+                        'rate' => $rateToApply,
+                        'commission_rate' => $rateToApply,
+                        'calculated_amount' => $calculatedAmount,
+                        'commission_amount' => $calculatedAmount,
+                        'status' => Commission::STATUS_PENDING,
+                        'period' => $effectivePeriod,
+                        'transaction_date' => $paymentDate,
+                        'created_by' => $creator?->id ?? auth()->id(),
+                        'member_code' => $agent->member_code ?? $agent->agent_id,
+                        'rank_id' => $effectiveRank?->id ?? $agent->rank_id,
+                        'original_rank_id' => $effectiveRank?->id,
+                        'original_rank_level' => $effectiveLevel > 0 ? $effectiveLevel : null,
+                        'original_rank_name' => $effectiveRank?->name,
+                        'recipient_rank_level' => $effectiveLevel > 0 ? $effectiveLevel : null,
+                        'recipient_rank_name' => $effectiveRank?->name,
+                        'allocation_reason' => $reason,
+                        'payout_year' => $policyYear,
+                        'notes' => "{$typeLabel} commission (Year {$policyYear}, installment #{$installmentNumber}) for Deposit {$deposit->deposit_number}",
+                        'payout_remarks' => "Year {$policyYear} ".strtolower($typeLabel)." commission at {$rateToApply}%",
+                    ]);
+
+                    $this->recordRankAllocationsForCommission(
+                        commission: $comm,
+                        sourceType: CommissionRankAllocation::SOURCE_COLLECTION_PAYMENT,
+                        sourceId: (int) $payment->id,
+                        allocationSlot: $paymentSlot,
+                        originatingAgent: $agent,
+                        recipientAgent: $agent,
+                        recipientRank: $effectiveRank,
+                        baseAmount: $paymentAmountStr,
+                        rate: $rateStr,
+                        allocatedAmount: $calculatedAmountStr,
+                        isGap: false,
+                        missingRanks: null,
+                        originalRank: $effectiveRank,
+                        allocationReason: $reason
+                    );
+
+                    $created->push($comm);
+                }
+
+                // Allocate occupied-rank overrides & vacant-rank gap commissions for this installment payment
+                $gapPlan = $this->planGapDistribution(
+                    originatingAgent: $agent,
+                    originatingRank: $effectiveRank,
+                    scheme: $scheme,
+                    deposit: $deposit,
+                    year: $policyYear,
+                    tenureMonths: $tenureMonths,
+                    baseAmount: $paymentAmountStr,
+                    commissionType: $targetType,
+                    transactionDate: $paymentDate,
+                    includeDirectBundle: false,
+                    allowSpotFallbackToRegular: $isYear1Spot && $spotRate <= 0
+                );
+
+                foreach ($gapPlan['bundles'] as $bundle) {
+                    $recipient = $bundle['recipient_agent'];
+                    $bundleIsGap = (bool) $bundle['is_gap'];
+                    $existingBundle = Commission::where('collection_payment_id', $payment->id)
+                        ->where('agent_id', $recipient->id)
+                        ->where('commission_type', $targetType)
+                        ->where('is_gap', $bundleIsGap)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($existingBundle) {
+                        $created->push($existingBundle);
+
+                        continue;
+                    }
+
+                    $bundleAmount = (float) $bundle['amount'];
+                    $bundleRate = (float) $bundle['rate'];
+                    $bundleCommNum = Commission::generateCommissionNumber();
+                    $recipientRank = $bundle['recipient_rank'];
+                    $recipientLevel = $this->getRankOrder($recipientRank);
+                    $bundleOwnAlloc = ($bundleIsGap && is_array($bundle['own_allocation'] ?? null)) ? $bundle['own_allocation'] : null;
+                    $ownRankObj = $bundleOwnAlloc['rank'] ?? $bundle['original_rank'] ?? null;
+                    $missingLabel = ($bundleIsGap && ! empty($bundle['missing_ranks']))
+                        ? $this->formatRankRangesLabel(array_column($bundle['missing_ranks'], 'rank_level'))
+                        : '';
+                    $singleGapItem = ($bundleIsGap && is_array($bundle['missing_ranks']) && count($bundle['missing_ranks']) === 1)
+                        ? $bundle['missing_ranks'][0]
+                        : null;
+
+                    try {
+                        $bundleComm = Commission::create([
+                            'commission_number' => $bundleCommNum,
+                            'commission_id' => $bundleCommNum,
+                            'agent_id' => $recipient->id,
+                            'source_agent_id' => $agent->id,
+                            'branch_id' => $recipient->branch_id ?? $payment->branch_id ?? $deposit->branch_id,
+                            'customer_id' => $payment->customer_id ?? $deposit->customer_id,
+                            'lead_id' => $deposit->lead_id,
+                            'deposit_id' => $deposit->id,
+                            'deposit_scheme_id' => $deposit->deposit_scheme_id,
+                            'deposit_collection_id' => $payment->deposit_collection_id,
+                            'collection_payment_id' => $payment->id,
+                            'rule_id' => $bundle['rule_id'] ?? null,
+                            'commission_type' => $targetType,
+                            'is_override' => true,
+                            'allocation_type' => $bundleIsGap ? Commission::ALLOCATION_GAP : Commission::ALLOCATION_OVERRIDE,
+                            'is_gap' => $bundleIsGap,
+                            'base_amount' => $paymentAmount,
+                            'rate' => $bundleRate,
+                            'commission_rate' => $bundleRate,
+                            'calculated_amount' => $bundleAmount,
+                            'commission_amount' => $bundleAmount,
+                            'status' => Commission::STATUS_PENDING,
+                            'period' => $effectivePeriod,
+                            'transaction_date' => $paymentDate,
+                            'created_by' => $creator?->id ?? auth()->id(),
+                            'member_code' => $recipient->member_code ?? $recipient->agent_id,
+                            'rank_id' => $recipientRank?->id ?? $recipient->rank_id,
+                            'original_rank_id' => $bundleOwnAlloc
+                                ? $ownRankObj?->id
+                                : ($bundleIsGap ? ($singleGapItem['rank_id'] ?? null) : $bundle['original_rank']?->id),
+                            'original_rank_level' => $bundleOwnAlloc
+                                ? ($this->getRankOrder($ownRankObj) ?: null)
+                                : ($bundleIsGap ? ($singleGapItem['rank_level'] ?? null) : ($this->getRankOrder($bundle['original_rank']) ?: null)),
+                            'original_rank_name' => $bundleOwnAlloc
+                                ? $ownRankObj?->name
+                                : ($bundleIsGap ? ($singleGapItem['rank_name'] ?? null) : $bundle['original_rank']?->name),
+                            'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : null,
+                            'recipient_rank_name' => $recipientRank?->name,
+                            'missing_ranks' => $bundleIsGap ? array_values($bundle['missing_ranks']) : null,
+                            'allocation_reason' => $bundle['allocation_reason'],
+                            'payout_year' => $policyYear,
+                            'notes' => $bundleOwnAlloc
+                                ? "Installment #{$installmentNumber} Super Admin + Gap commission ({$missingLabel}) from {$agent->name} for Deposit {$deposit->deposit_number}"
+                                : ($bundleIsGap
+                                    ? "Installment #{$installmentNumber} gap commission ({$missingLabel}) from {$agent->name} for Deposit {$deposit->deposit_number}"
+                                    : "Installment #{$installmentNumber} override commission from {$agent->name} for Deposit {$deposit->deposit_number}"),
+                            'payout_remarks' => $bundleOwnAlloc
+                                ? "Year {$policyYear} Super Admin + Gap ({$missingLabel}) at {$bundleRate}%"
+                                : ($bundleIsGap
+                                    ? "Year {$policyYear} gap commission ({$missingLabel}) at {$bundleRate}%"
+                                    : "Year {$policyYear} override commission at {$bundleRate}%"),
+                        ]);
+
+                        $this->recordRankAllocationsForCommission(
+                            commission: $bundleComm,
+                            sourceType: CommissionRankAllocation::SOURCE_COLLECTION_PAYMENT,
+                            sourceId: (int) $payment->id,
+                            allocationSlot: $paymentSlot,
+                            originatingAgent: $agent,
+                            recipientAgent: $recipient,
+                            recipientRank: $recipientRank,
+                            baseAmount: $paymentAmountStr,
+                            rate: (string) $bundle['rate'],
+                            allocatedAmount: (string) $bundle['amount'],
+                            isGap: $bundleIsGap,
+                            missingRanks: $bundle['missing_ranks'],
+                            originalRank: $bundle['original_rank'],
+                            allocationReason: $bundle['allocation_reason'],
+                            ownAllocation: $bundleOwnAlloc
+                        );
+
+                        AuditLog::record(
+                            event: $bundleIsGap ? 'gap_commission_calculated' : 'deposit_override_commission_calculated',
+                            description: "Calculated installment #{$installmentNumber} ".($bundleIsGap ? "gap commission ({$missingLabel})" : 'override commission')." [{$bundleComm->commission_number}] of ₹".number_format($bundleAmount, 2)." ({$bundleRate}%) for [{$recipient->name}] on Deposit [{$deposit->deposit_number}].",
+                            auditable: $bundleComm,
+                            newValues: [
+                                'commission_number' => $bundleComm->commission_number,
+                                'collection_payment_id' => $payment->id,
+                                'deposit_id' => $deposit->id,
+                                'lead_id' => $deposit->lead_id,
+                                'agent_id' => $recipient->id,
+                                'source_agent_id' => $agent->id,
+                                'is_gap' => $bundleIsGap,
+                                'allocation_type' => $bundleComm->allocation_type,
+                                'missing_ranks' => $bundleIsGap ? $bundle['missing_ranks'] : null,
+                                'allocation_reason' => $bundle['allocation_reason'],
+                                'rate' => $bundleRate,
+                                'calculated_amount' => $bundleAmount,
+                            ],
+                            amount: $bundleAmount
+                        );
+
+                        $created->push($bundleComm);
+                    } catch (UniqueConstraintViolationException) {
+                        $existingRace = Commission::where('collection_payment_id', $payment->id)
+                            ->where('agent_id', $recipient->id)
+                            ->where('commission_type', $targetType)
+                            ->where('is_gap', $bundleIsGap)
+                            ->first();
+                        if ($existingRace) {
+                            $created->push($existingRace);
+                        }
+                    }
+                }
+            }
+
+            $newlyCreated = $created->filter(fn (Commission $c): bool => $c->wasRecentlyCreated)->values();
+            foreach ($newlyCreated as $newComm) {
+                try {
+                    app(AgentNotificationService::class)->notifyCommissionEvent($newComm, 'created', performedBy: $creator);
+                } catch (\Throwable $e) {
+                    Log::warning("Collection payment commission notification error: {$e->getMessage()}");
+                }
+            }
+
+            return $created;
+        });
     }
 
     /**
@@ -743,12 +2454,53 @@ class CommissionService
             return ['eligible' => false, 'reason' => 'No payment recorded for this collection.', 'rule' => null];
         }
 
-        // 6. Duplicate check: commission must not have already been generated
+        // 6. Duplicate check: commission must not have already been generated for this collection
         $alreadyGenerated = Commission::where('deposit_collection_id', $collection->id)
             ->where('agent_id', $agent->id)
+            ->where('status', '!=', Commission::STATUS_REJECTED)
             ->exists();
         if ($alreadyGenerated) {
             return ['eligible' => false, 'reason' => 'Commission has already been generated for this collection.', 'rule' => null];
+        }
+
+        // 6b. Respect scheme commission payout frequency limits for recurring collection schemes
+        $scheme = $deposit->scheme;
+        if ($scheme) {
+            $commissionPayoutFreq = $scheme->getCommissionPayoutFrequency();
+            $depositPayFreq = $scheme->getPaymentFrequency();
+            $policyYear = $this->determinePolicyYear($deposit, $collection->installment_number ?? 1, $collection->collection_date?->toDateString());
+            $isUnlinkedFirstInstallment = (int) ($collection->installment_number ?? 1) <= 1
+                && Commission::where('deposit_id', $deposit->id)
+                    ->where('agent_id', $agent->id)
+                    ->where('is_override', false)
+                    ->whereNull('deposit_collection_id')
+                    ->where('status', '!=', Commission::STATUS_REJECTED)
+                    ->exists();
+
+            if (! $isUnlinkedFirstInstallment) {
+                if ($commissionPayoutFreq === PaymentFrequency::OneTime) {
+                    $hasOneTimeComm = Commission::where('deposit_id', $deposit->id)
+                        ->where('agent_id', $agent->id)
+                        ->where('is_override', false)
+                        ->where('status', '!=', Commission::STATUS_REJECTED)
+                        ->exists();
+
+                    if ($hasOneTimeComm) {
+                        return ['eligible' => false, 'reason' => 'Commission payout is set to One Time and has already been generated for this deposit.', 'rule' => null];
+                    }
+                } elseif ($commissionPayoutFreq === PaymentFrequency::Yearly && $depositPayFreq !== PaymentFrequency::Yearly) {
+                    $hasYearComm = Commission::where('deposit_id', $deposit->id)
+                        ->where('agent_id', $agent->id)
+                        ->where('is_override', false)
+                        ->where('payout_year', $policyYear)
+                        ->where('status', '!=', Commission::STATUS_REJECTED)
+                        ->exists();
+
+                    if ($hasYearComm) {
+                        return ['eligible' => false, 'reason' => "Yearly commission for Year {$policyYear} has already been generated for this deposit.", 'rule' => null];
+                    }
+                }
+            }
         }
 
         // 7. Applicable rule must exist and be active
@@ -762,6 +2514,8 @@ class CommissionService
 
     /**
      * Generate commission for an eligible collection.
+     * - Year 1 installments (e.g. Months 1-12 for RD, Year 1 for Kisan) = Spot Commission.
+     * - Year 2+ installments (e.g. Month 13+ for RD, Year 2+ for Kisan) = Regular Commission.
      *
      * @throws ValidationException
      */
@@ -785,13 +2539,17 @@ class CommissionService
             ]);
         }
 
-        return DB::transaction(function () use ($collection, $activeRule, $creator) {
+        $deposit = $collection->deposit;
+        $policyYear = $this->determinePolicyYear($deposit, $collection->installment_number ?? 1, $collection->collection_date?->toDateString());
+
+        return DB::transaction(function () use ($collection, $deposit, $activeRule, $rule, $creator, $policyYear) {
             // Lock collection to prevent concurrent duplicate generation
             $lockedColl = DepositCollection::where('id', $collection->id)->lockForUpdate()->firstOrFail();
 
             // Re-check duplicate inside transaction lock
             $existing = Commission::where('deposit_collection_id', $lockedColl->id)
                 ->where('agent_id', $lockedColl->agent_id)
+                ->where('status', '!=', Commission::STATUS_REJECTED)
                 ->lockForUpdate()
                 ->first();
 
@@ -799,57 +2557,296 @@ class CommissionService
                 return $existing;
             }
 
+            // Upfront scheduled commissions (e.g., RD Monthly Months 1..24, Kisan Yearly Years 1..N, or Installment #1 Spot)
+            // may already exist for this installment/period. Link that unlinked commission to this collection instead of creating duplicates.
+            $installmentNo = max(1, (int) ($lockedColl->installment_number ?? 1));
+            $collPeriod = Carbon::parse($lockedColl->due_date ?? $lockedColl->collection_date ?? now())->format('Y-m');
+
+            $scheduledComm = Commission::where('deposit_id', $lockedColl->deposit_id)
+                ->where('agent_id', $lockedColl->agent_id)
+                ->where('is_override', false)
+                ->whereNull('deposit_collection_id')
+                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->where(function ($q) use ($collPeriod, $installmentNo, $policyYear) {
+                    $q->where(function ($pq) use ($collPeriod, $policyYear) {
+                        $pq->where('payout_year', $policyYear)
+                            ->where('period', $collPeriod);
+                    })->orWhere('notes', 'like', "%Month {$installmentNo}/%");
+                })
+                ->orderBy('payout_year')
+                ->orderBy('period')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->first();
+
+            if ($scheduledComm) {
+                $scheduledComm->update(['deposit_collection_id' => $lockedColl->id]);
+
+                return $scheduledComm;
+            }
+
+            if ($installmentNo <= 1) {
+                $openingComm = Commission::where('deposit_id', $lockedColl->deposit_id)
+                    ->where('agent_id', $lockedColl->agent_id)
+                    ->where('is_override', false)
+                    ->whereNull('deposit_collection_id')
+                    ->where('status', '!=', Commission::STATUS_REJECTED)
+                    ->orderBy('payout_year')
+                    ->orderBy('period')
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($openingComm) {
+                    $openingComm->update(['deposit_collection_id' => $lockedColl->id]);
+
+                    return $openingComm;
+                }
+            }
+
             // Determine calculation base
             $baseAmount = ($activeRule->calculation_basis === CommissionRule::BASIS_DEPOSIT_AMOUNT)
                 ? (float) $lockedColl->deposit->amount
                 : (float) $lockedColl->paid_amount;
 
-            // Calculate commission server-side
-            $calculatedAmount = $activeRule->calculateCommission($baseAmount);
+            $dynRule = $deposit->scheme
+                ? $this->resolveDynamicRule(
+                    $deposit->scheme,
+                    $policyYear,
+                    $deposit->getTenureInMonths(),
+                    $lockedColl->agent?->rank,
+                    $lockedColl->collection_date?->toDateString()
+                )
+                : null;
 
-            if ($calculatedAmount < 0) {
+            $spotRate = (float) ($dynRule?->spot_commission_rate ?? 0);
+            $isYear1Spot = ($policyYear === 1) && ($rule === null) && ($spotRate > 0 || (bool) $deposit->scheme?->isRecurringFrequency());
+            $commissionType = $isYear1Spot ? Commission::TYPE_SPOT : Commission::TYPE_REGULAR;
+            $effectiveRate = ($isYear1Spot && $spotRate > 0) ? $spotRate : (float) $activeRule->rate;
+
+            // Calculate commission server-side with decimal precision
+            $baseAmountStr = number_format($baseAmount, 2, '.', '');
+            $rateStr = number_format($effectiveRate, 3, '.', '');
+            $calculatedAmountStr = ($isYear1Spot && $spotRate > 0)
+                ? $this->decimalMulPercent($baseAmountStr, $rateStr)
+                : number_format($activeRule->calculateCommission($baseAmount), 2, '.', '');
+            $calculatedAmount = (float) $calculatedAmountStr;
+
+            if (bccomp($calculatedAmountStr, '0.00', 2) < 0) {
                 throw ValidationException::withMessages([
                     'calculated_amount' => 'Calculated commission amount cannot be negative.',
                 ]);
             }
 
             $commissionNumber = Commission::generateCommissionNumber();
+            $typeLabel = $commissionType === Commission::TYPE_SPOT ? 'Spot' : 'Regular';
+            $collDate = $lockedColl->collection_date?->toDateString() ?? now()->toDateString();
+            $directAgent = $lockedColl->agent;
+            $directRank = $directAgent ? $this->getEffectiveRankForAgent($directAgent, $collDate) : null;
+            $directLevel = $this->getRankOrder($directRank);
+            $effectivePeriod = now()->format('Y-m');
+            $collReason = "Direct {$typeLabel} collection commission for {$directAgent?->name} (Rank {$directLevel}".($directRank ? " {$directRank->name}" : '').") from Collection [{$lockedColl->collection_number}].";
 
             $commission = Commission::create([
                 'commission_number' => $commissionNumber,
                 'commission_id' => $commissionNumber,
                 'agent_id' => $lockedColl->agent_id,
+                'source_agent_id' => $lockedColl->agent_id,
                 'branch_id' => $lockedColl->branch_id,
                 'customer_id' => $lockedColl->customer_id,
+                'lead_id' => $deposit->lead_id,
                 'deposit_id' => $lockedColl->deposit_id,
                 'deposit_scheme_id' => $lockedColl->deposit->deposit_scheme_id,
                 'deposit_collection_id' => $lockedColl->id,
-                'rule_id' => $activeRule->id,
+                'rule_id' => ($activeRule instanceof CommissionRule && $activeRule->exists) ? $activeRule->id : null,
+                'commission_type' => $commissionType,
+                'is_override' => false,
+                'allocation_type' => Commission::ALLOCATION_DIRECT,
+                'is_gap' => false,
+                'payout_year' => $policyYear,
                 'base_amount' => $baseAmount,
-                'commission_rate' => $activeRule->rate,
+                'rate' => $effectiveRate,
+                'commission_rate' => $effectiveRate,
+                'calculated_amount' => $calculatedAmount,
                 'commission_amount' => $calculatedAmount,
                 'status' => Commission::STATUS_PENDING,
-                'period' => now()->format('Y-m'),
+                'period' => $effectivePeriod,
+                'transaction_date' => $collDate,
                 'created_by' => $creator?->id ?? auth()->id(),
-                'member_code' => $lockedColl->agent?->member_code ?? $lockedColl->agent?->agent_id,
-                'rank_id' => $lockedColl->agent?->rank_id,
+                'member_code' => $directAgent?->member_code ?? $directAgent?->agent_id,
+                'rank_id' => $directRank?->id ?? $directAgent?->rank_id,
+                'original_rank_id' => $directRank?->id,
+                'original_rank_level' => $directLevel > 0 ? $directLevel : null,
+                'original_rank_name' => $directRank?->name,
+                'recipient_rank_level' => $directLevel > 0 ? $directLevel : null,
+                'recipient_rank_name' => $directRank?->name,
+                'allocation_reason' => $collReason,
+                'notes' => "{$typeLabel} commission (Year {$policyYear}, installment #{$lockedColl->installment_number}) for Deposit {$deposit->deposit_number}",
+                'payout_remarks' => "{$typeLabel} commission at {$effectiveRate}%",
             ]);
+
+            $collSlot = $this->buildAllocationSlot(
+                CommissionRankAllocation::SOURCE_COLLECTION,
+                (int) $lockedColl->id,
+                $policyYear,
+                $commissionType
+            );
+
+            if ($directAgent) {
+                $this->recordRankAllocationsForCommission(
+                    commission: $commission,
+                    sourceType: CommissionRankAllocation::SOURCE_COLLECTION,
+                    sourceId: (int) $lockedColl->id,
+                    allocationSlot: $collSlot,
+                    originatingAgent: $directAgent,
+                    recipientAgent: $directAgent,
+                    recipientRank: $directRank,
+                    baseAmount: $baseAmountStr,
+                    rate: $rateStr,
+                    allocatedAmount: $calculatedAmountStr,
+                    isGap: false,
+                    missingRanks: null,
+                    originalRank: $directRank,
+                    allocationReason: $collReason
+                );
+            }
 
             AuditLog::record(
                 event: 'commission_generated',
-                description: "Generated commission [{$commission->commission_number}] of ₹".number_format($calculatedAmount, 2)." for Agent [{$lockedColl->agent->name}] from Collection [{$lockedColl->collection_number}]. Rule: {$activeRule->name}.",
+                description: "Generated commission [{$commission->commission_number}] of ₹".number_format($calculatedAmount, 2)." for Agent [{$directAgent?->name}] from Collection [{$lockedColl->collection_number}]. Rule: {$activeRule->name}.",
                 auditable: $commission,
                 newValues: [
                     'commission_number' => $commission->commission_number,
                     'agent_id' => $commission->agent_id,
+                    'source_agent_id' => $commission->source_agent_id,
+                    'allocation_type' => Commission::ALLOCATION_DIRECT,
+                    'is_gap' => false,
                     'base_amount' => $baseAmount,
-                    'rate' => $activeRule->rate,
+                    'rate' => $effectiveRate,
                     'calculated_amount' => $calculatedAmount,
                     'rule_id' => $activeRule->id,
                     'status' => Commission::STATUS_PENDING,
                 ],
                 amount: $calculatedAmount
             );
+
+            // When using scheme-configured rules (no explicit manual rule override), also distribute upline overrides & gaps
+            if ($rule === null && $directAgent && $deposit->scheme) {
+                $gapPlan = $this->planGapDistribution(
+                    originatingAgent: $directAgent,
+                    originatingRank: $directRank,
+                    scheme: $deposit->scheme,
+                    deposit: $deposit,
+                    year: $policyYear,
+                    tenureMonths: $deposit->getTenureInMonths(),
+                    baseAmount: $baseAmountStr,
+                    commissionType: $commissionType,
+                    transactionDate: $collDate,
+                    includeDirectBundle: false,
+                    allowSpotFallbackToRegular: $isYear1Spot && $spotRate <= 0
+                );
+
+                foreach ($gapPlan['bundles'] as $bundle) {
+                    $recipient = $bundle['recipient_agent'];
+                    $bundleIsGap = (bool) $bundle['is_gap'];
+                    $bundleAmount = (float) $bundle['amount'];
+                    $bundleRate = (float) $bundle['rate'];
+                    $bundleCommNum = Commission::generateCommissionNumber();
+                    $recipientRank = $bundle['recipient_rank'];
+                    $recipientLevel = $this->getRankOrder($recipientRank);
+                    $missingLabel = ($bundleIsGap && ! empty($bundle['missing_ranks']))
+                        ? $this->formatRankRangesLabel(array_column($bundle['missing_ranks'], 'rank_level'))
+                        : '';
+                    $singleGapItem = ($bundleIsGap && is_array($bundle['missing_ranks']) && count($bundle['missing_ranks']) === 1)
+                        ? $bundle['missing_ranks'][0]
+                        : null;
+
+                    $bundleComm = Commission::create([
+                        'commission_number' => $bundleCommNum,
+                        'commission_id' => $bundleCommNum,
+                        'agent_id' => $recipient->id,
+                        'source_agent_id' => $directAgent->id,
+                        'branch_id' => $recipient->branch_id ?? $lockedColl->branch_id,
+                        'customer_id' => $lockedColl->customer_id,
+                        'lead_id' => $deposit->lead_id,
+                        'deposit_id' => $lockedColl->deposit_id,
+                        'deposit_scheme_id' => $deposit->deposit_scheme_id,
+                        'deposit_collection_id' => $lockedColl->id,
+                        'rule_id' => $bundle['rule_id'] ?? null,
+                        'commission_type' => $commissionType,
+                        'is_override' => true,
+                        'allocation_type' => $bundleIsGap ? Commission::ALLOCATION_GAP : Commission::ALLOCATION_OVERRIDE,
+                        'is_gap' => $bundleIsGap,
+                        'payout_year' => $policyYear,
+                        'base_amount' => $baseAmount,
+                        'rate' => $bundleRate,
+                        'commission_rate' => $bundleRate,
+                        'calculated_amount' => $bundleAmount,
+                        'commission_amount' => $bundleAmount,
+                        'status' => Commission::STATUS_PENDING,
+                        'period' => $effectivePeriod,
+                        'transaction_date' => $collDate,
+                        'created_by' => $creator?->id ?? auth()->id(),
+                        'member_code' => $recipient->member_code ?? $recipient->agent_id,
+                        'rank_id' => $recipientRank?->id ?? $recipient->rank_id,
+                        'original_rank_id' => $bundleIsGap ? ($singleGapItem['rank_id'] ?? null) : $bundle['original_rank']?->id,
+                        'original_rank_level' => $bundleIsGap ? ($singleGapItem['rank_level'] ?? null) : ($this->getRankOrder($bundle['original_rank']) ?: null),
+                        'original_rank_name' => $bundleIsGap ? ($singleGapItem['rank_name'] ?? null) : $bundle['original_rank']?->name,
+                        'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : null,
+                        'recipient_rank_name' => $recipientRank?->name,
+                        'missing_ranks' => $bundleIsGap ? array_values($bundle['missing_ranks']) : null,
+                        'allocation_reason' => $bundle['allocation_reason'],
+                        'notes' => $bundleIsGap
+                            ? "{$typeLabel} gap commission ({$missingLabel}, Collection [{$lockedColl->collection_number}]) from {$directAgent->name}"
+                            : "{$typeLabel} override commission (Collection [{$lockedColl->collection_number}]) from {$directAgent->name}",
+                        'payout_remarks' => $bundleIsGap
+                            ? "{$typeLabel} gap commission ({$missingLabel}) at {$bundleRate}%"
+                            : "{$typeLabel} override commission at {$bundleRate}%",
+                    ]);
+
+                    $this->recordRankAllocationsForCommission(
+                        commission: $bundleComm,
+                        sourceType: CommissionRankAllocation::SOURCE_COLLECTION,
+                        sourceId: (int) $lockedColl->id,
+                        allocationSlot: $collSlot,
+                        originatingAgent: $directAgent,
+                        recipientAgent: $recipient,
+                        recipientRank: $recipientRank,
+                        baseAmount: $baseAmountStr,
+                        rate: (string) $bundle['rate'],
+                        allocatedAmount: (string) $bundle['amount'],
+                        isGap: $bundleIsGap,
+                        missingRanks: $bundle['missing_ranks'],
+                        originalRank: $bundle['original_rank'],
+                        allocationReason: $bundle['allocation_reason']
+                    );
+
+                    AuditLog::record(
+                        event: $bundleIsGap ? 'gap_commission_calculated' : 'deposit_override_commission_calculated',
+                        description: 'Generated collection '.($bundleIsGap ? "gap commission ({$missingLabel})" : 'override commission')." [{$bundleComm->commission_number}] of ₹".number_format($bundleAmount, 2)." for [{$recipient->name}] from Collection [{$lockedColl->collection_number}].",
+                        auditable: $bundleComm,
+                        newValues: [
+                            'commission_number' => $bundleComm->commission_number,
+                            'deposit_collection_id' => $lockedColl->id,
+                            'agent_id' => $recipient->id,
+                            'source_agent_id' => $directAgent->id,
+                            'is_gap' => $bundleIsGap,
+                            'allocation_type' => $bundleComm->allocation_type,
+                            'missing_ranks' => $bundleIsGap ? $bundle['missing_ranks'] : null,
+                            'allocation_reason' => $bundle['allocation_reason'],
+                            'rate' => $bundleRate,
+                            'calculated_amount' => $bundleAmount,
+                        ],
+                        amount: $bundleAmount
+                    );
+                }
+            }
+
+            try {
+                app(AgentNotificationService::class)->notifyCommissionEvent($commission, 'created', performedBy: $creator);
+            } catch (\Throwable $e) {
+                Log::warning("Collection commission notification error: {$e->getMessage()}");
+            }
 
             return $commission;
         });
@@ -884,13 +2881,18 @@ class CommissionService
                     'rejection_reason' => $rejectionReason,
                 ]);
 
+                $this->reverseAllocationsForCommission($comm);
+
                 AuditLog::record(
                     event: 'commission_reversed',
-                    description: "Commission [{$comm->commission_number}] reversed by {$actorName} due to cancellation/rejection of Deposit [{$deposit->deposit_number}]. Reason: {$reason}",
+                    description: ($comm->isGap() ? 'Gap commission' : 'Commission')." [{$comm->commission_number}] reversed by {$actorName} due to cancellation/rejection of Deposit [{$deposit->deposit_number}]. Reason: {$reason}",
                     auditable: $comm,
                     oldValues: ['status' => $oldStatus],
                     newValues: [
                         'status' => Commission::STATUS_REJECTED,
+                        'is_gap' => (bool) $comm->is_gap,
+                        'allocation_type' => $comm->allocation_type,
+                        'missing_ranks' => $comm->missing_ranks,
                         'rejection_reason' => $rejectionReason,
                         'rejected_by' => $actorId,
                         'rejected_at' => now()->toDateTimeString(),
@@ -936,13 +2938,17 @@ class CommissionService
                     'rejection_reason' => $rejectionReason,
                 ]);
 
+                $this->reverseAllocationsForCommission($comm);
+
                 AuditLog::record(
                     event: 'commission_reversed_for_recalculation',
-                    description: "Commission [{$comm->commission_number}] reversed by {$actorName} due to modification of Deposit [{$lockedDeposit->deposit_number}]. Reason: {$reason}",
+                    description: ($comm->isGap() ? 'Gap commission' : 'Commission')." [{$comm->commission_number}] reversed by {$actorName} due to modification of Deposit [{$lockedDeposit->deposit_number}]. Reason: {$reason}",
                     auditable: $comm,
                     oldValues: ['status' => $oldStatus],
                     newValues: [
                         'status' => Commission::STATUS_REJECTED,
+                        'is_gap' => (bool) $comm->is_gap,
+                        'allocation_type' => $comm->allocation_type,
                         'rejection_reason' => $rejectionReason,
                         'rejected_by' => $actorId,
                         'rejected_at' => now()->toDateTimeString(),
@@ -1001,6 +3007,12 @@ class CommissionService
                 amount: (float) $commission->calculated_amount
             );
 
+            try {
+                app(AgentNotificationService::class)->notifyCommissionEvent($commission, 'approved', performedBy: $user);
+            } catch (\Throwable $e) {
+                Log::warning("Commission approved notification error: {$e->getMessage()}");
+            }
+
             return $commission;
         });
     }
@@ -1030,19 +3042,29 @@ class CommissionService
                 'rejection_reason' => $reason,
             ]);
 
+            $this->reverseAllocationsForCommission($commission);
+
             AuditLog::record(
                 event: 'commission_rejected',
-                description: "Commission [{$commission->commission_number}] was rejected by {$user->name}. Reason: {$reason}",
+                description: ($commission->isGap() ? 'Gap commission' : 'Commission')." [{$commission->commission_number}] was rejected by {$user->name}. Reason: {$reason}",
                 auditable: $commission,
                 oldValues: ['status' => $oldStatus],
                 newValues: [
                     'status' => Commission::STATUS_REJECTED,
+                    'is_gap' => (bool) $commission->is_gap,
+                    'allocation_type' => $commission->allocation_type,
                     'rejected_by' => $user->id,
                     'rejected_at' => now()->toDateTimeString(),
                     'rejection_reason' => $reason,
                 ],
                 amount: (float) $commission->calculated_amount
             );
+
+            try {
+                app(AgentNotificationService::class)->notifyCommissionEvent($commission, 'rejected', $reason, performedBy: $user);
+            } catch (\Throwable $e) {
+                Log::warning("Commission rejected notification error: {$e->getMessage()}");
+            }
 
             return $commission;
         });
@@ -1078,6 +3100,12 @@ class CommissionService
                 newValues: ['status' => Commission::STATUS_PAYABLE],
                 amount: (float) $commission->calculated_amount
             );
+
+            try {
+                app(AgentNotificationService::class)->notifyCommissionEvent($commission, 'payable', performedBy: $user);
+            } catch (\Throwable $e) {
+                Log::warning("Commission payable notification error: {$e->getMessage()}");
+            }
 
             return $commission;
         });
@@ -1141,6 +3169,12 @@ class CommissionService
                 amount: (float) $locked->calculated_amount
             );
 
+            try {
+                app(AgentNotificationService::class)->notifyCommissionEvent($locked, 'paid', performedBy: $user);
+            } catch (\Throwable $e) {
+                Log::warning("Commission paid notification error: {$e->getMessage()}");
+            }
+
             return $locked;
         });
     }
@@ -1150,8 +3184,10 @@ class CommissionService
      */
     protected function authorizeAdminAction(Commission $commission, User $user): void
     {
-        // 1. Self-approval or self-payment is strictly prohibited (maker-checker violation)
-        if ($commission->agent && $commission->agent->user_id && (int) $commission->agent->user_id === (int) $user->id) {
+        // 1. Self-approval or self-payment is strictly prohibited for non-Super-Admin users (maker-checker violation).
+        // Super Admins hold an auto-provisioned Deputy Director (Rank 12) agent profile for override commissions
+        // and must be able to manage the full approval/payout lifecycle.
+        if (! $user->isSuperAdmin() && $commission->agent && $commission->agent->user_id && (int) $commission->agent->user_id === (int) $user->id) {
             abort(403, 'Unauthorized action: Self-approval or self-payment of commissions is strictly prohibited.');
         }
 
@@ -1174,5 +3210,1297 @@ class CommissionService
                 abort(403, 'Unauthorized action: You cannot approve or pay commissions for another branch.');
             }
         }
+    }
+
+    // ─── Gap Commission Allocation Engine ─────────────────────────────────────
+
+    /**
+     * Calculate and allocate direct, occupied-rank override, and vacant-rank gap commissions for a converted Lead.
+     * Prevents double allocation when a deposit for the same lead already has active commission records.
+     *
+     * @return Collection<int, Commission>
+     */
+    public function calculateAndCreateForLead(
+        Lead $lead,
+        ?User $creator = null,
+        ?float $baseAmountOverride = null,
+        ?DepositScheme $schemeOverride = null,
+        ?int $payoutYear = null
+    ): Collection {
+        if (! $lead->isConverted()) {
+            return collect();
+        }
+
+        $originatingAgent = $lead->agent;
+        if (! $originatingAgent || ! $originatingAgent->isActive()) {
+            return collect();
+        }
+
+        $scheme = $schemeOverride ?? $lead->interestedScheme;
+        if (! $scheme || ! $scheme->isActive()) {
+            return collect();
+        }
+
+        $amount = $baseAmountOverride ?? (float) ($lead->expected_amount ?? 0);
+        if ($amount <= 0) {
+            return collect();
+        }
+
+        // Do not double-allocate if a deposit linked to this lead already holds active commissions
+        $hasDepositCommission = Commission::where('lead_id', $lead->id)
+            ->whereNotNull('deposit_id')
+            ->where('status', '!=', Commission::STATUS_REJECTED)
+            ->exists();
+        if ($hasDepositCommission) {
+            return Commission::where('lead_id', $lead->id)
+                ->whereNotNull('deposit_id')
+                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->get();
+        }
+
+        $txDate = ($lead->converted_at ?? $lead->created_at ?? now())->toDateString();
+        $year = $payoutYear ?? max(1, $scheme->getTenureInYears());
+        $tenureMonths = $scheme->getTenureInMonths();
+        $baseAmountStr = number_format($amount, 2, '.', '');
+        $effectivePeriod = Carbon::parse($txDate)->format('Y-m');
+        $commissionType = $year === 1 ? Commission::TYPE_SPOT : Commission::TYPE_REGULAR;
+        $originatingRank = $this->getEffectiveRankForAgent($originatingAgent, $txDate);
+
+        $lockKey = "commission_alloc_lead_{$lead->id}_y{$year}_{$commissionType}";
+
+        $execute = function () use (
+            $lead, $originatingAgent, $originatingRank, $scheme, $year,
+            $tenureMonths, $baseAmountStr, $effectivePeriod, $commissionType,
+            $txDate, $creator
+        ): Collection {
+            $lockedLead = Lead::where('id', $lead->id)->lockForUpdate()->firstOrFail();
+
+            $existing = Commission::where('lead_id', $lockedLead->id)
+                ->whereNull('deposit_id')
+                ->where('payout_year', $year)
+                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->lockForUpdate()
+                ->get();
+
+            if ($existing->isNotEmpty()) {
+                return $existing;
+            }
+
+            $plan = $this->planGapDistribution(
+                originatingAgent: $originatingAgent,
+                originatingRank: $originatingRank,
+                scheme: $scheme,
+                deposit: null,
+                year: $year,
+                tenureMonths: $tenureMonths,
+                baseAmount: $baseAmountStr,
+                commissionType: $commissionType,
+                transactionDate: $txDate,
+                includeDirectBundle: true,
+                allowSpotFallbackToRegular: ($commissionType === Commission::TYPE_SPOT)
+            );
+
+            $slot = $this->buildAllocationSlot(
+                CommissionRankAllocation::SOURCE_LEAD,
+                (int) $lockedLead->id,
+                $year,
+                $commissionType
+            );
+
+            $created = collect();
+            foreach ($plan['bundles'] as $bundle) {
+                $recipient = $bundle['recipient_agent'];
+                $bundleIsGap = (bool) $bundle['is_gap'];
+                $bundleIsOverride = (bool) $bundle['is_override'];
+                $recipientRank = $bundle['recipient_rank'];
+                $recipientLevel = $this->getRankOrder($recipientRank);
+                $bundleRate = (float) $bundle['rate'];
+                $bundleAmount = (float) $bundle['amount'];
+                $missingRanks = $bundle['missing_ranks'];
+                $bundleOwnAlloc = ($bundleIsGap && is_array($bundle['own_allocation'] ?? null)) ? $bundle['own_allocation'] : null;
+                $ownRankObj = $bundleOwnAlloc['rank'] ?? $bundle['original_rank'] ?? null;
+                $singleGapItem = ($bundleIsGap && is_array($missingRanks) && count($missingRanks) === 1)
+                    ? $missingRanks[0]
+                    : null;
+                $missingLabel = ($bundleIsGap && is_array($missingRanks) && $missingRanks !== [])
+                    ? $this->formatRankRangesLabel(array_column($missingRanks, 'rank_level'))
+                    : '';
+
+                $commissionNumber = Commission::generateCommissionNumber();
+
+                $commission = Commission::create([
+                    'commission_number' => $commissionNumber,
+                    'commission_id' => $commissionNumber,
+                    'agent_id' => $recipient->id,
+                    'source_agent_id' => $originatingAgent->id,
+                    'branch_id' => $recipient->branch_id ?? $lockedLead->branch_id,
+                    'customer_id' => $lockedLead->converted_customer_id,
+                    'lead_id' => $lockedLead->id,
+                    'deposit_id' => null,
+                    'deposit_scheme_id' => $scheme->id,
+                    'rule_id' => $bundle['rule_id'] ?? null,
+                    'commission_type' => $commissionType,
+                    'is_override' => $bundleIsOverride || $bundleIsGap,
+                    'allocation_type' => $bundleIsGap
+                        ? Commission::ALLOCATION_GAP
+                        : ($bundleIsOverride ? Commission::ALLOCATION_OVERRIDE : Commission::ALLOCATION_DIRECT),
+                    'is_gap' => $bundleIsGap,
+                    'base_amount' => (float) $baseAmountStr,
+                    'rate' => $bundleRate,
+                    'commission_rate' => $bundleRate,
+                    'calculated_amount' => $bundleAmount,
+                    'commission_amount' => $bundleAmount,
+                    'status' => Commission::STATUS_PENDING,
+                    'period' => $effectivePeriod,
+                    'transaction_date' => $txDate,
+                    'created_by' => $creator?->id ?? auth()->id(),
+                    'member_code' => $recipient->member_code ?? $recipient->agent_id,
+                    'rank_id' => $recipientRank?->id ?? $recipient->rank_id,
+                    'original_rank_id' => $bundleOwnAlloc
+                        ? $ownRankObj?->id
+                        : ($bundleIsGap ? ($singleGapItem['rank_id'] ?? null) : $bundle['original_rank']?->id),
+                    'original_rank_level' => $bundleOwnAlloc
+                        ? ($this->getRankOrder($ownRankObj) ?: null)
+                        : ($bundleIsGap ? ($singleGapItem['rank_level'] ?? null) : ($this->getRankOrder($bundle['original_rank']) ?: null)),
+                    'original_rank_name' => $bundleOwnAlloc
+                        ? $ownRankObj?->name
+                        : ($bundleIsGap ? ($singleGapItem['rank_name'] ?? null) : $bundle['original_rank']?->name),
+                    'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : null,
+                    'recipient_rank_name' => $recipientRank?->name,
+                    'missing_ranks' => $bundleIsGap ? array_values($missingRanks) : null,
+                    'allocation_reason' => $bundle['allocation_reason'],
+                    'payout_year' => $year,
+                    'notes' => $bundleOwnAlloc
+                        ? "Lead Super Admin + Gap commission ({$missingLabel}) from {$originatingAgent->name} for Lead [{$lockedLead->name}]"
+                        : ($bundleIsGap
+                            ? "Lead gap commission ({$missingLabel}) from {$originatingAgent->name} for Lead [{$lockedLead->name}]"
+                            : ($bundleIsOverride
+                                ? "Lead override commission from {$originatingAgent->name} for Lead [{$lockedLead->name}]"
+                                : "Lead direct commission for Lead [{$lockedLead->name}]")),
+                    'payout_remarks' => $bundleOwnAlloc
+                        ? "Lead Super Admin + Gap ({$missingLabel}) at {$bundleRate}%"
+                        : ($bundleIsGap
+                            ? "Lead gap commission ({$missingLabel}) at {$bundleRate}%"
+                            : "Lead commission at {$bundleRate}%"),
+                ]);
+
+                $this->recordRankAllocationsForCommission(
+                    commission: $commission,
+                    sourceType: CommissionRankAllocation::SOURCE_LEAD,
+                    sourceId: (int) $lockedLead->id,
+                    allocationSlot: $slot,
+                    originatingAgent: $originatingAgent,
+                    recipientAgent: $recipient,
+                    recipientRank: $recipientRank,
+                    baseAmount: $baseAmountStr,
+                    rate: (string) $bundle['rate'],
+                    allocatedAmount: (string) $bundle['amount'],
+                    isGap: $bundleIsGap,
+                    missingRanks: $missingRanks,
+                    originalRank: $bundle['original_rank'],
+                    allocationReason: $bundle['allocation_reason'],
+                    ownAllocation: $bundleOwnAlloc
+                );
+
+                AuditLog::record(
+                    event: $bundleIsGap ? 'lead_gap_commission_calculated' : 'lead_commission_calculated',
+                    description: ($bundleIsGap ? "Calculated Lead gap commission ({$missingLabel})" : 'Calculated Lead commission')." [{$commission->commission_number}] of ₹".number_format($bundleAmount, 2)." ({$bundleRate}%) for [{$recipient->name}] on Lead [{$lockedLead->name}].",
+                    auditable: $commission,
+                    newValues: [
+                        'commission_number' => $commission->commission_number,
+                        'lead_id' => $lockedLead->id,
+                        'agent_id' => $recipient->id,
+                        'source_agent_id' => $originatingAgent->id,
+                        'is_gap' => $bundleIsGap,
+                        'allocation_type' => $commission->allocation_type,
+                        'missing_ranks' => $bundleIsGap ? $missingRanks : null,
+                        'allocation_reason' => $bundle['allocation_reason'],
+                        'rate' => $bundleRate,
+                        'calculated_amount' => $bundleAmount,
+                        'status' => Commission::STATUS_PENDING,
+                    ],
+                    amount: $bundleAmount
+                );
+
+                $created->push($commission);
+            }
+
+            return $created;
+        };
+
+        $lock = Cache::lock($lockKey, 10);
+        try {
+            $results = $lock->block(5, fn () => DB::transaction($execute));
+        } catch (\BadMethodCallException) {
+            $results = DB::transaction($execute);
+        }
+
+        foreach ($results->filter(fn (Commission $c): bool => $c->wasRecentlyCreated) as $newComm) {
+            try {
+                app(AgentNotificationService::class)->notifyCommissionEvent($newComm, 'created', performedBy: $creator);
+            } catch (\Throwable $e) {
+                Log::warning("Lead commission notification error for lead {$lead->id}: {$e->getMessage()}");
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * Reverse all active direct, override, and gap commissions belonging to a Lead.
+     *
+     * @return Collection<int, Commission>
+     */
+    public function cancelOrReverseForLead(Lead $lead, string $reason, ?User $user = null): Collection
+    {
+        return DB::transaction(function () use ($lead, $reason, $user) {
+            $commissions = Commission::where('lead_id', $lead->id)
+                ->whereIn('status', [Commission::STATUS_PENDING, Commission::STATUS_APPROVED, Commission::STATUS_PAYABLE])
+                ->lockForUpdate()
+                ->get();
+
+            $reversed = collect();
+            $actorId = $user?->id ?? auth()->id();
+            $actorName = $user?->name ?? (auth()->user()?->name ?? 'System');
+
+            foreach ($commissions as $comm) {
+                $oldStatus = $comm->status;
+                $rejectionReason = "Lead [{$lead->name}] cancelled/reversed: {$reason}";
+
+                $comm->update([
+                    'status' => Commission::STATUS_REJECTED,
+                    'rejected_by' => $actorId,
+                    'rejected_at' => now(),
+                    'rejection_reason' => $rejectionReason,
+                ]);
+
+                $this->reverseAllocationsForCommission($comm);
+
+                AuditLog::record(
+                    event: 'lead_commission_reversed',
+                    description: ($comm->isGap() ? 'Gap commission' : 'Commission')." [{$comm->commission_number}] reversed by {$actorName} due to reversal of Lead [{$lead->name}]. Reason: {$reason}",
+                    auditable: $comm,
+                    oldValues: ['status' => $oldStatus],
+                    newValues: [
+                        'status' => Commission::STATUS_REJECTED,
+                        'is_gap' => (bool) $comm->is_gap,
+                        'allocation_type' => $comm->allocation_type,
+                        'rejection_reason' => $rejectionReason,
+                        'rejected_by' => $actorId,
+                        'rejected_at' => now()->toDateTimeString(),
+                    ],
+                    amount: (float) $comm->commission_amount
+                );
+
+                $reversed->push($comm);
+            }
+
+            return $reversed;
+        });
+    }
+
+    /**
+     * Plan exact direct, occupied-rank override, and vacant-rank gap commission distribution
+     * across ranks 1..12 using decimal-safe bcmath arithmetic and strict pool cap enforcement.
+     *
+     * @return array{
+     *     pool_cap: string,
+     *     total_allocated: string,
+     *     eligible_ranks_count: int,
+     *     bundles: array<int, array{
+     *         recipient_agent: Agent,
+     *         recipient_rank: ?AgentRank,
+     *         is_override: bool,
+     *         is_gap: bool,
+     *         original_rank: ?AgentRank,
+     *         missing_ranks: ?array<int, array<string, mixed>>,
+     *         rule_id: ?int,
+     *         rate: string,
+     *         amount: string,
+     *         allocation_reason: string
+     *     }>
+     * }
+     */
+    public function planGapDistribution(
+        Agent $originatingAgent,
+        ?AgentRank $originatingRank,
+        ?DepositScheme $scheme,
+        ?Deposit $deposit,
+        int $year,
+        int $tenureMonths,
+        string $baseAmount,
+        string $commissionType,
+        string $transactionDate,
+        bool $includeDirectBundle = true,
+        bool $allowSpotFallbackToRegular = false
+    ): array {
+        $baseAmountNorm = number_format((float) $baseAmount, 2, '.', '');
+        if (bccomp($baseAmountNorm, '0.00', 2) <= 0) {
+            return ['pool_cap' => '0.00', 'total_allocated' => '0.00', 'eligible_ranks_count' => 0, 'bundles' => []];
+        }
+
+        $originatingLevel = $this->getRankOrder($originatingRank);
+
+        // Load all ranks keyed by effective numeric hierarchy level (never rely on primary key IDs)
+        $allRanks = AgentRank::all()
+            ->sortBy(fn (AgentRank $r): array => [$this->getRankOrder($r), (int) $r->id])
+            ->values();
+
+        /** @var array<int, AgentRank> $ranksByLevel */
+        $ranksByLevel = [];
+        foreach ($allRanks as $rank) {
+            $lvl = $this->getRankOrder($rank);
+            if ($lvl >= 1 && ! isset($ranksByLevel[$lvl])) {
+                $ranksByLevel[$lvl] = $rank;
+            }
+        }
+
+        if ($originatingRank && $originatingLevel >= 1 && ! isset($ranksByLevel[$originatingLevel])) {
+            $ranksByLevel[$originatingLevel] = $originatingRank;
+        }
+        ksort($ranksByLevel, SORT_NUMERIC);
+
+        if ($ranksByLevel === []) {
+            return ['pool_cap' => '0.00', 'total_allocated' => '0.00', 'eligible_ranks_count' => 0, 'bundles' => []];
+        }
+
+        $maxRankLevel = (int) max(array_keys($ranksByLevel));
+
+        // Resolve configured rate per rank (strictly zero hardcoded percentages)
+        $rankRates = [];
+        $poolRateSum = '0.000';
+        $eligibleRanksCount = 0;
+
+        foreach ($ranksByLevel as $lvl => $rank) {
+            $isDirectRank = ($lvl === $originatingLevel);
+            $rateInfo = $this->resolveRankRateForSlot(
+                scheme: $scheme,
+                deposit: $deposit,
+                year: $year,
+                tenureMonths: $tenureMonths,
+                rank: $rank,
+                transactionDate: $transactionDate,
+                commissionType: $commissionType,
+                isDirectSlot: $isDirectRank,
+                allowSpotFallbackToRegular: $allowSpotFallbackToRegular
+            );
+            $rankRates[$lvl] = $rateInfo;
+
+            if ($rateInfo['eligible'] && $lvl >= max(1, $originatingLevel)) {
+                $eligibleRanksCount++;
+                if (! $rateInfo['is_fixed']) {
+                    $poolRateSum = bcadd($poolRateSum, $rateInfo['rate'], 3);
+                }
+            }
+        }
+
+        // Compute strict commission pool cap across eligible ranks from originating rank upward
+        $poolCap = $this->decimalMulPercent($baseAmountNorm, $poolRateSum);
+        foreach ($rankRates as $lvl => $info) {
+            if ($info['eligible'] && $info['is_fixed'] && $lvl >= max(1, $originatingLevel)) {
+                $poolCap = $this->decimalAdd($poolCap, $info['fixed_amount'], 2);
+            }
+        }
+
+        // No eligible upline/direct rates configured at all
+        if ($eligibleRanksCount === 0) {
+            return ['pool_cap' => '0.00', 'total_allocated' => '0.00', 'eligible_ranks_count' => 0, 'bundles' => []];
+        }
+
+        $runningTotal = '0.00';
+        $allocatedLevels = [];
+        $bundles = [];
+
+        // Helper closure respecting exact pool cap so distribution can never exceed configured pool
+        $capAmount = function (string $amount) use (&$runningTotal, $poolCap): string {
+            $remaining = $this->decimalSub($poolCap, $runningTotal, 2);
+            if (bccomp($remaining, '0.00', 2) <= 0) {
+                return '0.00';
+            }
+            $capped = bccomp($amount, $remaining, 2) > 0 ? $remaining : $amount;
+            $runningTotal = $this->decimalAdd($runningTotal, $capped, 2);
+
+            return $capped;
+        };
+
+        // Step 1: Originating member's rank commission
+        if ($originatingLevel >= 1 && isset($rankRates[$originatingLevel]) && $rankRates[$originatingLevel]['eligible']) {
+            $origInfo = $rankRates[$originatingLevel];
+            $origRawAmount = $origInfo['is_fixed']
+                ? $origInfo['fixed_amount']
+                : $this->decimalMulPercent($baseAmountNorm, $origInfo['rate']);
+            $origAmount = $capAmount($origRawAmount);
+            $allocatedLevels[$originatingLevel] = true;
+
+            if ($includeDirectBundle && bccomp($origAmount, '0.00', 2) > 0) {
+                $origRankObj = $ranksByLevel[$originatingLevel] ?? $originatingRank;
+                $bundles[] = [
+                    'recipient_agent' => $originatingAgent,
+                    'recipient_rank' => $origRankObj,
+                    'is_override' => false,
+                    'is_gap' => false,
+                    'original_rank' => $origRankObj,
+                    'missing_ranks' => $null ?? null,
+                    'own_allocation' => null,
+                    'rule_id' => $origInfo['rule_id'],
+                    'rate' => $origInfo['rate'],
+                    'amount' => $origAmount,
+                    'allocation_reason' => "Direct commission for originating member {$originatingAgent->name} (Rank {$originatingLevel} {$origRankObj?->name}).",
+                ];
+            }
+        }
+
+        // Step 2: Traverse actual upline hierarchy with cycle & eligibility guards
+        $ddAgent = Agent::getDeputyDirectorAgent();
+        $ddActive = $ddAgent !== null && $ddAgent->isActive();
+        $ddId = $ddActive ? (int) $ddAgent->id : null;
+        $ddRank = $ddActive ? $this->getEffectiveRankForAgent($ddAgent, $transactionDate) : null;
+        $ddLevel = $ddActive ? max($this->getRankOrder($ddRank), $maxRankLevel) : 0;
+
+        $eligibleUpline = [];
+        $highestLevelSoFar = $originatingLevel;
+        $visited = [(int) $originatingAgent->id => true];
+        $current = $originatingAgent;
+
+        while ($current->parent_agent_id) {
+            $ancestor = Agent::with('rank')->find($current->parent_agent_id);
+            if (! $ancestor || isset($visited[(int) $ancestor->id])) {
+                break;
+            }
+            $visited[(int) $ancestor->id] = true;
+            $current = $ancestor;
+
+            // Inactive / suspended / non-active members cannot collect rank or gap commissions
+            if (! $ancestor->isActive()) {
+                continue;
+            }
+
+            $ancestorRank = $this->getEffectiveRankForAgent($ancestor, $transactionDate);
+            if (! $ancestorRank) {
+                continue;
+            }
+
+            $ancestorLevel = $this->getRankOrder($ancestorRank);
+            // Skip same-rank or lower-rank upline members
+            if ($ancestorLevel <= $highestLevelSoFar) {
+                continue;
+            }
+
+            $isSuperAdminAncestor = ($ddId !== null && (int) $ancestor->id === $ddId) || $ancestor->isDeputyDirector();
+            $rankIsEligible = isset($rankRates[$ancestorLevel]) && $rankRates[$ancestorLevel]['eligible'];
+
+            // Intermediate members must hold an eligible rank in the scheme to collect own/gap commission;
+            // Super Admin (Rank 12) always remains eligible as final fallback recipient for vacant gaps.
+            if (! $rankIsEligible && ! $isSuperAdminAncestor) {
+                continue;
+            }
+
+            $eligibleUpline[] = [
+                'agent' => $ancestor,
+                'rank' => $ancestorRank,
+                'level' => $ancestorLevel,
+                'is_dd' => $isSuperAdminAncestor,
+            ];
+            $highestLevelSoFar = $ancestorLevel;
+        }
+
+        // Step 3: Allocate vacant (gap) ranks to the next eligible higher-ranking member,
+        // and occupied ranks to their respective eligible holders.
+        $cursor = $originatingLevel + 1;
+        $ddHandled = ($ddId !== null && (int) $originatingAgent->id === $ddId);
+
+        foreach ($eligibleUpline as $entry) {
+            /** @var Agent $recipient */
+            $recipient = $entry['agent'];
+            /** @var AgentRank $recipientRank */
+            $recipientRank = $entry['rank'];
+            $recipientLevel = (int) $entry['level'];
+            if ($entry['is_dd'] || ($ddId !== null && (int) $recipient->id === $ddId)) {
+                $ddHandled = true;
+            }
+
+            // Collect missing eligible ranks strictly between $cursor and $recipientLevel - 1
+            $gapItems = [];
+            $gapRateSum = '0.000';
+            $gapAmountSum = '0.00';
+
+            for ($rLevel = $cursor; $rLevel < $recipientLevel; $rLevel++) {
+                if (isset($allocatedLevels[$rLevel]) || ! isset($rankRates[$rLevel]) || ! $rankRates[$rLevel]['eligible']) {
+                    continue;
+                }
+
+                $info = $rankRates[$rLevel];
+                $rRank = $ranksByLevel[$rLevel];
+                $rRawAmount = $info['is_fixed']
+                    ? $info['fixed_amount']
+                    : $this->decimalMulPercent($baseAmountNorm, $info['rate']);
+                $rAmount = $capAmount($rRawAmount);
+                $allocatedLevels[$rLevel] = true;
+
+                if (bccomp($rAmount, '0.00', 2) <= 0) {
+                    continue;
+                }
+
+                $gapRateSum = bcadd($gapRateSum, $info['rate'], 3);
+                $gapAmountSum = $this->decimalAdd($gapAmountSum, $rAmount, 2);
+                $gapItems[] = [
+                    'rank_id' => $rRank->id,
+                    'rank_level' => $rLevel,
+                    'rank_name' => $rRank->name,
+                    'rank_code' => $rRank->code,
+                    'rule_id' => $info['rule_id'],
+                    'calculation_basis' => $info['calculation_basis'],
+                    'rate' => $info['rate'],
+                    'amount' => $rAmount,
+                    'reason' => "Vacant Rank {$rLevel} ({$rRank->name}) collected by {$recipient->name} (Rank {$recipientLevel} {$recipientRank->name}).",
+                ];
+            }
+
+            // Resolve recipient's own occupied-rank commission (if eligible & unallocated)
+            $ownAllocation = null;
+            $ownInfo = null;
+            $ownAmount = '0.00';
+            if (! isset($allocatedLevels[$recipientLevel]) && isset($rankRates[$recipientLevel]) && $rankRates[$recipientLevel]['eligible']) {
+                $ownInfo = $rankRates[$recipientLevel];
+                $ownRawAmount = $ownInfo['is_fixed']
+                    ? $ownInfo['fixed_amount']
+                    : $this->decimalMulPercent($baseAmountNorm, $ownInfo['rate']);
+                $ownAmount = $capAmount($ownRawAmount);
+                $allocatedLevels[$recipientLevel] = true;
+
+                if (bccomp($ownAmount, '0.00', 2) > 0) {
+                    $ownReason = $entry['is_dd']
+                        ? "Apex Rank {$recipientLevel} ({$recipientRank->name}) commission allocated to Super Admin {$recipient->name} from originating member {$originatingAgent->name}."
+                        : "Occupied rank commission for Rank {$recipientLevel} ({$recipientRank->name}) allocated to active upline member {$recipient->name} from originating member {$originatingAgent->name}.";
+                    $ownAllocation = [
+                        'rank' => $recipientRank,
+                        'rank_id' => $recipientRank->id,
+                        'rank_level' => $recipientLevel,
+                        'rank_name' => $recipientRank->name,
+                        'rule_id' => $ownInfo['rule_id'],
+                        'calculation_basis' => $ownInfo['calculation_basis'] ?? CommissionRule::BASIS_DEPOSIT_AMOUNT,
+                        'rate' => $ownInfo['rate'],
+                        'amount' => $ownAmount,
+                        'reason' => $ownReason,
+                    ];
+                }
+            }
+
+            // Combine Super Admin (Rank 12 DD) Gap + Own into ONE ledger bundle; keep intermediate uplines separate
+            if ($entry['is_dd'] && $gapItems !== [] && $ownAllocation !== null) {
+                $missingLabel = $this->formatRankRangesLabel(array_column($gapItems, 'rank_level'));
+                $combinedRate = bcadd($gapRateSum, $ownAllocation['rate'], 3);
+                $combinedAmount = $this->decimalAdd($gapAmountSum, $ownAllocation['amount'], 2);
+                $bundles[] = [
+                    'recipient_agent' => $recipient,
+                    'recipient_rank' => $recipientRank,
+                    'is_override' => true,
+                    'is_gap' => true,
+                    'original_rank' => $recipientRank,
+                    'missing_ranks' => $gapItems,
+                    'own_allocation' => $ownAllocation,
+                    'rule_id' => $ownAllocation['rule_id'] ?? ($gapItems[0]['rule_id'] ?? null),
+                    'rate' => $combinedRate,
+                    'amount' => $combinedAmount,
+                    'allocation_reason' => "Super Admin (Rank {$recipientLevel} {$recipientRank->name} {$ownAllocation['rate']}%) + Gap commission for vacant {$missingLabel} ({$gapRateSum}%) = {$combinedRate}% allocated to {$recipient->name} from originating member {$originatingAgent->name}.",
+                ];
+            } else {
+                if ($gapItems !== []) {
+                    $missingLabel = $this->formatRankRangesLabel(array_column($gapItems, 'rank_level'));
+                    $prefix = $entry['is_dd'] ? 'Super Admin (Rank 12) fallback gap commission' : 'Gap commission';
+                    $bundles[] = [
+                        'recipient_agent' => $recipient,
+                        'recipient_rank' => $recipientRank,
+                        'is_override' => true,
+                        'is_gap' => true,
+                        'original_rank' => count($gapItems) === 1 ? $ranksByLevel[(int) $gapItems[0]['rank_level']] : null,
+                        'missing_ranks' => $gapItems,
+                        'own_allocation' => null,
+                        'rule_id' => $gapItems[0]['rule_id'] ?? null,
+                        'rate' => $gapRateSum,
+                        'amount' => $gapAmountSum,
+                        'allocation_reason' => "{$prefix} for vacant {$missingLabel} allocated to {$recipient->name} (Rank {$recipientLevel} {$recipientRank->name}) from originating member {$originatingAgent->name}.",
+                    ];
+                }
+
+                if ($ownAllocation !== null && $ownInfo !== null) {
+                    $bundles[] = [
+                        'recipient_agent' => $recipient,
+                        'recipient_rank' => $recipientRank,
+                        'is_override' => true,
+                        'is_gap' => false,
+                        'original_rank' => $recipientRank,
+                        'missing_ranks' => null,
+                        'own_allocation' => null,
+                        'rule_id' => $ownInfo['rule_id'],
+                        'rate' => $ownInfo['rate'],
+                        'amount' => $ownAmount,
+                        'allocation_reason' => $ownAllocation['reason'],
+                    ];
+                }
+            }
+
+            $cursor = $recipientLevel + 1;
+        }
+
+        // Step 4: Super Admin (Rank 12) fallback for any remaining unallocated upper ranks
+        if ($ddActive && ! $ddHandled) {
+            $ddRankObj = $ddRank ?? ($ranksByLevel[$ddLevel] ?? null);
+            $effectiveDdLevel = $ddRank ? $this->getRankOrder($ddRank) : $maxRankLevel;
+
+            $remainingGapItems = [];
+            $remainingGapRate = '0.000';
+            $remainingGapAmount = '0.00';
+
+            for ($rLevel = $cursor; $rLevel <= $maxRankLevel; $rLevel++) {
+                // Skip DD's own level for gap list; resolve DD's own level cleanly below
+                if ($rLevel === $effectiveDdLevel) {
+                    continue;
+                }
+                if (isset($allocatedLevels[$rLevel]) || ! isset($rankRates[$rLevel]) || ! $rankRates[$rLevel]['eligible']) {
+                    continue;
+                }
+
+                $info = $rankRates[$rLevel];
+                $rRank = $ranksByLevel[$rLevel];
+                $rRawAmount = $info['is_fixed']
+                    ? $info['fixed_amount']
+                    : $this->decimalMulPercent($baseAmountNorm, $info['rate']);
+                $rAmount = $capAmount($rRawAmount);
+                $allocatedLevels[$rLevel] = true;
+
+                if (bccomp($rAmount, '0.00', 2) <= 0) {
+                    continue;
+                }
+
+                $remainingGapRate = bcadd($remainingGapRate, $info['rate'], 3);
+                $remainingGapAmount = $this->decimalAdd($remainingGapAmount, $rAmount, 2);
+                $remainingGapItems[] = [
+                    'rank_id' => $rRank->id,
+                    'rank_level' => $rLevel,
+                    'rank_name' => $rRank->name,
+                    'rank_code' => $rRank->code,
+                    'rule_id' => $info['rule_id'],
+                    'calculation_basis' => $info['calculation_basis'],
+                    'rate' => $info['rate'],
+                    'amount' => $rAmount,
+                    'reason' => "Unallocated vacant Rank {$rLevel} ({$rRank->name}) assigned to Super Admin fallback {$ddAgent->name} (Rank {$effectiveDdLevel}).",
+                ];
+            }
+
+            $ddOwnAllocation = null;
+            $ddOwnRankObj = $ranksByLevel[$effectiveDdLevel] ?? $ddRankObj;
+            if (! isset($allocatedLevels[$effectiveDdLevel]) && isset($rankRates[$effectiveDdLevel]) && $rankRates[$effectiveDdLevel]['eligible']) {
+                $ddInfo = $rankRates[$effectiveDdLevel];
+                $ddRawAmount = $ddInfo['is_fixed']
+                    ? $ddInfo['fixed_amount']
+                    : $this->decimalMulPercent($baseAmountNorm, $ddInfo['rate']);
+                $ddAmount = $capAmount($ddRawAmount);
+                $allocatedLevels[$effectiveDdLevel] = true;
+
+                if (bccomp($ddAmount, '0.00', 2) > 0) {
+                    $ddOwnAllocation = [
+                        'rank' => $ddOwnRankObj,
+                        'rank_id' => $ddOwnRankObj?->id,
+                        'rank_level' => $effectiveDdLevel,
+                        'rank_name' => $ddOwnRankObj?->name ?? $ddRankObj?->name,
+                        'rule_id' => $ddInfo['rule_id'],
+                        'calculation_basis' => $ddInfo['calculation_basis'] ?? CommissionRule::BASIS_DEPOSIT_AMOUNT,
+                        'rate' => $ddInfo['rate'],
+                        'amount' => $ddAmount,
+                        'reason' => "Apex Rank {$effectiveDdLevel} ({$ddRankObj?->name}) commission allocated to Super Admin {$ddAgent->name} from originating member {$originatingAgent->name}.",
+                    ];
+                }
+            }
+
+            // Combine Super Admin (Rank 12) fallback gap + own apex commission into ONE record
+            if ($remainingGapItems !== [] && $ddOwnAllocation !== null) {
+                $missingLabel = $this->formatRankRangesLabel(array_column($remainingGapItems, 'rank_level'));
+                $combinedRate = bcadd($remainingGapRate, $ddOwnAllocation['rate'], 3);
+                $combinedAmount = $this->decimalAdd($remainingGapAmount, $ddOwnAllocation['amount'], 2);
+                $bundles[] = [
+                    'recipient_agent' => $ddAgent,
+                    'recipient_rank' => $ddRankObj,
+                    'is_override' => true,
+                    'is_gap' => true,
+                    'original_rank' => $ddOwnRankObj,
+                    'missing_ranks' => $remainingGapItems,
+                    'own_allocation' => $ddOwnAllocation,
+                    'rule_id' => $ddOwnAllocation['rule_id'] ?? ($remainingGapItems[0]['rule_id'] ?? null),
+                    'rate' => $combinedRate,
+                    'amount' => $combinedAmount,
+                    'allocation_reason' => "Super Admin (Rank {$effectiveDdLevel} {$ddRankObj?->name} {$ddOwnAllocation['rate']}%) + fallback gap commission for vacant {$missingLabel} ({$remainingGapRate}%) = {$combinedRate}% allocated to {$ddAgent->name} from originating member {$originatingAgent->name}.",
+                ];
+            } elseif ($remainingGapItems !== []) {
+                $missingLabel = $this->formatRankRangesLabel(array_column($remainingGapItems, 'rank_level'));
+                $bundles[] = [
+                    'recipient_agent' => $ddAgent,
+                    'recipient_rank' => $ddRankObj,
+                    'is_override' => true,
+                    'is_gap' => true,
+                    'original_rank' => count($remainingGapItems) === 1 ? $ranksByLevel[(int) $remainingGapItems[0]['rank_level']] : null,
+                    'missing_ranks' => $remainingGapItems,
+                    'own_allocation' => null,
+                    'rule_id' => $remainingGapItems[0]['rule_id'] ?? null,
+                    'rate' => $remainingGapRate,
+                    'amount' => $remainingGapAmount,
+                    'allocation_reason' => "Super Admin (Rank {$effectiveDdLevel}) fallback gap commission for unallocated vacant {$missingLabel} from originating member {$originatingAgent->name}.",
+                ];
+            } elseif ($ddOwnAllocation !== null) {
+                $bundles[] = [
+                    'recipient_agent' => $ddAgent,
+                    'recipient_rank' => $ddRankObj,
+                    'is_override' => true,
+                    'is_gap' => false,
+                    'original_rank' => $ddOwnRankObj,
+                    'missing_ranks' => null,
+                    'own_allocation' => null,
+                    'rule_id' => $ddOwnAllocation['rule_id'],
+                    'rate' => $ddOwnAllocation['rate'],
+                    'amount' => $ddOwnAllocation['amount'],
+                    'allocation_reason' => $ddOwnAllocation['reason'],
+                ];
+            }
+        }
+
+        return [
+            'pool_cap' => $poolCap,
+            'total_allocated' => $runningTotal,
+            'eligible_ranks_count' => $eligibleRanksCount,
+            'bundles' => $bundles,
+        ];
+    }
+
+    /**
+     * Resolve the configured commission rate and eligibility for a single rank in a specific slot.
+     * Never hardcodes commission percentages and never falls back to generic rules for upline/gap ranks.
+     *
+     * @return array{
+     *     eligible: bool,
+     *     rate: string,
+     *     rule_id: ?int,
+     *     source: string,
+     *     calculation_basis: string,
+     *     is_fixed: bool,
+     *     fixed_amount: string
+     * }
+     */
+    public function resolveRankRateForSlot(
+        ?DepositScheme $scheme,
+        ?Deposit $deposit,
+        int $year,
+        int $tenureMonths,
+        AgentRank $rank,
+        ?string $transactionDate,
+        string $commissionType = Commission::TYPE_REGULAR,
+        bool $isDirectSlot = false,
+        bool $allowSpotFallbackToRegular = false
+    ): array {
+        $none = [
+            'eligible' => false,
+            'rate' => '0.000',
+            'rule_id' => null,
+            'source' => 'none',
+            'calculation_basis' => CommissionRule::BASIS_DEPOSIT_AMOUNT,
+            'is_fixed' => false,
+            'fixed_amount' => '0.00',
+        ];
+
+        if ($scheme && $this->isRankExplicitlyIneligibleForYear($scheme, $year, $rank)) {
+            return $none;
+        }
+
+        // 1. Dynamic scheme_commission_rules (primary source for spot & regular rates)
+        if ($scheme) {
+            $dynRule = $this->resolveDynamicRule($scheme, $year, $tenureMonths, $rank, $transactionDate);
+            if ($dynRule) {
+                if ($commissionType === Commission::TYPE_SPOT && $year === 1) {
+                    $spotRate = (float) $dynRule->spot_commission_rate;
+                    $regRate = (float) $dynRule->regular_commission_rate;
+                    $chosen = $spotRate > 0 ? $spotRate : ($allowSpotFallbackToRegular ? $regRate : 0.0);
+                    if ($chosen > 0) {
+                        return [
+                            'eligible' => true,
+                            'rate' => number_format($chosen, 3, '.', ''),
+                            'rule_id' => null,
+                            'source' => 'scheme_commission_rule',
+                            'calculation_basis' => $scheme->isRecurringFrequency() ? CommissionRule::BASIS_COLLECTION_AMOUNT : CommissionRule::BASIS_DEPOSIT_AMOUNT,
+                            'is_fixed' => false,
+                            'fixed_amount' => '0.00',
+                        ];
+                    }
+
+                    return $none;
+                }
+
+                $regRate = (float) $dynRule->regular_commission_rate;
+                if ($regRate > 0) {
+                    return [
+                        'eligible' => true,
+                        'rate' => number_format($regRate, 3, '.', ''),
+                        'rule_id' => null,
+                        'source' => 'scheme_commission_rule',
+                        'calculation_basis' => $scheme->isRecurringFrequency() ? CommissionRule::BASIS_COLLECTION_AMOUNT : CommissionRule::BASIS_DEPOSIT_AMOUNT,
+                        'is_fixed' => false,
+                        'fixed_amount' => '0.00',
+                    ];
+                }
+
+                // Dynamic rule has zero regular rate (e.g. Spot-only Year 1): do not leak spot rate from DepositSchemeRankCommission.
+                return $none;
+            }
+        }
+
+        // If spot slot requested and no dynamic spot rate exists (and fallback disallowed), do not pull regular legacy rules
+        if ($commissionType === Commission::TYPE_SPOT && $year === 1 && ! $allowSpotFallbackToRegular) {
+            return $none;
+        }
+
+        // 2. DepositSchemeRankCommission / CommissionRule (legacy fallback)
+        if ($deposit) {
+            $legacyRule = $this->findApplicableRuleForDeposit($deposit, $year, $deposit->agent, $rank, $isDirectSlot);
+            if ($legacyRule && $legacyRule->isActive()) {
+                $isFixed = $legacyRule->commission_type === CommissionRule::TYPE_FIXED;
+                $rateVal = (float) $legacyRule->rate;
+                if ($rateVal > 0) {
+                    return [
+                        'eligible' => true,
+                        'rate' => $isFixed ? '0.000' : number_format($rateVal, 3, '.', ''),
+                        'rule_id' => $legacyRule->exists ? $legacyRule->id : null,
+                        'source' => $legacyRule->exists ? 'commission_rule' : 'deposit_scheme_rank_commission',
+                        'calculation_basis' => (string) ($legacyRule->calculation_basis ?? CommissionRule::BASIS_DEPOSIT_AMOUNT),
+                        'is_fixed' => $isFixed,
+                        'fixed_amount' => $isFixed ? number_format($rateVal, 2, '.', '') : '0.00',
+                    ];
+                }
+            }
+        } elseif ($scheme) {
+            // Lead / deposit-less scheme lookup
+            $rankComm = DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+                ->where('rank_id', $rank->id)
+                ->where('payout_year', $year)
+                ->first()
+                ?? DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)
+                    ->where('rank_id', $rank->id)
+                    ->where('payout_year', 1)
+                    ->first();
+
+            if ($rankComm && $rankComm->is_eligible && (float) $rankComm->commission_percentage > 0) {
+                return [
+                    'eligible' => true,
+                    'rate' => number_format((float) $rankComm->commission_percentage, 3, '.', ''),
+                    'rule_id' => null,
+                    'source' => 'deposit_scheme_rank_commission',
+                    'calculation_basis' => 'LEAD_AMOUNT',
+                    'is_fixed' => false,
+                    'fixed_amount' => '0.00',
+                ];
+            }
+
+            $today = $transactionDate ?? Carbon::today()->toDateString();
+            $rule = CommissionRule::active()
+                ->where('deposit_scheme_id', $scheme->id)
+                ->where('rank_id', $rank->id)
+                ->where('effective_from', '<=', $today)
+                ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', $today))
+                ->first();
+
+            if ($rule && (float) $rule->rate > 0) {
+                $isFixed = $rule->commission_type === CommissionRule::TYPE_FIXED;
+
+                return [
+                    'eligible' => true,
+                    'rate' => $isFixed ? '0.000' : number_format((float) $rule->rate, 3, '.', ''),
+                    'rule_id' => $rule->id,
+                    'source' => 'commission_rule',
+                    'calculation_basis' => 'LEAD_AMOUNT',
+                    'is_fixed' => $isFixed,
+                    'fixed_amount' => $isFixed ? number_format((float) $rule->rate, 2, '.', '') : '0.00',
+                ];
+            }
+        }
+
+        return $none;
+    }
+
+    /**
+     * Persist immutable per-rank allocation snapshot rows enforcing single active allocation per rank & slot.
+     *
+     * @param  array<int, array<string, mixed>>|null  $missingRanks
+     * @param  array<string, mixed>|null  $ownAllocation
+     */
+    protected function recordRankAllocationsForCommission(
+        Commission $commission,
+        string $sourceType,
+        int $sourceId,
+        string $allocationSlot,
+        Agent $originatingAgent,
+        Agent $recipientAgent,
+        ?AgentRank $recipientRank,
+        string $baseAmount,
+        string $rate,
+        string $allocatedAmount,
+        bool $isGap,
+        ?array $missingRanks,
+        ?AgentRank $originalRank,
+        ?string $allocationReason,
+        ?array $ownAllocation = null
+    ): void {
+        $recipientLevel = $this->getRankOrder($recipientRank);
+        $recipientRankName = $recipientRank?->name ?? 'Unranked';
+
+        if ($isGap && is_array($missingRanks) && $missingRanks !== []) {
+            foreach ($missingRanks as $item) {
+                $origLevel = (int) ($item['rank_level'] ?? 0);
+                if ($origLevel < 1) {
+                    continue;
+                }
+
+                CommissionRankAllocation::create([
+                    'commission_ledger_id' => $commission->id,
+                    'source_type' => $sourceType,
+                    'source_id' => $sourceId,
+                    'allocation_slot' => $allocationSlot,
+                    'deposit_id' => $commission->deposit_id,
+                    'lead_id' => $commission->lead_id,
+                    'deposit_collection_id' => $commission->deposit_collection_id,
+                    'collection_payment_id' => $commission->collection_payment_id,
+                    'originating_agent_id' => $originatingAgent->id,
+                    'recipient_agent_id' => $recipientAgent->id,
+                    'original_rank_id' => $item['rank_id'] ?? null,
+                    'original_rank_level' => $origLevel,
+                    'original_rank_name' => (string) ($item['rank_name'] ?? "Rank {$origLevel}"),
+                    'recipient_rank_id' => $recipientRank?->id,
+                    'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : 0,
+                    'recipient_rank_name' => $recipientRankName,
+                    'is_gap' => true,
+                    'commission_type' => (string) ($commission->commission_type ?? Commission::TYPE_REGULAR),
+                    'payout_year' => max(1, (int) ($commission->payout_year ?? 1)),
+                    'period' => $commission->period,
+                    'base_amount' => $baseAmount,
+                    'rate' => (string) ($item['rate'] ?? '0.000'),
+                    'allocated_amount' => (string) ($item['amount'] ?? '0.00'),
+                    'allocation_reason' => (string) ($item['reason'] ?? $allocationReason ?? ''),
+                    'status' => CommissionRankAllocation::STATUS_ACTIVE,
+                    'active_unique_key' => CommissionRankAllocation::buildActiveUniqueKey($allocationSlot, $origLevel),
+                ]);
+            }
+
+            // When Super Admin's own apex rank commission is combined into this ledger record, also record its rank snapshot row
+            if (is_array($ownAllocation) && $ownAllocation !== []) {
+                $ownRank = $ownAllocation['rank'] ?? $originalRank ?? $recipientRank;
+                $ownLevel = (int) ($ownAllocation['rank_level'] ?? $this->getRankOrder($ownRank));
+                if ($ownLevel >= 1) {
+                    CommissionRankAllocation::create([
+                        'commission_ledger_id' => $commission->id,
+                        'source_type' => $sourceType,
+                        'source_id' => $sourceId,
+                        'allocation_slot' => $allocationSlot,
+                        'deposit_id' => $commission->deposit_id,
+                        'lead_id' => $commission->lead_id,
+                        'deposit_collection_id' => $commission->deposit_collection_id,
+                        'collection_payment_id' => $commission->collection_payment_id,
+                        'originating_agent_id' => $originatingAgent->id,
+                        'recipient_agent_id' => $recipientAgent->id,
+                        'original_rank_id' => $ownAllocation['rank_id'] ?? $ownRank?->id,
+                        'original_rank_level' => $ownLevel,
+                        'original_rank_name' => (string) ($ownAllocation['rank_name'] ?? $ownRank?->name ?? "Rank {$ownLevel}"),
+                        'recipient_rank_id' => $recipientRank?->id,
+                        'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : 0,
+                        'recipient_rank_name' => $recipientRankName,
+                        'is_gap' => false,
+                        'commission_type' => (string) ($commission->commission_type ?? Commission::TYPE_REGULAR),
+                        'payout_year' => max(1, (int) ($commission->payout_year ?? 1)),
+                        'period' => $commission->period,
+                        'base_amount' => $baseAmount,
+                        'rate' => (string) ($ownAllocation['rate'] ?? '0.000'),
+                        'allocated_amount' => (string) ($ownAllocation['amount'] ?? '0.00'),
+                        'allocation_reason' => (string) ($ownAllocation['reason'] ?? $allocationReason ?? ''),
+                        'status' => CommissionRankAllocation::STATUS_ACTIVE,
+                        'active_unique_key' => CommissionRankAllocation::buildActiveUniqueKey($allocationSlot, $ownLevel),
+                    ]);
+                }
+            }
+
+            return;
+        }
+
+        $origLevel = $this->getRankOrder($originalRank ?? $recipientRank);
+        if ($origLevel < 1) {
+            return;
+        }
+
+        CommissionRankAllocation::create([
+            'commission_ledger_id' => $commission->id,
+            'source_type' => $sourceType,
+            'source_id' => $sourceId,
+            'allocation_slot' => $allocationSlot,
+            'deposit_id' => $commission->deposit_id,
+            'lead_id' => $commission->lead_id,
+            'deposit_collection_id' => $commission->deposit_collection_id,
+            'collection_payment_id' => $commission->collection_payment_id,
+            'originating_agent_id' => $originatingAgent->id,
+            'recipient_agent_id' => $recipientAgent->id,
+            'original_rank_id' => ($originalRank ?? $recipientRank)?->id,
+            'original_rank_level' => $origLevel,
+            'original_rank_name' => (string) (($originalRank ?? $recipientRank)?->name ?? "Rank {$origLevel}"),
+            'recipient_rank_id' => $recipientRank?->id,
+            'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : 0,
+            'recipient_rank_name' => $recipientRankName,
+            'is_gap' => false,
+            'commission_type' => (string) ($commission->commission_type ?? Commission::TYPE_REGULAR),
+            'payout_year' => max(1, (int) ($commission->payout_year ?? 1)),
+            'period' => $commission->period,
+            'base_amount' => $baseAmount,
+            'rate' => $rate,
+            'allocated_amount' => $allocatedAmount,
+            'allocation_reason' => (string) ($allocationReason ?? ''),
+            'status' => CommissionRankAllocation::STATUS_ACTIVE,
+            'active_unique_key' => CommissionRankAllocation::buildActiveUniqueKey($allocationSlot, $origLevel),
+        ]);
+    }
+
+    /**
+     * Reverse all active rank allocations attached to a commission ledger row.
+     */
+    protected function reverseAllocationsForCommission(Commission $commission): void
+    {
+        CommissionRankAllocation::where('commission_ledger_id', $commission->id)
+            ->where('status', CommissionRankAllocation::STATUS_ACTIVE)
+            ->update([
+                'status' => CommissionRankAllocation::STATUS_REVERSED,
+                'active_unique_key' => null,
+            ]);
+    }
+
+    /**
+     * Build the full transaction commission distribution breakdown for a given commission record.
+     *
+     * @return array{
+     *     commissions: Collection<int, Commission>,
+     *     rank_allocations: Collection<int, CommissionRankAllocation>,
+     *     direct_total: float,
+     *     override_total: float,
+     *     gap_total: float,
+     *     grand_total: float
+     * }
+     */
+    public function getTransactionBreakdown(Commission $commission): array
+    {
+        $commQuery = Commission::with([
+            'agent.rank',
+            'sourceAgent.rank',
+            'originalRank',
+            'lead',
+            'deposit.scheme',
+            'rule',
+        ]);
+
+        if ($commission->deposit_id) {
+            $commQuery->where('deposit_id', $commission->deposit_id);
+        } elseif ($commission->lead_id) {
+            $commQuery->where('lead_id', $commission->lead_id);
+        } else {
+            $commQuery->where('id', $commission->id);
+        }
+
+        $commissions = $commQuery
+            ->orderBy('payout_year')
+            ->orderBy('period')
+            ->orderBy('is_gap')
+            ->orderBy('is_override')
+            ->orderBy('id')
+            ->get();
+
+        $allocQuery = CommissionRankAllocation::with([
+            'originatingAgent.rank',
+            'recipientAgent.rank',
+            'originalRank',
+            'recipientRank',
+            'commission',
+        ]);
+
+        if ($commission->deposit_id) {
+            $allocQuery->where('deposit_id', $commission->deposit_id);
+        } elseif ($commission->lead_id) {
+            $allocQuery->where('lead_id', $commission->lead_id);
+        } else {
+            $allocQuery->where('commission_ledger_id', $commission->id);
+        }
+
+        $rankAllocations = $allocQuery
+            ->orderBy('payout_year')
+            ->orderBy('period')
+            ->orderBy('original_rank_level')
+            ->orderBy('id')
+            ->get();
+
+        $active = $commissions->reject(fn (Commission $c): bool => $c->isRejected());
+
+        $directSum = '0.00';
+        $overrideSum = '0.00';
+        $gapSum = '0.00';
+
+        foreach ($active as $row) {
+            $amt = number_format((float) $row->calculated_amount, 2, '.', '');
+            if ($row->isGap()) {
+                $gapParts = $row->getGapComponentSummary();
+                if ($gapParts['has_own']) {
+                    $gapSum = $this->decimalAdd($gapSum, number_format($gapParts['gap_amount'], 2, '.', ''), 2);
+                    $overrideSum = $this->decimalAdd($overrideSum, number_format($gapParts['own_amount'], 2, '.', ''), 2);
+                } else {
+                    $gapSum = $this->decimalAdd($gapSum, $amt, 2);
+                }
+            } elseif ($row->is_override) {
+                $overrideSum = $this->decimalAdd($overrideSum, $amt, 2);
+            } else {
+                $directSum = $this->decimalAdd($directSum, $amt, 2);
+            }
+        }
+
+        $grandSum = $this->decimalAdd($this->decimalAdd($directSum, $overrideSum, 2), $gapSum, 2);
+
+        return [
+            'commissions' => $commissions,
+            'rank_allocations' => $rankAllocations,
+            'direct_total' => (float) $directSum,
+            'override_total' => (float) $overrideSum,
+            'gap_total' => (float) $gapSum,
+            'grand_total' => (float) $grandSum,
+        ];
+    }
+
+    /**
+     * Build a deterministic slot key identifying a single commission allocation event.
+     */
+    protected function buildAllocationSlot(
+        string $sourceType,
+        int $sourceId,
+        int $year,
+        string $commissionType,
+        ?string $period = null,
+        bool $includePeriod = false
+    ): string {
+        $base = "{$sourceType}:{$sourceId}:y{$year}";
+        if ($includePeriod && $period !== null && $period !== '') {
+            $base .= ":p{$period}";
+        }
+
+        return "{$base}:{$commissionType}";
+    }
+
+    /**
+     * Scale per-rank missing-rank breakdown items for scheduled sub-annual slices with penny reconciliation.
+     *
+     * @param  array<int, array<string, mixed>>  $missingRanks
+     * @return array<int, array<string, mixed>>
+     */
+    protected function scaleMissingRanksForSlice(array $missingRanks, int $slicesInYear, bool $isLastSlice): array
+    {
+        if ($slicesInYear <= 1) {
+            return $missingRanks;
+        }
+
+        $scaled = [];
+        foreach ($missingRanks as $item) {
+            $annualRate = (string) ($item['rate'] ?? '0.000');
+            $annualAmt = (string) ($item['amount'] ?? '0.00');
+            $sliceRate = $this->roundHalfUpDecimal(bcdiv($annualRate, (string) $slicesInYear, 6), 3);
+            $baseAmt = bcdiv($annualAmt, (string) $slicesInYear, 2);
+            $sliceAmt = $isLastSlice
+                ? $this->decimalSub($annualAmt, bcmul($baseAmt, (string) ($slicesInYear - 1), 2), 2)
+                : $baseAmt;
+
+            $item['rate'] = $sliceRate;
+            $item['amount'] = $sliceAmt;
+            $scaled[] = $item;
+        }
+
+        return $scaled;
+    }
+
+    /**
+     * Format rank level integers into compact human-readable ranges (e.g. "Ranks 2–4, 6–7").
+     *
+     * @param  array<int, int|string>  $levels
+     */
+    protected function formatRankRangesLabel(array $levels): string
+    {
+        $clean = array_values(array_unique(array_map('intval', $levels)));
+        sort($clean, SORT_NUMERIC);
+
+        if ($clean === []) {
+            return 'Ranks';
+        }
+
+        if (count($clean) === 1) {
+            return 'Rank '.$clean[0];
+        }
+
+        $ranges = [];
+        $start = $clean[0];
+        $prev = $clean[0];
+        for ($i = 1, $len = count($clean); $i < $len; $i++) {
+            if ($clean[$i] === $prev + 1) {
+                $prev = $clean[$i];
+
+                continue;
+            }
+            $ranges[] = $start === $prev ? (string) $start : "{$start}–{$prev}";
+            $start = $clean[$i];
+            $prev = $clean[$i];
+        }
+        $ranges[] = $start === $prev ? (string) $start : "{$start}–{$prev}";
+
+        return 'Ranks '.implode(', ', $ranges);
+    }
+
+    /**
+     * Round a numeric decimal string using exact decimal half-up rounding via bcmath.
+     */
+    public function roundHalfUpDecimal(string $value, int $precision = 2): string
+    {
+        $normalized = trim($value);
+        if ($normalized === '' || ! is_numeric($normalized)) {
+            return number_format(0, $precision, '.', '');
+        }
+
+        $isNegative = str_starts_with($normalized, '-');
+        $absValue = $isNegative ? substr($normalized, 1) : $normalized;
+        $factor = '0.'.str_repeat('0', $precision).'5';
+        $rounded = bcadd($absValue, $factor, $precision);
+
+        if ($isNegative && bccomp($rounded, '0', $precision) > 0) {
+            return '-'.$rounded;
+        }
+
+        return $rounded;
+    }
+
+    /**
+     * Add two decimal strings with bcmath precision.
+     */
+    public function decimalAdd(string $a, string $b, int $scale = 2): string
+    {
+        return bcadd($a, $b, $scale);
+    }
+
+    /**
+     * Subtract two decimal strings with bcmath precision.
+     */
+    public function decimalSub(string $a, string $b, int $scale = 2): string
+    {
+        return bcsub($a, $b, $scale);
+    }
+
+    /**
+     * Multiply a base monetary amount by a percentage rate using exact decimal arithmetic (half-up to 2 decimals).
+     */
+    public function decimalMulPercent(string $baseAmount, string $ratePercent): string
+    {
+        $rateFraction = bcdiv($ratePercent, '100', 8);
+        $rawProduct = bcmul($baseAmount, $rateFraction, 6);
+
+        return $this->roundHalfUpDecimal($rawProduct, 2);
     }
 }

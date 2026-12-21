@@ -206,7 +206,16 @@ class BranchAdminAccessTest extends TestCase
         $admin = $this->makeBranchAdmin($branch);
         $admin->update(['password' => bcrypt('password123')]);
 
-        $response = $this->post(route('superadmin.login.post'), [
+        // Super Admin portal rejects branch admin login
+        $rejected = $this->post(route('superadmin.login.post'), [
+            'login' => $admin->email,
+            'password' => 'password123',
+        ]);
+        $rejected->assertSessionHasErrors(['login']);
+        $this->assertGuest();
+
+        // Dedicated branch login portal authenticates branch admin
+        $response = $this->post(route('branch.login.post', ['code' => $branch->code]), [
             'login' => $admin->email,
             'password' => 'password123',
         ]);

@@ -593,4 +593,113 @@ class CommissionEngineTest extends TestCase
         $rule->refresh();
         $this->assertEquals(CommissionRule::STATUS_INACTIVE, $rule->status);
     }
+
+    /**
+     * Test that a Super Admin can approve, mark payable, and settle a commission
+     * linked to their own auto-provisioned Deputy Director agent profile.
+     */
+    public function test_super_admin_can_approve_and_settle_commission_linked_to_own_agent_profile(): void
+    {
+        $superAdminAgent = $this->superAdmin->ensureSuperAdminAgentProfile() ?? Agent::create([
+            'user_id' => $this->superAdmin->id,
+            'name' => $this->superAdmin->name,
+            'email' => $this->superAdmin->email,
+            'phone' => '9999999999',
+            'status' => 'active',
+            'rank_id' => $this->agent1->rank_id,
+            'branch_id' => null,
+            'agent_id' => 'SA-DD-'.uniqid(),
+            'member_code' => 'SA-DD-'.uniqid(),
+            'joining_date' => now()->toDateString(),
+        ]);
+
+        $commission = Commission::create([
+            'agent_id' => $superAdminAgent->id,
+            'branch_id' => $this->branch1->id,
+            'customer_id' => $this->customer1->id,
+            'deposit_id' => $this->deposit1->id,
+            'deposit_scheme_id' => $this->monthlyScheme->id,
+            'is_override' => true,
+            'commission_type' => Commission::TYPE_SPOT,
+            'base_amount' => 10000.00,
+            'rate' => 0.375,
+            'commission_rate' => 0.375,
+            'calculated_amount' => 37.50,
+            'commission_amount' => 37.50,
+            'status' => Commission::STATUS_PENDING,
+            'period' => now()->format('Y-m'),
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('admin.commissions.approve', $commission))
+            ->assertRedirect();
+
+        $commission->refresh();
+        $this->assertEquals(Commission::STATUS_APPROVED, $commission->status);
+        $this->assertEquals($this->superAdmin->id, $commission->approved_by);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('admin.commissions.mark-payable', $commission))
+            ->assertRedirect();
+
+        $commission->refresh();
+        $this->assertEquals(Commission::STATUS_PAYABLE, $commission->status);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('admin.commissions.process-payment', $commission), [
+                'payment_date' => now()->toDateString(),
+                'payment_method' => 'BANK_TRANSFER',
+                'reference_number' => 'SA-REF-123',
+            ])
+            ->assertRedirect(route('admin.commissions.show', $commission));
+
+        $commission->refresh();
+        $this->assertEquals(Commission::STATUS_PAID, $commission->status);
+        $this->assertEquals($this->superAdmin->id, $commission->paid_by);
+    }
+
+    /**
+     * Test that non-Super-Admin users (e.g. Branch Admin) remain prohibited from self-approving commissions.
+     */
+    public function test_branch_admin_cannot_self_approve_commission_linked_to_own_agent_profile(): void
+    {
+        $branchAdminAgent = Agent::create([
+            'user_id' => $this->branchAdmin1->id,
+            'name' => $this->branchAdmin1->name,
+            'email' => $this->branchAdmin1->email,
+            'phone' => '8888888888',
+            'status' => 'active',
+            'rank_id' => $this->agent1->rank_id,
+            'branch_id' => $this->branch1->id,
+            'agent_id' => 'BA-AG-'.uniqid(),
+            'member_code' => 'BA-AG-'.uniqid(),
+            'joining_date' => now()->toDateString(),
+        ]);
+
+        $commission = Commission::create([
+            'agent_id' => $branchAdminAgent->id,
+            'branch_id' => $this->branch1->id,
+            'customer_id' => $this->customer1->id,
+            'deposit_id' => $this->deposit1->id,
+            'deposit_scheme_id' => $this->monthlyScheme->id,
+            'is_override' => false,
+            'commission_type' => Commission::TYPE_SPOT,
+            'base_amount' => 10000.00,
+            'rate' => 2.00,
+            'commission_rate' => 2.00,
+            'calculated_amount' => 200.00,
+            'commission_amount' => 200.00,
+            'status' => Commission::STATUS_PENDING,
+            'period' => now()->format('Y-m'),
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $this->actingAs($this->branchAdmin1)
+            ->post(route('admin.commissions.approve', $commission))
+            ->assertStatus(403);
+
+        $commission->refresh();
+        $this->assertEquals(Commission::STATUS_PENDING, $commission->status);
+    }
 }

@@ -35,7 +35,7 @@ class DashboardController extends Controller
                 ->where('status', Customer::STATUS_ACTIVE)
                 ->count(),
 
-            'active_agents' => Agent::where('branch_id', $branchId)
+            'active_agents' => Agent::normalAgents()->where('branch_id', $branchId)
                 ->whereIn('status', ['active', 'ACTIVE'])
                 ->count(),
 
@@ -149,7 +149,7 @@ class DashboardController extends Controller
             ->get();
 
         // ── 5. Agent Performance (Branch Agents) ──────────────────────────────
-        $agentPerformance = Agent::where('branch_id', $branchId)
+        $agentPerformance = Agent::normalAgents()->where('branch_id', $branchId)
             ->whereIn('status', ['active', 'ACTIVE'])
             ->with(['rank'])
             ->withCount([
@@ -172,6 +172,9 @@ class DashboardController extends Controller
             ->limit(6)
             ->get();
 
+        // ── 7. Branch Share Capital Summary ───────────────────────────────────
+        $shareSummary = $this->analytics->getShareSummary($branchId);
+
         return view('branch-admin.dashboard', compact(
             'stats',
             'collectionSummary',
@@ -187,7 +190,8 @@ class DashboardController extends Controller
             'currentFy',
             'recentDeposits',
             'agentPerformance',
-            'recentActivity'
+            'recentActivity',
+            'shareSummary'
         ));
     }
 }

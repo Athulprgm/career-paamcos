@@ -10,12 +10,14 @@
     </div>
     <div class="d-flex flex-wrap gap-2">
         {{-- Staff / Officer Verification Action --}}
-        @if($deposit->status === 'PENDING_APPROVAL' && !$deposit->isVerified())
+        @if($deposit->status === 'PENDING_APPROVAL')
             @if(auth()->user()->isAdmin() || auth()->user()->hasPermission('manage-deposits') || auth()->user()->hasPermission('verify-deposits'))
-                <button type="button" class="btn btn-primary btn-sm"
-                        data-bs-toggle="modal" data-bs-target="#verifyDepositModal">
-                    <i class="bi bi-shield-check me-1"></i> Verify Application
-                </button>
+                @if(!$deposit->isVerified())
+                    <button type="button" class="btn btn-primary btn-sm"
+                            data-bs-toggle="modal" data-bs-target="#verifyDepositModal">
+                        <i class="bi bi-shield-check me-1"></i> Verify Application
+                    </button>
+                @endif
                 <button type="button" class="btn btn-outline-warning btn-sm text-dark"
                         data-bs-toggle="modal" data-bs-target="#returnCorrectionModal">
                     <i class="bi bi-arrow-counterclockwise me-1"></i> Return to Maker for Rectification
@@ -145,7 +147,7 @@
                         @if($isKspDeposit && $kspDetails)
                             <div class="fw-semibold">{{ $kspDetails['deposit_period'] }} {{ $kspDetails['deposit_period'] === 1 ? 'Year' : 'Years' }} ({{ $kspDetails['window_label'] }})</div>
                         @else
-                            <div class="fw-semibold">{{ $deposit->tenure }} {{ strtolower($deposit->tenure_unit) }} ({{ str_replace('_', ' ', $deposit->collection_frequency) }})</div>
+                            <div class="fw-semibold">{{ $deposit->tenure }} {{ ucfirst(strtolower($deposit->tenure_unit)) }} ({{ str_replace('_', ' ', $deposit->collection_frequency) }})</div>
                         @endif
                     </div>
                     <div class="col-sm-4">
@@ -358,146 +360,6 @@
             </div>
         </div>
         @endif
-
-        {{-- Agent Commission & Admin Approval Card --}}
-        <div class="card mb-3 border">
-            <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
-                <div class="d-flex align-items-center gap-2">
-                    <i class="bi bi-coin text-warning fs-5"></i>
-                    <h6 class="card-title mb-0 fw-bold">Deposit Mobilization Commission Schedule</h6>
-                </div>
-                <a href="{{ route('admin.commissions.index') }}" class="btn btn-sm btn-outline-dark">
-                    <i class="bi bi-list-check me-1"></i> Commission Ledger
-                </a>
-            </div>
-            <div class="card-body p-3">
-                @if($deposit->commissions->isNotEmpty())
-                    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 p-2 bg-white border">
-                        <div>
-                            <span class="small text-muted">Total Mobilization Commissions:</span>
-                            <span class="fw-bold text-primary fs-6 ms-1 num-tabular">₹{{ number_format($deposit->commissions->sum('commission_amount'), 2) }}</span>
-                            <span class="badge bg-secondary ms-2">{{ $deposit->commissions->count() }} Year(s) Generated</span>
-                        </div>
-                        <div class="small text-muted">
-                            Scheme Tenor: <strong class="text-dark">{{ $deposit->getTenureInYears() }} Year(s)</strong>
-                        </div>
-                    </div>
-
-                    @foreach($deposit->commissions->sortBy('payout_year') as $comm)
-                        <div class="p-3 bg-light border mb-2">
-                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2 pb-2 border-bottom">
-                                <div>
-                                    <span class="fw-bold text-dark fs-6 font-monospace">{{ $comm->commission_number }}</span>
-                                    @if($comm->payout_year)
-                                        <span class="badge bg-primary text-white ms-1">Year {{ $comm->payout_year }}</span>
-                                    @endif
-                                    <span class="text-muted small ms-2">Rule: {{ $comm->rule?->name ?? 'Configured Rate' }}</span>
-                                </div>
-                                <div>
-                                    <span class="{{ $comm->getStatusBadgeClass() }} fs-7">
-                                        {{ $comm->status }}
-                                    </span>
-                                </div>
-                            </div>
-
-                            <div class="row g-2 text-center align-items-center">
-                                <div class="col-6 col-md-3 border-end">
-                                    <small class="text-muted d-block">Sourcing Advisor</small>
-                                    <span class="fw-bold text-dark fs-6">{{ $comm->agent?->name ?? $deposit->agent?->name }}</span>
-                                    <small class="text-muted d-block">{{ $comm->agent?->rank?->name ?? 'Advisor' }}</small>
-                                </div>
-                                <div class="col-6 col-md-3 border-end">
-                                    <small class="text-muted d-block">Commissionable Base Amount</small>
-                                    <span class="fw-bold text-dark fs-6 num-tabular">₹{{ number_format($comm->base_amount, 2) }}</span>
-                                </div>
-                                <div class="col-6 col-md-3 border-end">
-                                    <small class="text-muted d-block">Entitlement Rate</small>
-                                    <span class="fw-bold text-success fs-6 num-tabular">{{ number_format($comm->rate, 2) }}%</span>
-                                </div>
-                                <div class="col-6 col-md-3">
-                                    <small class="text-muted d-block">Net Commission Payable</small>
-                                    <span class="fw-bold text-primary fs-5 num-tabular">₹{{ number_format($comm->commission_amount, 2) }}</span>
-                                </div>
-                            </div>
-
-                            {{-- Actions for Pending Commission --}}
-                            @if($comm->isPending())
-                                <div class="mt-3 pt-2 border-top d-flex flex-wrap justify-content-between align-items-center gap-2">
-                                    <div class="small text-muted">
-                                        <i class="bi bi-clock-history me-1"></i> Awaiting Administrator review and approval.
-                                    </div>
-                                    @if(auth()->user()->isAdmin() || auth()->user()->hasPermission('approve-commissions'))
-                                        <div class="d-flex gap-2">
-                                            <form action="{{ route('admin.commissions.approve', $comm) }}" method="POST" class="d-inline"
-                                                  data-confirm="Approve commission {{ $comm->commission_number }} of ₹{{ number_format($comm->commission_amount, 2) }} for {{ $comm->agent?->name }}?"
-                                                  data-confirm-title="Approve Mobilization Commission"
-                                                  data-confirm-type="success"
-                                                  data-confirm-btn="Approve Commission">
-                                                @csrf
-                                                <button type="submit" class="btn btn-sm btn-success">
-                                                    <i class="bi bi-check-circle-fill me-1"></i> Authorize Commission
-                                                </button>
-                                            </form>
-                                            <a href="{{ route('admin.commissions.show', $comm) }}" class="btn btn-sm btn-outline-secondary">
-                                                <i class="bi bi-eye me-1"></i> Details
-                                            </a>
-                                        </div>
-                                    @endif
-                                </div>
-                            @elseif($comm->isApproved())
-                                <div class="mt-2 pt-2 border-top small text-success d-flex justify-content-between align-items-center">
-                                    <div>
-                                        <i class="bi bi-patch-check-fill me-1"></i> Authorized by {{ $comm->approver?->name ?? 'Admin' }} on {{ $comm->approved_at?->format('d M Y, h:i A') }}
-                                    </div>
-                                    <a href="{{ route('admin.commissions.show', $comm) }}" class="btn btn-sm btn-outline-dark">View Ledger</a>
-                                </div>
-                            @endif
-                        </div>
-                    @endforeach
-                @else
-                    <div class="p-3 text-center text-muted small bg-light border">
-                        <i class="bi bi-info-circle me-1"></i> No mobilization commission generated yet. Commissions are automatically calculated based on product scheme and advisor rank rules.
-                    </div>
-                @endif
-            </div>
-        </div>
-
-        <!-- Audit History Card -->
-        <div class="card">
-            <div class="card-header bg-white py-3">
-                <h6 class="card-title mb-0 fw-bold">Account Activity & Audit History</h6>
-            </div>
-            <div class="card-body p-0">
-                <div class="table-responsive">
-                    <table class="table table-hover align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th>Date & Time</th>
-                                <th>Processing Officer</th>
-                                <th>Action Event</th>
-                                <th>Activity Description & Details</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @forelse($deposit->auditLogs as $log)
-                                <tr>
-                                    <td class="small text-muted">{{ $log->created_at->format('d M Y, h:i A') }}</td>
-                                    <td class="fw-medium small">{{ $log->user_name }}</td>
-                                    <td><span class="badge bg-light text-dark border">{{ $log->event }}</span></td>
-                                    <td class="small">{{ $log->description }}</td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="4" class="text-center py-4 text-muted small">
-                                        No audit entries recorded for this deposit account.
-                                    </td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
     </div>
 
     <!-- Right Side Information Column -->
@@ -667,6 +529,80 @@
                 @endif
             </div>
         </div>
+    </div>
+</div>
+
+<!-- Full-Width Operational Sections: Commission Schedule & Audit History (Full Width 12 cols) -->
+<div class="row g-4 mt-1">
+    <div class="col-12">
+        {{-- Agent Commission Schedule Card --}}
+        <div class="card mb-3 border" id="depositCommissionScheduleCard">
+            <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div class="d-flex align-items-center gap-2">
+                    <i class="bi bi-coin text-warning fs-5"></i>
+                    <h6 class="card-title mb-0 fw-bold">Deposit Mobilization Commission Schedule</h6>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-dark btn-card-fullscreen" onclick="toggleCardFullscreen('depositCommissionScheduleCard')" title="Toggle Full Screen view">
+                        <i class="bi bi-arrows-fullscreen me-1"></i> Full Screen
+                    </button>
+                    <a href="{{ route('admin.commissions.index') }}" class="btn btn-sm btn-outline-dark">
+                        <i class="bi bi-list-check me-1"></i> Commission Ledger
+                    </a>
+                </div>
+            </div>
+            <div class="card-body p-3">
+                @if($deposit->commissions->isNotEmpty())
+                    @include('partials.commission-month-breakdown', [
+                        'commissions' => $deposit->commissions,
+                        'deposit' => $deposit,
+                        'showAgentColumn' => true,
+                        'showActionLink' => true,
+                        'compact' => false,
+                    ])
+                @else
+                    <div class="p-3 text-center text-muted small bg-light border">
+                        <i class="bi bi-info-circle me-1"></i> No mobilization commission generated yet. Commissions are automatically calculated based on product scheme and advisor rank rules.
+                    </div>
+                @endif
+            </div>
+        </div>
+
+        <!-- Audit History Card -->
+        <div class="card mb-3 border">
+            <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+                <h6 class="card-title mb-0 fw-bold">Account Activity &amp; Audit History</h6>
+                <span class="badge bg-light text-dark border">{{ $deposit->auditLogs->count() }} Records</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th class="text-nowrap">Date &amp; Time</th>
+                                <th class="text-nowrap">Processing Officer</th>
+                                <th class="text-nowrap">Action Event</th>
+                                <th>Activity Description &amp; Details</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse($deposit->auditLogs as $log)
+                                <tr>
+                                    <td class="small text-muted text-nowrap">{{ $log->created_at->format('d M Y, h:i A') }}</td>
+                                    <td class="fw-medium small text-nowrap">{{ $log->user_name }}</td>
+                                    <td class="text-nowrap"><span class="badge bg-light text-dark border">{{ $log->event }}</span></td>
+                                    <td class="small">{{ $log->description }}</td>
+                                </tr>
+                            @empty
+                                <tr>
+                                    <td colspan="4" class="text-center py-4 text-muted small">
+                                        No audit entries recorded for this deposit account.
+                                    </td>
+                                </tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     </div>

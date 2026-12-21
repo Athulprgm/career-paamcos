@@ -26,6 +26,10 @@
                class="btn btn-sm text-nowrap {{ request()->routeIs('admin.reports.career*') ? 'btn-dark fw-semibold shadow-sm' : 'btn-light border-0 text-secondary bg-transparent' }}">
                 <i class="bi bi-award me-1"></i> Career Progression
             </a>
+            <a href="{{ route('admin.reports.shares') }}"
+               class="btn btn-sm text-nowrap {{ request()->routeIs('admin.reports.shares*') ? 'btn-dark fw-semibold shadow-sm' : 'btn-light border-0 text-secondary bg-transparent' }}">
+                <i class="bi bi-pie-chart me-1"></i> Share Capital
+            </a>
             <a href="{{ route('admin.reports.audit') }}"
                class="btn btn-sm text-nowrap {{ request()->routeIs('admin.reports.audit*') ? 'btn-dark fw-semibold shadow-sm' : 'btn-light border-0 text-secondary bg-transparent' }}">
                 <i class="bi bi-shield-check me-1"></i> Audit Trail

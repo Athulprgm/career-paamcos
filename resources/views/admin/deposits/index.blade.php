@@ -15,12 +15,10 @@
             <i class="bi bi-clock-history me-1"></i> Audit Trail Log
         </a>
         @endif
-        @if(auth()->user()->isAdmin() || auth()->user()->hasPermission('create-deposits'))
+        @endif
         <a href="{{ route('admin.deposits.create') }}" class="btn btn-dark btn-sm">
             <i class="bi bi-plus-circle me-1"></i> Open New Deposit Account
         </a>
-        @endif
-        @endif
     </div>
 </div>
 
@@ -90,6 +88,8 @@
                     <option value="PENDING_APPROVAL" {{ request('status') === 'PENDING_APPROVAL' ? 'selected' : '' }}>PENDING APPROVAL</option>
                     <option value="APPROVED" {{ request('status') === 'APPROVED' ? 'selected' : '' }}>APPROVED</option>
                     <option value="ACTIVE" {{ request('status') === 'ACTIVE' ? 'selected' : '' }}>ACTIVE</option>
+                    <option value="MATURED" {{ request('status') === 'MATURED' ? 'selected' : '' }}>MATURED</option>
+                    <option value="CLOSED" {{ request('status') === 'CLOSED' ? 'selected' : '' }}>CLOSED</option>
                     <option value="REJECTED" {{ request('status') === 'REJECTED' ? 'selected' : '' }}>REJECTED</option>
                 </select>
             </div>
@@ -161,7 +161,7 @@
                                     <a href="{{ route('admin.agents.show', $dep->agent) }}" class="fw-semibold text-dark text-decoration-none" title="View Sourcing Advisor Profile">
                                         {{ $dep->agent->name }}
                                     </a>
-                                    <div class="d-flex align-items-center gap-1 mt-0.5">
+                                    <div class="d-flex align-items-center gap-1 mt-1">
                                         <span class="text-muted" style="font-size:0.75rem;">{{ $dep->agent->member_code ?? $dep->agent->agent_id }}</span>
                                         <a href="{{ route('admin.targets.agents.show', $dep->agent) }}" class="text-success text-decoration-none" title="View Target Progress">
                                             <i class="bi bi-crosshair" style="font-size:0.75rem;"></i>
@@ -208,14 +208,36 @@
                                     {{ str_replace('_', ' ', $dep->status) }}
                                 </span>
                             </td>
-                            <td class="text-end">
-                                <div class="d-inline-flex gap-1">
+                            <td class="text-end text-nowrap">
+                                <div class="d-inline-flex gap-1 align-items-center justify-content-end">
                                     <a href="{{ route('admin.deposits.show', $dep) }}" class="btn btn-sm btn-outline-dark" title="View Account Details">
                                         <i class="bi bi-eye"></i>
                                     </a>
-                                    @if(auth()->check() && (auth()->user()->isAdmin() || auth()->user()->hasPermission('manage-deposits')))
-                                        @if($dep->isPendingApproval())
-                                            <form action="{{ route('admin.deposits.approve', $dep) }}" method="POST" class="d-inline"
+
+                                    @if(auth()->check() && !auth()->user()->isAgent())
+                                        @if(auth()->user()->isAdmin() || auth()->user()->hasPermission('create-deposits') || auth()->user()->hasPermission('manage-deposits'))
+                                            @if(!in_array($dep->status, ['CLOSED', 'MATURED', 'REJECTED'], true) || auth()->user()->isSuperAdmin())
+                                                <a href="{{ route('admin.deposits.edit', $dep) }}" class="btn btn-sm btn-outline-secondary" title="Edit Deposit Terms">
+                                                    <i class="bi bi-pencil"></i>
+                                                </a>
+                                            @endif
+                                        @endif
+
+                                        @if($dep->isPendingApproval() && !$dep->isVerified() && (auth()->user()->isAdmin() || auth()->user()->hasPermission('manage-deposits') || auth()->user()->hasPermission('verify-deposits')))
+                                            <form action="{{ route('admin.deposits.verify', $dep) }}" method="POST" class="d-inline m-0"
+                                                  data-confirm="Verify deposit account {{ $dep->deposit_number }} and forward for final approval?"
+                                                  data-confirm-title="Verify Deposit Application"
+                                                  data-confirm-type="info"
+                                                  data-confirm-btn="Verify">
+                                                @csrf
+                                                <button type="submit" class="btn btn-sm btn-outline-primary" title="Verify Deposit Application">
+                                                    <i class="bi bi-shield-check"></i>
+                                                </button>
+                                            </form>
+                                        @endif
+
+                                        @if(auth()->user()->isAdmin() && $dep->canBeApproved())
+                                            <form action="{{ route('admin.deposits.approve', $dep) }}" method="POST" class="d-inline m-0"
                                                   data-confirm="Approve deposit account {{ $dep->deposit_number }}?"
                                                   data-confirm-title="Approve Deposit Account"
                                                   data-confirm-type="success"
@@ -223,6 +245,32 @@
                                                 @csrf
                                                 <button type="submit" class="btn btn-sm btn-outline-success" title="Approve Deposit Account">
                                                     <i class="bi bi-check-lg"></i>
+                                                </button>
+                                            </form>
+                                        @endif
+
+                                        @if($dep->canBeRejected() && (auth()->user()->isAdmin() || auth()->user()->hasPermission('manage-deposits')))
+                                            <button type="button"
+                                                    class="btn btn-sm btn-outline-danger"
+                                                    data-bs-toggle="modal"
+                                                    data-bs-target="#depositRejectIndexModal"
+                                                    data-deposit-reject-trigger="1"
+                                                    data-reject-url="{{ route('admin.deposits.reject', $dep) }}"
+                                                    data-deposit-number="{{ $dep->deposit_number }}"
+                                                    title="Reject Deposit Application">
+                                                <i class="bi bi-x-lg"></i>
+                                            </button>
+                                        @endif
+
+                                        @if(auth()->user()->isAdmin() && $dep->canBeActivated())
+                                            <form action="{{ route('admin.deposits.activate', $dep) }}" method="POST" class="d-inline m-0"
+                                                  data-confirm="Activate deposit account {{ $dep->deposit_number }}?"
+                                                  data-confirm-title="Activate Deposit Account"
+                                                  data-confirm-type="success"
+                                                  data-confirm-btn="Activate Deposit">
+                                                @csrf
+                                                <button type="submit" class="btn btn-sm btn-success" title="Activate Deposit Account">
+                                                    <i class="bi bi-lightning-charge"></i>
                                                 </button>
                                             </form>
                                         @endif
@@ -248,4 +296,84 @@
     </div>
     @endif
 </div>
+
+@if(auth()->check() && (auth()->user()->isAdmin() || auth()->user()->hasPermission('manage-deposits')))
+<div class="modal fade" id="depositRejectIndexModal" tabindex="-1" aria-labelledby="depositRejectIndexModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form id="depositRejectIndexModalForm" method="POST" action="">
+            @csrf
+            <div class="modal-content">
+                <div class="modal-header bg-danger text-white">
+                    <h5 class="modal-title" id="depositRejectIndexModalLabel">
+                        <i class="bi bi-x-circle me-2"></i>Reject Deposit <span id="depositRejectIndexModalNumber" class="font-monospace"></span>
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-0">
+                        <label for="depositRejectIndexReasonInput" class="form-label fw-bold">
+                            Rejection Reason <span class="text-danger">*</span>
+                        </label>
+                        <textarea name="rejection_reason"
+                                  id="depositRejectIndexReasonInput"
+                                  class="form-control"
+                                  rows="3"
+                                  required
+                                  maxlength="1000"
+                                  placeholder="Explain why this deposit application is being rejected..."></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-danger btn-sm">
+                        <i class="bi bi-x-circle me-1"></i> Reject Application
+                    </button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+@pushOnce('scripts')
+<script>
+(function() {
+    function populateDepositRejectModal(trigger) {
+        if (!trigger) {
+            return;
+        }
+        const form = document.getElementById('depositRejectIndexModalForm');
+        const numSpan = document.getElementById('depositRejectIndexModalNumber');
+        const reasonInput = document.getElementById('depositRejectIndexReasonInput');
+        if (form) {
+            form.setAttribute('action', trigger.getAttribute('data-reject-url') || '');
+        }
+        if (numSpan) {
+            const num = trigger.getAttribute('data-deposit-number') || '';
+            numSpan.textContent = num ? ('(' + num + ')') : '';
+        }
+        if (reasonInput) {
+            reasonInput.value = '';
+        }
+    }
+
+    document.addEventListener('click', function(event) {
+        const trigger = event.target.closest('[data-deposit-reject-trigger]');
+        if (trigger) {
+            populateDepositRejectModal(trigger);
+        }
+    });
+
+    document.addEventListener('DOMContentLoaded', function() {
+        const modalEl = document.getElementById('depositRejectIndexModal');
+        if (!modalEl) {
+            return;
+        }
+        modalEl.addEventListener('show.bs.modal', function(event) {
+            populateDepositRejectModal(event.relatedTarget);
+        });
+    });
+})();
+</script>
+@endPushOnce
+@endif
 @endsection

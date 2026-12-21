@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\Agent;
 use App\Models\Commission;
 use App\Models\Lead;
+use App\Models\ShareAccount;
+use App\Models\ShareTransaction;
 use App\Services\CareerPerformanceService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -42,7 +44,7 @@ class DashboardController extends Controller
             ->limit(5)
             ->get();
 
-        // 3. Commission Metrics
+        // 3. Commission Metrics (Spot vs Regular & Paid vs Pending)
         $pendingCommissions = Commission::where('agent_id', $agentId)
             ->where('status', Commission::STATUS_PENDING);
         $pendingCommissionCount = (clone $pendingCommissions)->count();
@@ -53,11 +55,51 @@ class DashboardController extends Controller
         $approvedCommissionCount = (clone $approvedCommissions)->count();
         $totalEarnedCommission = (float) (clone $approvedCommissions)->sum('commission_amount');
 
-        // 4. Recent Commissions with Deposit & Lead info
-        $recentCommissions = Commission::where('agent_id', $agentId)
-            ->with(['deposit.lead', 'rule', 'customer'])
-            ->latest()
-            ->limit(10)
+        $approvedOnlyCommissionAmount = (float) Commission::where('agent_id', $agentId)
+            ->where('status', Commission::STATUS_APPROVED)
+            ->sum('commission_amount');
+
+        $nonRejectedCommQuery = Commission::where('agent_id', $agentId)
+            ->where('status', '!=', Commission::STATUS_REJECTED);
+        $directCommissionAmount = (float) (clone $nonRejectedCommQuery)->directOnly()->sum('commission_amount');
+        $directCommissionCount = (int) (clone $nonRejectedCommQuery)->directOnly()->count();
+        $overrideCommissionAmount = (float) (clone $nonRejectedCommQuery)->byAllocationType(Commission::ALLOCATION_OVERRIDE)->sum('commission_amount');
+        $overrideCommissionCount = (int) (clone $nonRejectedCommQuery)->byAllocationType(Commission::ALLOCATION_OVERRIDE)->count();
+        $gapCommissionAmount = (float) (clone $nonRejectedCommQuery)->gapOnly()->sum('commission_amount');
+        $gapCommissionCount = (int) (clone $nonRejectedCommQuery)->gapOnly()->count();
+        $totalCommissionEarnings = (float) (clone $nonRejectedCommQuery)->sum('commission_amount');
+
+        $spotCommissions = Commission::where('agent_id', $agentId)->spot();
+        $spotPaidAmount = (float) (clone $spotCommissions)->where('status', Commission::STATUS_PAID)->sum('commission_amount');
+        $spotPendingAmount = (float) (clone $spotCommissions)->where('status', Commission::STATUS_PENDING)->sum('commission_amount');
+        $spotPaidCount = (int) (clone $spotCommissions)->where('status', Commission::STATUS_PAID)->count();
+        $spotPendingCount = (int) (clone $spotCommissions)->where('status', Commission::STATUS_PENDING)->count();
+
+        $regularCommissions = Commission::where('agent_id', $agentId)->regular();
+        $regularPaidAmount = (float) (clone $regularCommissions)->where('status', Commission::STATUS_PAID)->sum('commission_amount');
+        $regularPendingAmount = (float) (clone $regularCommissions)->where('status', Commission::STATUS_PENDING)->sum('commission_amount');
+        $regularPaidCount = (int) (clone $regularCommissions)->where('status', Commission::STATUS_PAID)->count();
+        $regularPendingCount = (int) (clone $regularCommissions)->where('status', Commission::STATUS_PENDING)->count();
+
+        // 4. Recent Commissions with Deposit & Lead info and optional filters
+        $recentCommissionsQuery = Commission::where('agent_id', $agentId)
+            ->with(['deposit.lead', 'deposit.scheme', 'lead', 'sourceAgent.rank', 'originalRank', 'rule', 'customer']);
+
+        if ($request->filled('commission_type')) {
+            $recentCommissionsQuery->byCommissionType($request->commission_type);
+        }
+
+        if ($request->filled('allocation_type')) {
+            $recentCommissionsQuery->byAllocationType($request->allocation_type);
+        }
+
+        $recentCommissions = $recentCommissionsQuery
+            ->orderByDesc('deposit_id')
+            ->orderBy('payout_year')
+            ->orderBy('period')
+            ->orderBy('is_gap')
+            ->orderBy('id')
+            ->limit(24)
             ->get();
 
         // 5. Current Career Level
@@ -75,6 +117,11 @@ class DashboardController extends Controller
 
         $myDownlinesCount = Agent::where('parent_agent_id', $agentId)->count();
 
+        $shareAccount = ShareAccount::where('agent_id', $agentId)->first();
+        $pendingSharesCount = ShareTransaction::where('agent_id', $agentId)
+            ->whereIn('status', [ShareTransaction::STATUS_PENDING_VERIFICATION, ShareTransaction::STATUS_VERIFIED])
+            ->count();
+
         return view('agent.dashboard', compact(
             'agent',
             'myLeadsCount',
@@ -84,13 +131,31 @@ class DashboardController extends Controller
             'pendingCommissionCount',
             'pendingCommissionAmount',
             'approvedCommissionCount',
+            'approvedOnlyCommissionAmount',
             'totalEarnedCommission',
+            'directCommissionAmount',
+            'directCommissionCount',
+            'overrideCommissionAmount',
+            'overrideCommissionCount',
+            'gapCommissionAmount',
+            'gapCommissionCount',
+            'totalCommissionEarnings',
+            'spotPaidAmount',
+            'spotPendingAmount',
+            'spotPaidCount',
+            'spotPendingCount',
+            'regularPaidAmount',
+            'regularPendingAmount',
+            'regularPaidCount',
+            'regularPendingCount',
             'recentCommissions',
             'currentLevelName',
             'performance',
             'eligibility',
             'pendingLeads',
-            'myDownlinesCount'
+            'myDownlinesCount',
+            'shareAccount',
+            'pendingSharesCount'
         ));
     }
 }

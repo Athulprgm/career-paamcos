@@ -8,6 +8,8 @@ use App\Models\Commission;
 use App\Models\Deposit;
 use App\Models\FinancialYear;
 use App\Models\Lead;
+use App\Models\ShareAccount;
+use App\Models\ShareTransaction;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -478,5 +480,72 @@ class DashboardAnalyticsService
         }
 
         return $series;
+    }
+
+    /**
+     * Aggregate Share Management KPIs and recent transactions for dashboards.
+     *
+     * @return array{
+     *     total_shareholders: int,
+     *     agent_shareholders: int,
+     *     customer_shareholders: int,
+     *     total_approved_shares: int,
+     *     total_share_capital: float,
+     *     pending_purchases_count: int,
+     *     pending_purchases_amount: float,
+     *     recent_transactions: Collection<int, ShareTransaction>
+     * }
+     */
+    public function getShareSummary(?int $branchId = null, ?int $agentId = null): array
+    {
+        $accountBase = ShareAccount::query()
+            ->when($branchId !== null, fn (Builder $q) => $q->where('branch_id', $branchId))
+            ->when($agentId !== null, function (Builder $q) use ($agentId): void {
+                $q->where(function (Builder $sub) use ($agentId): void {
+                    $sub->where('agent_id', $agentId)
+                        ->orWhere('introduced_by_agent_id', $agentId);
+                });
+            })
+            ->where('total_shares', '>', 0);
+
+        $totalShareholders = (clone $accountBase)->count();
+        $agentShareholders = (clone $accountBase)->where('holder_type', ShareAccount::HOLDER_AGENT)->count();
+        $customerShareholders = (clone $accountBase)->where('holder_type', ShareAccount::HOLDER_CUSTOMER)->count();
+        $totalApprovedShares = (int) (clone $accountBase)->sum('total_shares');
+        $totalShareCapital = round((float) (clone $accountBase)->sum('total_amount'), 2);
+
+        $txBase = ShareTransaction::query()
+            ->when($branchId !== null, fn (Builder $q) => $q->where('branch_id', $branchId))
+            ->when($agentId !== null, function (Builder $q) use ($agentId): void {
+                $q->where(function (Builder $sub) use ($agentId): void {
+                    $sub->where('agent_id', $agentId)
+                        ->orWhereHas('shareAccount', fn (Builder $sa) => $sa->where('introduced_by_agent_id', $agentId));
+                });
+            });
+
+        $pendingQuery = (clone $txBase)->whereIn('status', [
+            ShareTransaction::STATUS_PENDING_VERIFICATION,
+            ShareTransaction::STATUS_VERIFIED,
+        ]);
+
+        $pendingPurchasesCount = (clone $pendingQuery)->count();
+        $pendingPurchasesAmount = round((float) (clone $pendingQuery)->sum('amount'), 2);
+
+        $recentTransactions = (clone $txBase)
+            ->with(['shareAccount', 'agent:id,name,agent_id,member_code', 'customer:id,name,customer_number', 'branch:id,name,code'])
+            ->latest('id')
+            ->limit(6)
+            ->get();
+
+        return [
+            'total_shareholders' => $totalShareholders,
+            'agent_shareholders' => $agentShareholders,
+            'customer_shareholders' => $customerShareholders,
+            'total_approved_shares' => $totalApprovedShares,
+            'total_share_capital' => $totalShareCapital,
+            'pending_purchases_count' => $pendingPurchasesCount,
+            'pending_purchases_amount' => $pendingPurchasesAmount,
+            'recent_transactions' => $recentTransactions,
+        ];
     }
 }

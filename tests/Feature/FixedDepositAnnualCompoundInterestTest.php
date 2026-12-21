@@ -220,10 +220,10 @@ class FixedDepositAnnualCompoundInterestTest extends TestCase
      */
     public function test_rd_and_dd_formulas_remain_unaffected(): void
     {
-        // RD formula: Simple Interest Product Method
-        // P=500, n=12, r=7% -> monthly_interest=2.91, total_interest=2.91*78=226.98, maturity=6226.98
+        // RD formula: Half-Yearly Compounding (Cumulative), rounded to nearest 5
+        // P=500, n=12, r=7% -> raw 6229.05 -> nearest 5 = 6230.00
         $rdMaturity = Deposit::calculateMaturityAmount(500.0, 7.0, 12, 'MONTHS', 'RD', 'MONTHLY');
-        $this->assertEquals(6226.98, $rdMaturity);
+        $this->assertEquals(6230.00, $rdMaturity);
 
         // DD formula: Daily Pigmy collection
         // Amount: 100/day, 30 days, 8% -> principal 3000, interest 3000 * 0.08 * (30/365) = 19.73 -> 3019.73

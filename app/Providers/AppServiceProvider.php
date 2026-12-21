@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Models\DepositScheme;
 use App\Models\Setting;
+use App\Services\AgentNotificationService;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -25,6 +26,25 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // ── Vite hot-reload safety guard ───────────────────────────────────────
+        // If an abandoned 'hot' file exists from a stopped Vite dev server, browsers
+        // fail to load styles/scripts from the dead port. Clean it up automatically
+        // so compiled production assets are used seamlessly.
+        $hotFile = public_path('hot');
+        if (is_file($hotFile)) {
+            $hotUrl = trim((string) @file_get_contents($hotFile));
+            $parsed = parse_url($hotUrl);
+            $host = $parsed['host'] ?? '127.0.0.1';
+            $port = (int) ($parsed['port'] ?? 5173);
+            $checkHost = ($host === '::1' || $host === '[::1]') ? '127.0.0.1' : $host;
+            $connection = @fsockopen($checkHost, $port, $errno, $errstr, 0.05);
+            if (! $connection) {
+                @unlink($hotFile);
+            } else {
+                @fclose($connection);
+            }
+        }
+
         // ── Production debug assertion ─────────────────────────────────────────
         if (app()->isProduction() && config('app.debug')) {
             throw new \RuntimeException('APP_DEBUG must be false in production.');
@@ -61,6 +81,24 @@ class AppServiceProvider extends ServiceProvider
                 }
             } catch (\Throwable $e) {
                 $view->with('sidebarDepositSchemes', collect());
+            }
+
+            // ── Agent Notification Badges & Initial Feed ───────────────────────
+            try {
+                if (auth()->check() && auth()->user()->isAgent() && ! auth()->user()->isAdmin()) {
+                    $agent = auth()->user()->agentProfile;
+                    if ($agent) {
+                        $service = app(AgentNotificationService::class);
+                        $notifData = $service->getNotifications($agent, 'all', 12);
+                        $view->with('agentUnreadNotifCount', $notifData['unread_count']);
+                        $view->with('agentInitialNotifications', $notifData['notifications']);
+                        $view->with('agentNotifCounts', $notifData['counts']);
+                    }
+                }
+            } catch (\Throwable $e) {
+                $view->with('agentUnreadNotifCount', 0);
+                $view->with('agentInitialNotifications', []);
+                $view->with('agentNotifCounts', ['total' => 0, 'unread' => 0]);
             }
         });
 

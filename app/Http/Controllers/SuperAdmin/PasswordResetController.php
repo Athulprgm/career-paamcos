@@ -3,21 +3,15 @@
 namespace App\Http\Controllers\SuperAdmin;
 
 use App\Http\Controllers\Controller;
-use App\Mail\ResetPasswordMail;
-use App\Models\Agent;
 use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\Setting;
-use App\Models\Staff;
 use App\Models\User;
+use App\Services\PasswordResetService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Str;
 use Illuminate\View\View;
 
 class PasswordResetController extends Controller
@@ -25,7 +19,7 @@ class PasswordResetController extends Controller
     /**
      * Display the form to request a password reset link.
      */
-    public function create(): View|RedirectResponse
+    public function create(Request $request): View|RedirectResponse
     {
         if (Auth::check()) {
             $user = Auth::user();
@@ -43,15 +37,23 @@ class PasswordResetController extends Controller
             }
         }
 
-        return view('superadmin.auth.forgot-password', $this->resolveSocietyBranding());
+        return view('superadmin.auth.forgot-password', array_merge(
+            $this->resolveSocietyBranding(),
+            [
+                'portal' => $this->normalizePortal($request->query('portal')),
+                'branchCode' => $this->normalizeBranchCode($request->query('branch')),
+            ]
+        ));
     }
 
     /**
      * Send a reset link to the given user via email.
      */
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request, PasswordResetService $passwordResetService): RedirectResponse
     {
         $input = trim((string) ($request->input('email') ?? $request->input('login', '')));
+        $portal = $this->normalizePortal($request->input('portal'));
+        $branchCode = $this->normalizeBranchCode($request->input('branch'));
 
         if ($input === '') {
             return back()
@@ -59,23 +61,15 @@ class PasswordResetController extends Controller
                 ->withErrors(['email' => 'Please provide your registered email address or account ID.']);
         }
 
-        $user = $this->resolveUserByIdentifier($input);
+        $user = $passwordResetService->resolvePortalUserForIdentifier($input);
 
-        if ($user && ! empty($user->email)) {
-            $token = Password::broker()->createToken($user);
-            $resetUrl = route('password.reset', [
-                'token' => $token,
-                'email' => $user->email,
-            ]);
-
+        if ($user && $passwordResetService->isDeliverableEmail($user->email)) {
             try {
-                Mail::to($user->email)->send(new ResetPasswordMail($user, $token, $resetUrl));
-
-                AuditLog::record(
-                    event: 'password_reset_requested',
-                    description: "Password reset link sent to [{$user->email}] for identifier [{$input}].",
-                    auditable: $user,
-                    user: $user
+                $passwordResetService->sendResetLink(
+                    user: $user,
+                    identifier: $input,
+                    portal: $portal,
+                    branchCode: $branchCode,
                 );
             } catch (\Throwable $e) {
                 report($e);
@@ -110,6 +104,8 @@ class PasswordResetController extends Controller
             [
                 'token' => $token,
                 'email' => $email,
+                'portal' => $this->normalizePortal($request->query('portal')),
+                'branchCode' => $this->normalizeBranchCode($request->query('branch')),
             ]
         ));
     }
@@ -117,12 +113,14 @@ class PasswordResetController extends Controller
     /**
      * Reset the user's password using the submitted token.
      */
-    public function update(Request $request): RedirectResponse
+    public function update(Request $request, PasswordResetService $passwordResetService): RedirectResponse
     {
         $request->validate([
             'token' => ['required', 'string'],
             'email' => ['required', 'email'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'portal' => ['nullable', 'string', 'max:20'],
+            'branch' => ['nullable', 'string', 'max:50'],
         ]);
 
         $email = trim(strtolower((string) $request->input('email')));
@@ -130,99 +128,61 @@ class PasswordResetController extends Controller
 
         if (! $user) {
             return back()
-                ->withInput($request->only('email'))
+                ->withInput($request->only(['email', 'portal', 'branch']))
                 ->withErrors(['email' => 'We could not find an account with that email address.']);
         }
 
-        if (! Password::broker()->tokenExists($user, (string) $request->input('token'))) {
+        if (! $passwordResetService->resetPassword($user, (string) $request->input('token'), (string) $request->input('password'))) {
             return back()
-                ->withInput($request->only('email'))
+                ->withInput($request->only(['email', 'portal', 'branch']))
                 ->withErrors(['email' => 'This password reset link is invalid or has expired. Please request a new link.']);
         }
 
-        $newHash = Hash::make((string) $request->input('password'));
-
-        $user->forceFill([
-            'password' => $newHash,
-            'remember_token' => Str::random(60),
-        ])->save();
-
-        if ($user->agentProfile) {
-            $user->agentProfile->update(['password' => $newHash]);
-        }
-
-        if ($user->staffProfile) {
-            $user->staffProfile->update(['password' => $newHash]);
-        }
-
-        Password::broker()->deleteToken($user);
-
-        AuditLog::record(
-            event: 'password_reset_completed',
-            description: "User [{$user->name}] ({$user->email}) successfully reset their password via email link.",
-            auditable: $user,
-            user: $user
+        $redirectUrl = $this->resolvePostResetLoginUrl(
+            $this->normalizePortal($request->input('portal')),
+            $this->normalizeBranchCode($request->input('branch'))
         );
 
-        return redirect()->route('login')
+        return redirect($redirectUrl)
             ->with('status', 'Your password has been reset successfully! You can now log in with your new password.');
     }
 
-    /**
-     * Resolve a user by email, username, staff code, agent code, or branch code.
-     */
-    private function resolveUserByIdentifier(string $identifier): ?User
+    private function normalizePortal(mixed $portal): ?string
     {
-        $normalized = strtolower(trim($identifier));
-
-        // 1. Direct email lookup
-        $user = User::whereRaw('LOWER(email) = ?', [$normalized])->first();
-        if ($user) {
-            return $user;
+        if (! is_string($portal)) {
+            return null;
         }
 
-        // 2. Super admin username shortcut
-        if (in_array($normalized, ['admin', 'superadmin', 'super_admin'], true)) {
-            return User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))->first();
+        $normalized = strtolower(trim($portal));
+
+        return in_array($normalized, ['agent', 'branch', 'superadmin'], true) ? $normalized : null;
+    }
+
+    private function normalizeBranchCode(mixed $branch): ?string
+    {
+        if (! is_string($branch)) {
+            return null;
         }
 
-        // 3. Branch admin username shortcut
-        if (in_array($normalized, ['branchadmin', 'branch_admin'], true)) {
-            return User::whereHas('roles', fn ($q) => $q->where('slug', 'admin'))->whereNotNull('branch_id')->first();
+        $trimmed = trim($branch);
+
+        return $trimmed !== '' ? $trimmed : null;
+    }
+
+    private function resolvePostResetLoginUrl(?string $portal, ?string $branchCode): string
+    {
+        if ($portal === 'agent') {
+            return route('agent.login');
         }
 
-        // 4. Branch code lookup
-        $branch = Branch::whereRaw('LOWER(code) = ?', [$normalized])->first();
-        if ($branch) {
-            $branchAdmin = $branch->admins()->first()
-                ?? $branch->users()->whereHas('roles', fn ($q) => $q->where('slug', 'admin'))->first();
-
-            if ($branchAdmin) {
-                return $branchAdmin;
+        if ($portal === 'branch' && $branchCode !== null) {
+            $branch = Branch::whereRaw('LOWER(code) = ?', [strtolower($branchCode)])->first();
+            if ($branch) {
+                return route('branch.login', ['code' => $branch->code]);
             }
-
-            if (! empty($branch->email)) {
-                return User::whereRaw('LOWER(email) = ?', [strtolower($branch->email)])->first();
-            }
         }
 
-        // 5. Staff code / Employee ID lookup
-        $staff = Staff::whereRaw('LOWER(staff_code) = ?', [$normalized])
-            ->orWhereRaw('LOWER(employee_id) = ?', [$normalized])
-            ->first();
-        if ($staff && $staff->user) {
-            return $staff->user;
-        }
-
-        // 6. Agent code / Agent ID lookup
-        $agent = Agent::whereRaw('LOWER(member_code) = ?', [$normalized])
-            ->orWhereRaw('LOWER(agent_id) = ?', [$normalized])
-            ->first();
-        if ($agent) {
-            return $agent->user ?? User::whereRaw('LOWER(email) = ?', [strtolower((string) $agent->email)])->first();
-        }
-
-        return null;
+        return route('login');
     }
 
     /**

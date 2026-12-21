@@ -77,6 +77,17 @@ class Lead extends Model
         return $this->hasOne(Deposit::class, 'lead_id')->latestOfMany();
     }
 
+    public function commissions()
+    {
+        return $this->hasMany(Commission::class, 'lead_id');
+    }
+
+    public function rankAllocations()
+    {
+        return $this->hasMany(CommissionRankAllocation::class, 'lead_id')
+            ->orderBy('original_rank_level');
+    }
+
     public function creator()
     {
         return $this->belongsTo(User::class, 'created_by');

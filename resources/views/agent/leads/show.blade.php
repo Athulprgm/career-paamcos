@@ -199,13 +199,22 @@
                 </form>
             </div>
         </div>
+    </div>
+</div>
 
-        @if($lead->isConverted())
-        <!-- Converted Customer Information -->
-        <div class="card border mb-3">
-            <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
-                <h6 class="card-title m-0 fw-bold">Converted Account</h6>
-                <span class="badge bg-success">Deposit Successful</span>
+@if($lead->isConverted())
+<!-- Full-Width: Converted Customer Account & Detailed Commission Schedule -->
+<div class="row g-3 g-md-4 mt-1">
+    <div class="col-12">
+        <div class="card border mb-3" id="agentConvertedAccountCard">
+            <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div class="d-flex align-items-center gap-2">
+                    <h6 class="card-title m-0 fw-bold">Converted Account &amp; My Commission Schedule</h6>
+                    <span class="badge bg-success">Deposit Successful</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-dark btn-card-fullscreen" onclick="toggleCardFullscreen('agentConvertedAccountCard')" title="Toggle Full Screen view">
+                    <i class="bi bi-arrows-fullscreen me-1"></i> Full Screen
+                </button>
             </div>
             <div class="card-body p-3">
                 @if($lead->convertedCustomer)
@@ -218,25 +227,42 @@
 
                 @if($lead->deposits && $lead->deposits->isNotEmpty())
                     @foreach($lead->deposits as $dep)
-                        <div class="p-2 mb-2 bg-light border">
+                        <div class="p-3 mb-3 bg-light border rounded-2">
                             <div class="d-flex justify-content-between align-items-center mb-1">
-                                <span class="fw-bold font-monospace text-dark small num-tabular">{{ $dep->deposit_number }}</span>
+                                <span class="fw-bold font-monospace text-dark fs-6 num-tabular">{{ $dep->deposit_number }}</span>
                                 <span class="{{ $dep->getStatusBadgeClass() }}">{{ $dep->status }}</span>
                             </div>
                             <div class="d-flex justify-content-between align-items-center small text-muted mb-1">
                                 <span>Scheme:</span>
                                 <span class="fw-semibold text-dark">{{ $dep->scheme?->name ?? 'Deposit Scheme' }}</span>
                             </div>
-                            <div class="d-flex justify-content-between align-items-center small text-muted">
+                            <div class="d-flex justify-content-between align-items-center small text-muted mb-2">
                                 <span>Deposit Amount:</span>
                                 <span class="fw-bold text-success fs-6 num-tabular">₹{{ number_format($dep->amount, 2) }}</span>
                             </div>
+                            @php
+                                $agentLeadComms = ($dep->commissions ?? collect())->where('agent_id', auth()->user()->agentProfile?->id ?? -1);
+                            @endphp
+                            @if($agentLeadComms->isNotEmpty())
+                                <div class="mt-2 pt-2 border-top bg-white p-3 rounded-2">
+                                    <div class="fw-semibold text-dark small mb-2">
+                                        <i class="bi bi-calendar2-week me-1 text-primary"></i>My Commission Schedule (Detailed Breakdown)
+                                    </div>
+                                    @include('partials.commission-month-breakdown', [
+                                        'commissions' => $agentLeadComms,
+                                        'deposit' => $dep,
+                                        'showAgentColumn' => false,
+                                        'showActionLink' => false,
+                                        'compact' => false,
+                                    ])
+                                </div>
+                            @endif
                         </div>
                     @endforeach
                 @endif
             </div>
         </div>
-        @endif
     </div>
 </div>
+@endif
 @endsection

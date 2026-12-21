@@ -1,7 +1,7 @@
 # Pristine Agro — MultiCred Deposit & Commission Management System
 
 [![Laravel Framework](https://img.shields.io/badge/Laravel-13.x%20%7C%2012.x-FF2D20?style=for-the-badge&logo=laravel&logoColor=white)](https://laravel.com)
-[![PHP Version](https://img.shields.io/badge/PHP-8.4%20%7C%208.3-777BB4?style=for-the-badge&logo=php&logoColor=white)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/PHP-8.4.2%2B-777BB4?style=for-the-badge&logo=php&logoColor=white)](https://php.net)
 [![Bootstrap 5](https://img.shields.io/badge/Bootstrap-5.3-7952B3?style=for-the-badge&logo=bootstrap&logoColor=white)](https://getbootstrap.com)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4.0-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![Vite](https://img.shields.io/badge/Vite-8.0-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev)
@@ -270,7 +270,7 @@ multicred-deposit-commission/
 Follow these steps to configure and run MultiCred in your local development environment:
 
 ### Prerequisites
-- **PHP**: `^8.3` or `^8.4` with `pdo`, `mbstring`, `openssl`, `bcmath`, `gd`, `fileinfo` extensions enabled.
+- **PHP**: `^8.4.2` with `pdo`, `mbstring`, `openssl`, `bcmath`, `gd`, `fileinfo` extensions enabled.
 - **Composer**: `^2.2` or later.
 - **Node.js & npm**: Node 18+ and npm 9+.
 - **Database**: MySQL 8.0+ / MariaDB 10.4+ or SQLite 3.35+.

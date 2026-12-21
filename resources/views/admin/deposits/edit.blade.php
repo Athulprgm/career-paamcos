@@ -129,7 +129,10 @@
                                             data-rate="{{ $sch->interest_rate }}"
                                             data-senior-extra="{{ (float)($sch->senior_citizen_extra_rate ?? 0) }}"
                                             data-type="{{ $sch->scheme_type }}"
+                                            data-collection-frequency="{{ $sch->collection_frequency ?? 'ONE_TIME' }}"
+                                            data-payout-frequency="{{ $sch->interest_payout_frequency ?? 'AT_MATURITY' }}"
                                             data-is-double="{{ $sch->isDouble() ? '1' : '0' }}"
+                                            data-is-mrp="{{ $sch->isMrp() ? '1' : '0' }}"
                                             data-is-ksp="{{ $schIsKsp ? '1' : '0' }}"
                                             data-ksp-config="{{ json_encode($schKspConfig) }}"
                                             data-tenure-rates="{{ json_encode($sch->activeInterestRates->map(function($r) {
@@ -353,7 +356,40 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
+function onAgentSelect(selectEl) {
+    const opt = selectEl && selectEl.selectedIndex >= 0 ? selectEl.options[selectEl.selectedIndex] : null;
+    if (!opt || !opt.value) return;
+
+    const leadSelect = document.getElementById('lead_id');
+    const url = "{{ route('admin.deposits.agent-leads', ['agent' => '__AGENT__']) }}".replace('__AGENT__', opt.value);
+    if (!leadSelect) return;
+
+    const currentLeadId = leadSelect.value;
+    fetch(url, { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(r => r.ok ? r.json() : [])
+        .then(data => {
+            const leads = Array.isArray(data) ? data : (data.leads || []);
+            leadSelect.innerHTML = '<option value="">-- No Linked Customer Lead --</option>';
+            leads.forEach(lead => {
+                const option = document.createElement('option');
+                option.value = lead.id;
+                const leadNum = lead.lead_number || ('LEAD#' + lead.id);
+                const expAmt = Number(lead.expected_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                option.textContent = `${lead.name} [${leadNum}] • ₹${expAmt}`;
+                if (String(lead.id) === String(currentLeadId)) {
+                    option.selected = true;
+                }
+                leadSelect.appendChild(option);
+            });
+        })
+        .catch(() => {});
+}
+
 function onDoubleToggle(checkbox) {
+    const seniorSwitch = document.getElementById('is_senior_citizen');
+    if (seniorSwitch && checkbox && checkbox.checked) {
+        seniorSwitch.checked = false;
+    }
     calculateMaturityPreview();
 }
 
@@ -508,6 +544,9 @@ function calculateMaturityPreview() {
     const tenure = tierOpt ? (parseInt(tierOpt.dataset.tenure) || 12) : (parseInt(schOpt.getAttribute('data-tenure')) || 12);
     const unit = tierOpt ? ((tierOpt.dataset.unit || 'MONTHS').toUpperCase()) : ((schOpt.getAttribute('data-tenure-unit') || 'MONTHS').toUpperCase());
     const type = (schOpt.getAttribute('data-type') || 'FD').toUpperCase();
+    const collFreq = (schOpt.getAttribute('data-collection-frequency') || 'ONE_TIME').toUpperCase();
+    const payoutFreq = (schOpt.getAttribute('data-payout-frequency') || 'AT_MATURITY').toUpperCase();
+    const isMrp = !isKsp && (schOpt.getAttribute('data-is-mrp') === '1' || type === 'MIS');
 
     const isDoubleCheckbox = document.getElementById('is_double');
     const isDouble = !isKsp && (isDoubleCheckbox ? isDoubleCheckbox.checked : false);
@@ -656,10 +695,10 @@ function calculateMaturityPreview() {
         if (pMaturityAmt) pMaturityAmt.innerText = '₹' + totalReturn.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         if (pRoundedMaturity) pRoundedMaturity.innerText = `Annual Return: ₹${scaledReturn.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/yr | Total Deposit: ₹${totalDeposited.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         if (pInterestGain) pInterestGain.innerText = `Net Gain: ₹${netGain.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    } else if (type === 'RD') {
-        const numMonths = unit === 'YEARS' ? (tenure * 12) : (unit === 'DAYS' ? Math.ceil(tenure / 30) : tenure);
+    } else if (type === 'RD' || type === 'RECURRING' || ((collFreq === 'MONTHLY' || collFreq === 'WEEKLY') && type !== 'MIS')) {
+        const numMonths = unit === 'YEARS' ? (tenure * 12) : (unit === 'DAYS' ? Math.max(1, Math.round(tenure / 30.4167)) : (unit === 'WEEKS' ? Math.max(1, Math.round((tenure * 7) / 30.4167)) : tenure));
         const n = Math.max(1, numMonths);
-        const rdBreakdown = calculateRdSimpleInterest(amount, n, effectiveRate, true);
+        const rdBreakdown = calculateRdHalfYearlyCompound(amount, n, effectiveRate);
         const totalPrincipal = rdBreakdown.total_principal;
         const rdMaturity = rdBreakdown.maturity_value;
         const rdInterest = rdBreakdown.total_interest;
@@ -672,6 +711,21 @@ function calculateMaturityPreview() {
         if (pMaturityAmt) pMaturityAmt.innerText = '₹' + rdMaturity.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         if (pRoundedMaturity) pRoundedMaturity.innerText = 'Rounded: ₹' + Math.round(rdMaturity).toLocaleString('en-IN');
         if (pInterestGain) pInterestGain.innerText = 'Est. Interest: ₹' + rdInterest.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    } else if (type === 'DD' || type === 'DAILY' || collFreq === 'DAILY') {
+        const days = Math.max(1, unit === 'YEARS' ? (tenure * 365) : (unit === 'MONTHS' ? (tenure * 30) : (unit === 'WEEKS' ? (tenure * 7) : tenure)));
+        const totalPrincipal = amount * days;
+        const interest = effectiveRate > 0 ? totalPrincipal * (effectiveRate / 100) * (days / 365) : 0;
+        const ddMaturity = Math.round((totalPrincipal + interest) * 100) / 100;
+        const ddInterest = Math.round((ddMaturity - totalPrincipal) * 100) / 100;
+
+        if (pInstallment) pInstallment.innerText = '₹' + amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+        if (pNumInstallments) pNumInstallments.innerText = days + ' Days';
+        if (pTotalPrincipal) pTotalPrincipal.innerText = '₹' + totalPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+        if (rdRows) rdRows.style.display = 'flex';
+
+        if (pMaturityAmt) pMaturityAmt.innerText = '₹' + ddMaturity.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        if (pRoundedMaturity) pRoundedMaturity.innerText = 'Rounded: ₹' + Math.round(ddMaturity).toLocaleString('en-IN');
+        if (pInterestGain) pInterestGain.innerText = 'Est. Interest: ₹' + ddInterest.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     } else {
         if (pInstallment) pInstallment.innerText = '₹' + amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
         if (pNumInstallments) pNumInstallments.innerText = '1';
@@ -679,11 +733,17 @@ function calculateMaturityPreview() {
         if (rdRows) rdRows.style.display = 'none';
 
         let exactMaturity, maturityAmt, roundedMaturity, totalInterest;
+        const isPeriodic = !isDouble && (isMrp || ['MONTHLY', 'QUARTERLY', 'HALF_YEARLY', 'ANNUALLY'].includes(payoutFreq));
         if (isDouble) {
             exactMaturity = amount * 2;
             maturityAmt = Math.round(exactMaturity * 100) / 100;
             roundedMaturity = Math.round(exactMaturity);
             totalInterest = amount;
+        } else if (isPeriodic) {
+            totalInterest = Math.round((amount * (effectiveRate / 100) * totalYears) * 100) / 100;
+            exactMaturity = amount + totalInterest;
+            maturityAmt = Math.round(exactMaturity * 100) / 100;
+            roundedMaturity = Math.round(exactMaturity);
         } else {
             exactMaturity = amount * Math.pow(1 + (effectiveRate / 100), totalYears);
             maturityAmt = Math.round(exactMaturity * 100) / 100;
@@ -692,36 +752,45 @@ function calculateMaturityPreview() {
         }
 
         if (pMaturityAmt) pMaturityAmt.innerText = '₹' + maturityAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        if (pRoundedMaturity) pRoundedMaturity.innerText = isDouble ? ('Doubled Payout: ₹' + roundedMaturity.toLocaleString('en-IN')) : ('Rounded: ₹' + roundedMaturity.toLocaleString('en-IN'));
+        if (pRoundedMaturity) {
+            if (isDouble) {
+                pRoundedMaturity.innerText = 'Doubled Payout: ₹' + roundedMaturity.toLocaleString('en-IN');
+            } else if (isPeriodic && effectiveRate > 0) {
+                const monthlyReturn = Math.round((amount * (effectiveRate / 100)) / 12 * 100) / 100;
+                pRoundedMaturity.innerText = 'Monthly Interest Return: ₹' + monthlyReturn.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '/mo';
+            } else {
+                pRoundedMaturity.innerText = 'Rounded: ₹' + roundedMaturity.toLocaleString('en-IN');
+            }
+        }
         if (pInterestGain) pInterestGain.innerText = isDouble ? ('Maturity Gain: ₹' + totalInterest.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' (+100%)') : ('Est. Interest: ₹' + totalInterest.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     }
 
     if (infoBox) infoBox.style.display = 'block';
 }
 
-function calculateRdSimpleInterest(P, n, r, truncateMonthlyInterest = true) {
+function calculateRdHalfYearlyCompound(P, n, r) {
     if (P <= 0 || n <= 0) {
         return {
-            monthly_interest: 0,
+            half_yearly_rate: 0,
             total_principal: 0,
             total_interest: 0,
             maturity_value: 0,
-            schedule: [],
         };
     }
 
-    const rawMonthlyInterest = r > 0 ? (P * (r / 100)) / 12 : 0;
-    const monthlyInterest = truncateMonthlyInterest
-        ? Math.floor((rawMonthlyInterest * 100) + 1e-9) / 100
-        : rawMonthlyInterest;
-
-    const sumOfMonths = (n * (n + 1)) / 2;
+    const halfYearlyRate = r > 0 ? (r / 200) : 0;
     const totalPrincipal = Math.round(P * n * 100) / 100;
-    const totalInterest = Math.round(monthlyInterest * sumOfMonths * 100) / 100;
-    const maturityValue = Math.round((totalPrincipal + totalInterest) * 100) / 100;
+    let rawMaturity = 0;
+
+    for (let m = 1; m <= n; m++) {
+        rawMaturity += halfYearlyRate > 0 ? P * Math.pow(1 + halfYearlyRate, m / 6) : P;
+    }
+
+    const maturityValue = halfYearlyRate > 0 ? Math.round((Math.round(rawMaturity / 5) * 5) * 100) / 100 : totalPrincipal;
+    const totalInterest = Math.round((maturityValue - totalPrincipal) * 100) / 100;
 
     return {
-        monthly_interest: monthlyInterest,
+        half_yearly_rate: halfYearlyRate,
         total_principal: totalPrincipal,
         total_interest: totalInterest,
         maturity_value: maturityValue,

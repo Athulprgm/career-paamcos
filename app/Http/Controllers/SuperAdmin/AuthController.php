@@ -64,8 +64,84 @@ class AuthController extends Controller
             'password' => ['required', 'string'],
         ]);
 
+        // Intercept Branch Code attempts: Super Admin login does not support branch logins.
+        $matchedBranch = Branch::whereRaw('LOWER(code) = ?', [strtolower($loginInput)])->first();
+        if ($matchedBranch) {
+            AuditLog::record(
+                event: 'login_failed',
+                description: "Login attempt on Super Admin portal using Branch Code [{$matchedBranch->code}]: Super Admin portal does not support branch logins.",
+                auditable: $matchedBranch,
+                newValues: ['identifier' => $loginInput, 'login_type' => 'branch_code']
+            );
+
+            return $this->failedLoginResponse(
+                $request,
+                $loginField,
+                "Branch logins are not supported on the Super Admin portal. Please sign in via the {$matchedBranch->name} login portal ({$matchedBranch->login_url})."
+            );
+        }
+
+        // Intercept Staff Code attempts: Super Admin login does not support staff logins.
+        $matchedStaff = Staff::where(function ($q) use ($loginInput) {
+            $q->whereRaw('LOWER(staff_code) = ?', [strtolower($loginInput)])
+                ->orWhereRaw('LOWER(employee_id) = ?', [strtolower($loginInput)]);
+        })->first();
+
+        if ($matchedStaff) {
+            $branch = $matchedStaff->branch;
+            $branchUrl = $branch?->login_url;
+            AuditLog::record(
+                event: 'login_failed',
+                description: "Login attempt on Super Admin portal using Staff Code [{$loginInput}]: Super Admin portal does not support branch staff logins.",
+                auditable: $matchedStaff,
+                newValues: ['identifier' => $loginInput, 'login_type' => 'staff_code']
+            );
+
+            return $this->failedLoginResponse(
+                $request,
+                $loginField,
+                'Branch staff accounts cannot log in through the Super Admin portal. Please sign in via your designated branch login portal'.($branchUrl ? " ({$branchUrl})." : '.')
+            );
+        }
+
+        // Intercept Agent Member Code / Agent ID attempts: Super Admin login does not support agent logins.
+        $matchedAgent = Agent::where(function ($q) use ($loginInput) {
+            $q->whereRaw('LOWER(member_code) = ?', [strtolower($loginInput)])
+                ->orWhereRaw('LOWER(agent_id) = ?', [strtolower($loginInput)]);
+        })->first();
+
+        if ($matchedAgent) {
+            $agentPortalUrl = route('agent.login');
+            AuditLog::record(
+                event: 'login_failed',
+                description: "Login attempt on Super Admin portal using Agent Code [{$loginInput}]: Super Admin portal does not support agent logins.",
+                auditable: $matchedAgent,
+                newValues: ['identifier' => $loginInput, 'login_type' => 'agent_code']
+            );
+
+            return $this->failedLoginResponse(
+                $request,
+                $loginField,
+                "Agent accounts cannot log in through the Super Admin portal. Please sign in via the Agent Portal ({$agentPortalUrl})."
+            );
+        }
+
+        // Intercept branch admin username shortcuts
+        if (in_array(strtolower($loginInput), ['branchadmin', 'branch_admin'])) {
+            AuditLog::record(
+                event: 'login_failed',
+                description: "Login attempt on Super Admin portal using [{$loginInput}]: Super Admin portal does not support branch admin logins.",
+                newValues: ['identifier' => $loginInput, 'login_type' => 'username']
+            );
+
+            return $this->failedLoginResponse(
+                $request,
+                $loginField,
+                'Branch Admin accounts cannot log in through the Super Admin portal. Please sign in via your designated branch login portal.'
+            );
+        }
+
         $user = null;
-        $matchedBranch = null;
         $loginType = 'email';
 
         // 1. Direct email match on User (case-insensitive)
@@ -86,97 +162,72 @@ class AuthController extends Controller
             $loginType = 'username';
         }
 
-        // 3. Username shortcut for Branch Admin
-        if (! $user && in_array(strtolower($loginInput), ['branchadmin', 'branch_admin'])) {
-            $candidates = User::whereHas('roles', fn ($q) => $q->where('slug', 'admin'))->whereNotNull('branch_id')->get();
-            foreach ($candidates as $candidate) {
-                if ($this->verifyPassword($password, $candidate->password)) {
-                    $user = $candidate;
-                    break;
-                }
-            }
-            if (! $user) {
-                $user = $candidates->first();
-            }
-            $loginType = 'username';
-        }
+        // Enforce restriction: Super Admin portal exclusively authenticates Super Admins.
+        // Branch Admins, Staff, and Agents are barred from logging in here.
+        if ($user && ! $user->isSuperAdmin()) {
+            AuditLog::record(
+                event: 'login_failed',
+                description: "Login rejected for user [{$user->email}]: Super Admin portal does not support branch, staff, or agent logins.",
+                auditable: $user,
+                newValues: ['identifier' => $loginInput, 'login_type' => $loginType]
+            );
 
-        // 4. Branch Code lookup (case-insensitive) for assigned branch admin
-        if (! $user) {
-            $matchedBranch = Branch::whereRaw('LOWER(code) = ?', [strtolower($loginInput)])->first();
-            if ($matchedBranch) {
-                $loginType = 'branch_code';
-                $user = $matchedBranch->admins()->first()
-                    ?? $matchedBranch->users()->whereHas('roles', fn ($q) => $q->where('slug', 'admin'))->first();
+            if ($user->isBranchAdmin()) {
+                $branchUrl = $user->branch?->login_url;
 
-                if (! $user && ! empty($matchedBranch->email)) {
-                    $user = User::whereRaw('LOWER(email) = ?', [strtolower($matchedBranch->email)])->first();
-                }
+                return $this->failedLoginResponse(
+                    $request,
+                    $loginField,
+                    'Branch Admin accounts cannot log in through the Super Admin portal. Please sign in via your designated branch login portal'.($branchUrl ? " ({$branchUrl})." : '.')
+                );
             }
-        }
 
-        // 5. Staff Code / Employee ID lookup
-        if (! $user) {
-            $staff = Staff::whereRaw('LOWER(staff_code) = ?', [strtolower($loginInput)])
-                ->orWhereRaw('LOWER(employee_id) = ?', [strtolower($loginInput)])
-                ->first();
-            if ($staff && $staff->user) {
-                $user = $staff->user;
-                $loginType = 'staff_code';
+            if ($user->isStaff()) {
+                $branch = $user->branch ?? $user->staffProfile?->branch;
+                $branchUrl = $branch?->login_url;
+
+                return $this->failedLoginResponse(
+                    $request,
+                    $loginField,
+                    'Branch staff accounts cannot log in through the Super Admin portal. Please sign in via your designated branch login portal'.($branchUrl ? " ({$branchUrl})." : '.')
+                );
             }
-        }
 
-        $matchedAgent = null;
+            if ($user->isAgent()) {
+                $agentPortalUrl = route('agent.login');
 
-        // 6. Agent Member Code / Agent ID lookup
-        if (! $user) {
-            $matchedAgent = Agent::whereRaw('LOWER(member_code) = ?', [strtolower($loginInput)])
-                ->orWhereRaw('LOWER(agent_id) = ?', [strtolower($loginInput)])
-                ->first();
-            if ($matchedAgent) {
-                $user = $matchedAgent->user ?? User::whereRaw('LOWER(email) = ?', [strtolower($matchedAgent->email)])->first();
-                if ($user) {
-                    $loginType = 'agent_code';
-                    if (! $matchedAgent->user_id) {
-                        $matchedAgent->updateQuietly(['user_id' => $user->id]);
-                    }
-                }
+                return $this->failedLoginResponse(
+                    $request,
+                    $loginField,
+                    "Agent accounts cannot log in through the Super Admin portal. Please sign in via the Agent Portal ({$agentPortalUrl})."
+                );
             }
+
+            return $this->failedLoginResponse(
+                $request,
+                $loginField,
+                'This portal is strictly for Super Administrators. Branch, staff, and agent logins are not permitted here.'
+            );
         }
 
         $passwordMatches = false;
 
-        if ($user) {
+        if ($user && $user->isSuperAdmin()) {
             if ($this->verifyPassword($password, $user->password)) {
                 $passwordMatches = true;
 
                 // Transparently upgrade legacy bcrypt hashes (or outdated cost
                 // factors) to the currently configured algorithm (argon2id).
-                // Hash::needsRehash() asks PHP whether the stored hash uses the
-                // current driver's algorithm and parameters — returns true for any
-                // bcrypt hash when the driver is now argon2id.
                 if (Hash::needsRehash($user->password)) {
                     $user->update(['password' => Hash::make($password)]);
                 }
-            } elseif ($user->isBranchAdmin() && $user->branch && ! empty($user->branch->password) && $this->verifyPassword($password, $user->branch->password)) {
-                $passwordMatches = true;
-                $user->update(['password' => Hash::make($password)]);
-            } elseif ($matchedAgent && ! empty($matchedAgent->password) && $this->verifyPassword($password, $matchedAgent->password)) {
-                $passwordMatches = true;
-                $user->update(['password' => Hash::make($password)]);
-            } elseif ($user->isAgent() && ! empty($user->agentProfile?->password) && $this->verifyPassword($password, $user->agentProfile->password)) {
-                $passwordMatches = true;
-                $user->update(['password' => Hash::make($password)]);
-            } elseif ($matchedBranch && ! empty($matchedBranch->password) && $this->verifyPassword($password, $matchedBranch->password)) {
-                $passwordMatches = true;
-                $user->update(['password' => Hash::make($password)]);
             }
         }
 
         if (! $passwordMatches || ! $user) {
             AuditLog::record(
                 event: 'login_failed',
-                description: "Failed login attempt for [{$loginInput}].",
+                description: "Failed login attempt for [{$loginInput}] on Super Admin portal.",
                 oldValues: null,
                 newValues: ['identifier' => $loginInput, 'login_type' => $loginType]
             );
@@ -184,151 +235,18 @@ class AuthController extends Controller
             return $this->failedLoginResponse($request, $loginField, 'These credentials do not match our records.');
         }
 
-        // Check if branch is deactivated (unless Super Admin)
-        if (! $user->isSuperAdmin()) {
-            if ($matchedBranch && ! $matchedBranch->is_active) {
-                AuditLog::record(
-                    event: 'login_failed',
-                    description: "Login rejected for [{$loginInput}]: Branch [{$matchedBranch->code}] is inactive.",
-                    auditable: $matchedBranch
-                );
-
-                return $this->failedLoginResponse(
-                    $request,
-                    $loginField,
-                    "Branch [{$matchedBranch->code}] is currently inactive. Please contact the administrator."
-                );
-            }
-
-            if ($user->branch && ! $user->branch->is_active) {
-                AuditLog::record(
-                    event: 'login_failed',
-                    description: "Login rejected for user [{$user->email}]: Branch [{$user->branch->code}] is inactive.",
-                    auditable: $user
-                );
-
-                return $this->failedLoginResponse(
-                    $request,
-                    $loginField,
-                    'Your branch account is currently inactive. Please contact the administrator.'
-                );
-            }
-        }
-
-        if ($user->isStaff() && $user->staffProfile && $user->staffProfile->status === 'inactive') {
-            AuditLog::record(
-                event: 'login_failed',
-                description: "Login rejected for user [{$user->email}]: Staff account is inactive.",
-                auditable: $user
-            );
-
-            return $this->failedLoginResponse(
-                $request,
-                $loginField,
-                'Your staff account is currently inactive. Please contact the administrator.'
-            );
-        }
-
-        if ($user->isAgent() && $user->agentProfile) {
-            $agentStatus = strtolower((string) $user->agentProfile->status);
-            if ($agentStatus === 'pending') {
-                AuditLog::record(
-                    event: 'login_failed',
-                    description: "Login rejected for user [{$user->email}]: Agent account is pending verification and acceptance by Super Admin.",
-                    auditable: $user
-                );
-
-                return $this->failedLoginResponse(
-                    $request,
-                    $loginField,
-                    'Your agent account is currently pending verification and acceptance by the Super Admin.'
-                );
-            }
-
-            if ($agentStatus === 'inactive' || $agentStatus === 'rejected') {
-                AuditLog::record(
-                    event: 'login_failed',
-                    description: "Login rejected for user [{$user->email}]: Agent account is {$agentStatus}.",
-                    auditable: $user
-                );
-
-                return $this->failedLoginResponse(
-                    $request,
-                    $loginField,
-                    "Your agent account is currently {$agentStatus}. Please contact the administrator."
-                );
-            }
-        }
-
-        if ($user->hasRole('customer')) {
-            AuditLog::record(
-                event: 'login_failed',
-                description: "Login rejected for user [{$user->email}]: Customer portal login is disabled.",
-                auditable: $user
-            );
-
-            return $this->failedLoginResponse($request, $loginField, 'Customer login access is not available.');
-        }
-
-        if (! ($user->isAdmin() || $user->isStaff() || $user->isAgent())) {
-            AuditLog::record(
-                event: 'login_failed',
-                description: "Login rejected for user [{$user->email}]: No administrative, staff, or agent role assigned.",
-                auditable: $user
-            );
-
-            return $this->failedLoginResponse(
-                $request,
-                $loginField,
-                'You do not have administrative, staff, or agent access.'
-            );
-        }
-
         Auth::login($user, $request->boolean('remember'));
         $request->session()->regenerate();
 
-        $description = "User [{$user->name}] ({$user->email}) logged in successfully";
-        if ($matchedBranch) {
-            $description .= " via Branch Code [{$matchedBranch->code}]";
-        } elseif ($loginType !== 'email') {
-            $description .= ' via '.str_replace('_', ' ', $loginType)." [{$loginInput}]";
-        }
-        $description .= '.';
-
         AuditLog::record(
             event: 'login',
-            description: $description,
+            description: "Super Admin [{$user->name}] ({$user->email}) logged in successfully via {$loginType} [{$loginInput}].",
             auditable: $user,
             user: $user,
             newValues: ['identifier' => $loginInput, 'login_type' => $loginType]
         );
 
-        if ($user->isSuperAdmin()) {
-            $targetRoute = route('superadmin.dashboard');
-        } elseif ($user->isBranchAdmin()) {
-            $targetRoute = route('branch-admin.dashboard');
-        } elseif ($user->isAgent()) {
-            $targetRoute = route('agent.dashboard');
-        } elseif ($user->isStaff()) {
-            $targetRoute = route('staff.dashboard');
-        } else {
-            $targetRoute = route('superadmin.login');
-        }
-
-        $intendedUrl = session()->get('url.intended');
-        if (! $user->isAdmin() && $intendedUrl) {
-            if (
-                (str_contains($intendedUrl, '/admin/staff') && ! $user->hasPermission('view-employees')) ||
-                str_contains($intendedUrl, '/admin/agents') ||
-                str_contains($intendedUrl, '/superadmin/dashboard') ||
-                str_contains($intendedUrl, '/branch-admin/dashboard')
-            ) {
-                session()->forget('url.intended');
-
-                return redirect()->to($targetRoute)
-                    ->with('success', 'Welcome back, '.$user->name.'!');
-            }
-        }
+        $targetRoute = route('superadmin.dashboard');
 
         return redirect()->intended($targetRoute)
             ->with('success', 'Welcome back, '.$user->name.'!');
@@ -373,6 +291,7 @@ class AuthController extends Controller
         // Keep profile password columns in sync (legacy schema support).
         if ($user->agentProfile) {
             $user->agentProfile->update(['password' => $newHash]);
+            $user->agentProfile->saveViewablePassword($request->string('password')->value());
         }
 
         if ($user->staffProfile) {

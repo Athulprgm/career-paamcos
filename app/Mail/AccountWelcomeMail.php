@@ -2,16 +2,19 @@
 
 namespace App\Mail;
 
+use App\Mail\Concerns\HasTransactionalHeaders;
+use App\Models\Setting;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Attachment;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Schema;
 
 class AccountWelcomeMail extends Mailable
 {
-    use Queueable, SerializesModels;
+    use HasTransactionalHeaders, Queueable, SerializesModels;
 
     /**
      * Create a new message instance.
@@ -25,9 +28,13 @@ class AccountWelcomeMail extends Mailable
         public ?string $identifier = null,
         public ?string $branchName = null,
         public ?string $roleOrRank = null,
-        public ?string $customMessage = null
+        public ?string $customMessage = null,
+        public ?string $magicLoginUrl = null,
+        public ?string $sponsorName = null,
+        public ?string $joiningDate = null
     ) {
-        $this->loginUrl = $loginUrl ?: url('/superadmin/login');
+        $isAgent = str_contains(strtolower($this->accountType), 'agent');
+        $this->loginUrl = $loginUrl ?: ($isAgent ? route('agent.login') : url('/superadmin/login'));
     }
 
     /**
@@ -35,10 +42,25 @@ class AccountWelcomeMail extends Mailable
      */
     public function envelope(): Envelope
     {
+        $isAgent = str_contains(strtolower($this->accountType), 'agent');
         $appName = config('app.name', 'Pristine Agro');
-        $subject = "Welcome to {$appName} — Your {$this->accountType} Login Credentials";
+        try {
+            if (Schema::hasTable('settings')) {
+                $shortName = (string) Setting::get('society.short_name', '');
+                if ($shortName !== '') {
+                    $appName = $shortName;
+                }
+            }
+        } catch (\Throwable $e) {
+            // Use config fallback
+        }
+
+        $subject = $isAgent
+            ? "Welcome to {$appName} — Your Agent Account is Ready"
+            : "Welcome to {$appName} — Your {$this->accountType} Account Details";
 
         return new Envelope(
+            replyTo: $this->resolveReplyToAddresses(),
             subject: $subject,
         );
     }
@@ -48,8 +70,13 @@ class AccountWelcomeMail extends Mailable
      */
     public function content(): Content
     {
+        $isAgent = str_contains(strtolower($this->accountType), 'agent');
+        $view = $isAgent ? 'emails.agent_welcome' : 'emails.welcome_credentials';
+        $textView = $isAgent ? 'emails.agent_welcome_text' : 'emails.welcome_credentials_text';
+
         return new Content(
-            view: 'emails.welcome_credentials',
+            view: $view,
+            text: $textView,
             with: [
                 'recipientName' => $this->recipientName,
                 'accountType' => $this->accountType,
@@ -60,6 +87,9 @@ class AccountWelcomeMail extends Mailable
                 'branchName' => $this->branchName,
                 'roleOrRank' => $this->roleOrRank,
                 'customMessage' => $this->customMessage,
+                'magicLoginUrl' => $this->magicLoginUrl,
+                'sponsorName' => $this->sponsorName,
+                'joiningDate' => $this->joiningDate,
             ],
         );
     }

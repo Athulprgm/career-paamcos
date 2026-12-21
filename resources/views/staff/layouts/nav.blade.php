@@ -5,6 +5,16 @@
     $canLeads = $user->isAdmin() || $user->hasPermission('view-leads') || $user->hasPermission('manage-leads');
     $canStaff = $user->isAdmin() || $user->hasPermission('view-employees');
     $canReports = $user->isAdmin() || $user->hasPermission('view-reports');
+    $canShares = $user->isAdmin()
+        || $user->hasPermission('view-shares')
+        || $user->hasPermission('create-shares')
+        || $user->hasPermission('verify-shares')
+        || $user->hasPermission('manage-shares');
+    $canPigmi = $user->isAdmin()
+        || $user->hasPermission('view-pigmi')
+        || $user->hasPermission('verify-pigmi-payments')
+        || $user->hasPermission('manage-pigmi-customers')
+        || $user->hasPermission('view-pigmi-reports');
 @endphp
 
 <!-- Dashboard -->
@@ -89,6 +99,97 @@
 </div>
 @endif
 
+@if($canShares)
+<!-- Share Management Module -->
+@php
+    $isStaffSharesActive = request()->routeIs('admin.shares.*');
+@endphp
+<div class="tree-diagram-wrap">
+    <div class="tree-root-item {{ $isStaffSharesActive ? 'open active' : '' }}"
+         onclick="toggleNavGroup(this)"
+         data-tooltip="Share Management">
+        <span class="d-flex align-items-center gap-2">
+            <i class="bi bi-pie-chart"></i>
+            <span>Share Management</span>
+        </span>
+        <i class="bi bi-chevron-down nav-group-caret"></i>
+    </div>
+    <div class="tree-main-trunk {{ $isStaffSharesActive ? 'show' : '' }}">
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.shares.index') }}"
+               class="tree-link-node {{ request()->routeIs('admin.shares.index', 'admin.shares.show') ? 'active' : '' }}">
+                <i class="bi bi-people"></i>
+                <span>Shareholders</span>
+            </a>
+        </div>
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.shares.transactions') }}"
+               class="tree-link-node {{ request()->routeIs('admin.shares.transactions*') ? 'active' : '' }}">
+                <i class="bi bi-receipt-cutoff"></i>
+                <span>Transactions</span>
+            </a>
+        </div>
+        @if($user->isAdmin() || $user->hasPermission('create-shares') || $user->hasPermission('manage-shares'))
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.shares.create') }}"
+               class="tree-link-node {{ request()->routeIs('admin.shares.create') ? 'active' : '' }}">
+                <i class="bi bi-plus-circle"></i>
+                <span>Allocate Shares</span>
+            </a>
+        </div>
+        @endif
+    </div>
+</div>
+@endif
+
+@if($canPigmi)
+@php
+    $isStaffPigmiActive = request()->routeIs('admin.pigmi.*');
+@endphp
+<div class="tree-diagram-wrap">
+    <div class="tree-root-item {{ $isStaffPigmiActive ? 'open active' : '' }}"
+         onclick="toggleNavGroup(this)"
+         data-tooltip="Pigmi Collection">
+        <span class="d-flex align-items-center gap-2">
+            <i class="bi bi-wallet2"></i>
+            <span>Pigmi Collection</span>
+        </span>
+        <i class="bi bi-chevron-down nav-group-caret"></i>
+    </div>
+    <div class="tree-main-trunk {{ $isStaffPigmiActive ? 'show' : '' }}">
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.pigmi.dashboard') }}" class="tree-link-node {{ request()->routeIs('admin.pigmi.dashboard') ? 'active' : '' }}">
+                <i class="bi bi-speedometer2"></i><span>Pigmi Dashboard</span>
+            </a>
+        </div>
+        @if($user->isAdmin() || $user->hasPermission('manage-pigmi-customers'))
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.pigmi.customers') }}" class="tree-link-node {{ request()->routeIs('admin.pigmi.customers*') ? 'active' : '' }}">
+                <i class="bi bi-people"></i><span>Pigmi Customers</span>
+            </a>
+        </div>
+        @endif
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.pigmi.verifications') }}" class="tree-link-node {{ request()->routeIs('admin.pigmi.verifications*') ? 'active' : '' }}">
+                <i class="bi bi-shield-check"></i><span>Payment Verification</span>
+            </a>
+        </div>
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.pigmi.ledger') }}" class="tree-link-node {{ request()->routeIs('admin.pigmi.ledger*') ? 'active' : '' }}">
+                <i class="bi bi-journal-text"></i><span>Customer Ledger</span>
+            </a>
+        </div>
+        @if($user->hasPermission('view-pigmi-reports') || $user->hasPermission('view-reports'))
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.pigmi.reports') }}" class="tree-link-node {{ request()->routeIs('admin.pigmi.reports*') ? 'active' : '' }}">
+                <i class="bi bi-file-earmark-spreadsheet"></i><span>Collection Reports</span>
+            </a>
+        </div>
+        @endif
+    </div>
+</div>
+@endif
+
 @if($canLeads)
 <!-- Agent Leads Module -->
 <div class="tree-diagram-wrap">
@@ -131,6 +232,15 @@
                class="tree-link-node {{ request()->routeIs('admin.reports.deposits') ? 'active' : '' }}">
                 <i class="bi bi-file-earmark-bar-graph"></i>
                 <span>Deposits Report</span>
+            </a>
+        </div>
+        @endif
+        @if($canShares)
+        <div class="tree-branch-item">
+            <a href="{{ route('admin.reports.shares') }}"
+               class="tree-link-node {{ request()->routeIs('admin.reports.shares*') ? 'active' : '' }}">
+                <i class="bi bi-pie-chart"></i>
+                <span>Share Capital Report</span>
             </a>
         </div>
         @endif

@@ -1,0 +1,290 @@
+<?php
+
+namespace App\Models;
+
+use App\Services\NumberingService;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
+
+class ShareTransaction extends Model
+{
+    use HasFactory, SoftDeletes;
+
+    protected $table = 'share_transactions';
+
+    public const PURCHASE_INITIAL = 'INITIAL';
+
+    public const PURCHASE_ADDITIONAL = 'ADDITIONAL';
+
+    public const STATUS_PENDING_VERIFICATION = 'PENDING_VERIFICATION';
+
+    public const STATUS_VERIFIED = 'VERIFIED';
+
+    public const STATUS_APPROVED = 'APPROVED';
+
+    public const STATUS_REJECTED = 'REJECTED';
+
+    public const PAYMENT_MODE_CASH = 'CASH';
+
+    public const PAYMENT_MODE_BANK_TRANSFER = 'BANK_TRANSFER';
+
+    public const PAYMENT_MODE_CHEQUE = 'CHEQUE';
+
+    public const PAYMENT_MODE_ONLINE_UPI = 'ONLINE_UPI';
+
+    public const PAYMENT_MODE_DD = 'DEMAND_DRAFT';
+
+    /**
+     * @var array<int, string>
+     */
+    public const PAYMENT_MODES = [
+        self::PAYMENT_MODE_CASH,
+        self::PAYMENT_MODE_BANK_TRANSFER,
+        self::PAYMENT_MODE_CHEQUE,
+        self::PAYMENT_MODE_ONLINE_UPI,
+        self::PAYMENT_MODE_DD,
+    ];
+
+    protected $fillable = [
+        'transaction_number',
+        'share_account_id',
+        'holder_type',
+        'agent_id',
+        'customer_id',
+        'branch_id',
+        'purchase_type',
+        'shares_count',
+        'share_price',
+        'amount',
+        'balance_before_shares',
+        'balance_after_shares',
+        'payment_mode',
+        'payment_reference',
+        'payment_date',
+        'receipt_number',
+        'certificate_number',
+        'share_range_from',
+        'share_range_to',
+        'idempotency_key',
+        'status',
+        'remarks',
+        'verification_remarks',
+        'rejection_reason',
+        'created_by',
+        'verified_by',
+        'verified_at',
+        'approved_by',
+        'approved_at',
+        'rejected_by',
+        'rejected_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'shares_count' => 'integer',
+            'share_price' => 'decimal:2',
+            'amount' => 'decimal:2',
+            'balance_before_shares' => 'integer',
+            'balance_after_shares' => 'integer',
+            'share_range_from' => 'integer',
+            'share_range_to' => 'integer',
+            'payment_date' => 'date',
+            'verified_at' => 'datetime',
+            'approved_at' => 'datetime',
+            'rejected_at' => 'datetime',
+        ];
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(function (ShareTransaction $tx): void {
+            if (empty($tx->transaction_number)) {
+                $tx->transaction_number = static::generateTransactionNumber();
+            }
+            if (empty($tx->receipt_number)) {
+                $tx->receipt_number = static::generateReceiptNumber();
+            }
+            if ($tx->share_price === null) {
+                $tx->share_price = ShareAccount::SHARE_VALUE;
+            }
+            if (empty($tx->payment_date)) {
+                $tx->payment_date = now()->toDateString();
+            }
+            if (empty($tx->created_by) && auth()->check()) {
+                $tx->created_by = auth()->id();
+            }
+        });
+    }
+
+    public static function generateTransactionNumber(): string
+    {
+        return app(NumberingService::class)->generateNext('share_purchase');
+    }
+
+    public static function generateReceiptNumber(): string
+    {
+        return app(NumberingService::class)->generateNext('share_receipt');
+    }
+
+    public static function generateCertificateNumber(): string
+    {
+        return app(NumberingService::class)->generateNext('share_certificate');
+    }
+
+    // ─── Relationships ───────────────────────────────────────────────────────
+
+    public function shareAccount(): BelongsTo
+    {
+        return $this->belongsTo(ShareAccount::class, 'share_account_id');
+    }
+
+    public function agent(): BelongsTo
+    {
+        return $this->belongsTo(Agent::class, 'agent_id');
+    }
+
+    public function customer(): BelongsTo
+    {
+        return $this->belongsTo(Customer::class, 'customer_id');
+    }
+
+    public function branch(): BelongsTo
+    {
+        return $this->belongsTo(Branch::class, 'branch_id');
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function verifier(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'verified_by');
+    }
+
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function rejecter(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'rejected_by');
+    }
+
+    public function auditLogs(): HasMany
+    {
+        return $this->hasMany(AuditLog::class, 'auditable_id')
+            ->where('auditable_type', self::class)
+            ->latest();
+    }
+
+    // ─── Helpers ─────────────────────────────────────────────────────────────
+
+    public function isPendingVerification(): bool
+    {
+        return $this->status === self::STATUS_PENDING_VERIFICATION;
+    }
+
+    public function isVerified(): bool
+    {
+        return $this->status === self::STATUS_VERIFIED;
+    }
+
+    public function isApproved(): bool
+    {
+        return $this->status === self::STATUS_APPROVED;
+    }
+
+    public function isRejected(): bool
+    {
+        return $this->status === self::STATUS_REJECTED;
+    }
+
+    public function canBeVerified(): bool
+    {
+        return $this->status === self::STATUS_PENDING_VERIFICATION;
+    }
+
+    public function canBeApproved(): bool
+    {
+        return in_array($this->status, [self::STATUS_PENDING_VERIFICATION, self::STATUS_VERIFIED], true);
+    }
+
+    public function canBeRejected(): bool
+    {
+        return in_array($this->status, [self::STATUS_PENDING_VERIFICATION, self::STATUS_VERIFIED], true);
+    }
+
+    public function getHolderNameAttribute(): string
+    {
+        if ($this->holder_type === ShareAccount::HOLDER_AGENT) {
+            return (string) ($this->agent?->name ?? $this->shareAccount?->holder_name ?? 'Agent');
+        }
+
+        return (string) ($this->customer?->name ?? $this->shareAccount?->holder_name ?? 'Customer');
+    }
+
+    public function getHolderCodeAttribute(): string
+    {
+        if ($this->holder_type === ShareAccount::HOLDER_AGENT) {
+            return (string) ($this->agent?->member_code ?? $this->agent?->agent_id ?? $this->shareAccount?->holder_code ?? '');
+        }
+
+        return (string) ($this->customer?->customer_number ?? $this->shareAccount?->holder_code ?? '');
+    }
+
+    public function getDistinctiveRangeLabelAttribute(): ?string
+    {
+        if ($this->share_range_from === null || $this->share_range_to === null) {
+            return null;
+        }
+
+        $from = str_pad((string) $this->share_range_from, 6, '0', STR_PAD_LEFT);
+        $to = str_pad((string) $this->share_range_to, 6, '0', STR_PAD_LEFT);
+
+        return $this->share_range_from === $this->share_range_to
+            ? $from
+            : "{$from} – {$to}";
+    }
+
+    public function getStatusBadgeClass(): string
+    {
+        return match ($this->status) {
+            self::STATUS_APPROVED => 'badge-active',
+            self::STATUS_VERIFIED => 'bg-info-subtle text-info-emphasis border border-info-subtle badge',
+            self::STATUS_REJECTED => 'badge-inactive',
+            default => 'badge-pending',
+        };
+    }
+
+    // ─── Scopes ──────────────────────────────────────────────────────────────
+
+    public function scopeSearch(Builder $query, string $term): Builder
+    {
+        $clean = trim($term);
+
+        return $query->where(function (Builder $q) use ($clean) {
+            $q->where('transaction_number', 'like', "%{$clean}%")
+                ->orWhere('receipt_number', 'like', "%{$clean}%")
+                ->orWhere('certificate_number', 'like', "%{$clean}%")
+                ->orWhere('payment_reference', 'like', "%{$clean}%")
+                ->orWhereHas('shareAccount', fn (Builder $sa) => $sa->where('share_account_number', 'like', "%{$clean}%"))
+                ->orWhereHas('agent', function (Builder $aq) use ($clean) {
+                    $aq->where('name', 'like', "%{$clean}%")
+                        ->orWhere('agent_id', 'like', "%{$clean}%")
+                        ->orWhere('member_code', 'like', "%{$clean}%");
+                })
+                ->orWhereHas('customer', function (Builder $cq) use ($clean) {
+                    $cq->where('name', 'like', "%{$clean}%")
+                        ->orWhere('customer_number', 'like', "%{$clean}%");
+                });
+        });
+    }
+}

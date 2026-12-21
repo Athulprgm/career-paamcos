@@ -89,7 +89,7 @@
                         <input type="text" name="search" class="form-control border-start-0 ps-0" placeholder="Search permission name or slug..." value="{{ $search }}">
                     </div>
 
-                    <select name="group" class="form-select form-select-sm" style="max-width: 200px;" onchange="this.form.submit()">
+                    <select name="group" class="form-select form-select-sm" style="max-width: 200px;">
                         <option value="">All Categories ({{ count($availableGroups) }})</option>
                         @foreach($availableGroups as $grp)
                             <option value="{{ $grp }}" {{ $groupFilter === $grp ? 'selected' : '' }}>
@@ -603,8 +603,10 @@
         document.getElementById('edit_perm_group').value = permission.group;
         document.getElementById('edit_perm_desc').value = permission.description || '';
 
-        const modal = new bootstrap.Modal(document.getElementById('modalEditPermission'));
-        modal.show();
+        const editModalEl = document.getElementById('modalEditPermission');
+        if (editModalEl && typeof bootstrap !== 'undefined') {
+            bootstrap.Modal.getOrCreateInstance(editModalEl).show();
+        }
     }
 </script>
 @endpush

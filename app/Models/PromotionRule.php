@@ -65,6 +65,10 @@ class PromotionRule extends Model
 
     protected $fillable = [
         'name',
+        'rule_version',
+        'rule_key',
+        'parent_rule_id',
+        'is_latest_version',
         'from_rank_id',
         'to_rank_id',
         'financial_year_id',
@@ -72,6 +76,18 @@ class PromotionRule extends Model
         'min_team_deposit',
         'rd_composition_percentage',
         'fd_composition_percentage',
+        'composition_enabled',
+        'composition_basis',
+        'composition_mode',
+        'rd_calculation_basis',
+        'contribution_scope',
+        'downline_max_depth',
+        'downline_levels',
+        'eligible_source_rank_ids',
+        'carry_forward_mode',
+        'require_payment_verification',
+        'require_converted_lead',
+        'post_promotion_reversal_policy',
         'apply_tenure_targets',
         'tenure_target_percentages',
         'min_qualifying_direct_facilitators',
@@ -96,11 +112,20 @@ class PromotionRule extends Model
     ];
 
     protected $casts = [
+        'rule_version' => 'integer',
+        'parent_rule_id' => 'integer',
+        'is_latest_version' => 'boolean',
         'financial_year_id' => 'integer',
         'min_individual_deposit' => 'decimal:2',
         'min_team_deposit' => 'decimal:2',
         'rd_composition_percentage' => 'decimal:2',
         'fd_composition_percentage' => 'decimal:2',
+        'composition_enabled' => 'boolean',
+        'downline_max_depth' => 'integer',
+        'downline_levels' => 'array',
+        'eligible_source_rank_ids' => 'array',
+        'require_payment_verification' => 'boolean',
+        'require_converted_lead' => 'boolean',
         'apply_tenure_targets' => 'boolean',
         'tenure_target_percentages' => 'array',
         'min_qualifying_direct_facilitators' => 'integer',
@@ -164,6 +189,26 @@ class PromotionRule extends Model
     public function promotionRequests(): HasMany
     {
         return $this->hasMany(PromotionRequest::class, 'promotion_rule_id');
+    }
+
+    public function parentRule(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'parent_rule_id');
+    }
+
+    public function childVersions(): HasMany
+    {
+        return $this->hasMany(self::class, 'parent_rule_id');
+    }
+
+    public function rankTargets(): HasMany
+    {
+        return $this->hasMany(PromotionRankTarget::class, 'promotion_rule_id');
+    }
+
+    public function schemeWeightages(): HasMany
+    {
+        return $this->hasMany(PromotionSchemeWeightage::class, 'promotion_rule_id');
     }
 
     // ─── Scopes ──────────────────────────────────────────────────────────────

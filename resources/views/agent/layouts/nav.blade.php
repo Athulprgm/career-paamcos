@@ -36,6 +36,18 @@
     </a>
 </div>
 
+<!-- My Shares -->
+<div class="tree-diagram-wrap">
+    <a href="{{ route('agent.shares.index') }}"
+       class="tree-root-item {{ request()->routeIs('agent.shares.*') ? 'active' : '' }}"
+       data-tooltip="My Shares">
+        <span class="d-flex align-items-center gap-2">
+            <i class="bi bi-pie-chart"></i>
+            <span>My Shares</span>
+        </span>
+    </a>
+</div>
+
 <div class="nav-section-title">Rewards & Growth</div>
 
 <!-- Commission -->
@@ -104,12 +116,40 @@
 <!-- Notifications -->
 <div class="tree-diagram-wrap">
     <a href="{{ route('agent.notifications') }}"
-       class="tree-root-item {{ request()->routeIs('agent.notifications*') ? 'active' : '' }}"
+       class="tree-root-item d-flex align-items-center justify-content-between {{ request()->routeIs('agent.notifications*') ? 'active' : '' }}"
        data-tooltip="Notifications">
         <span class="d-flex align-items-center gap-2">
             <i class="bi bi-bell"></i>
             <span>Notifications</span>
         </span>
+        @if(($agentUnreadNotifCount ?? 0) > 0)
+            <span class="badge bg-danger rounded-pill font-monospace" style="font-size: 0.68rem; padding: 2px 6px;">{{ ($agentUnreadNotifCount ?? 0) > 99 ? '99+' : $agentUnreadNotifCount }}</span>
+        @endif
+    </a>
+</div>
+
+<!-- Help & Support -->
+@php
+    $agentSupportUnreadCount = 0;
+    try {
+        if (\Illuminate\Support\Facades\Schema::hasTable('support_tickets') && auth()->user()?->agentProfile) {
+            $agentSupportUnreadCount = (int) \App\Models\SupportTicket::forAgent((int) auth()->user()->agentProfile->id)->sum('agent_unread_count');
+        }
+    } catch (\Throwable $e) {
+        $agentSupportUnreadCount = 0;
+    }
+@endphp
+<div class="tree-diagram-wrap">
+    <a href="{{ route('agent.support.index') }}"
+       class="tree-root-item d-flex align-items-center justify-content-between {{ request()->routeIs('agent.support.*') ? 'active' : '' }}"
+       data-tooltip="Help & Support">
+        <span class="d-flex align-items-center gap-2">
+            <i class="bi bi-life-preserver"></i>
+            <span>Help &amp; Support</span>
+        </span>
+        @if($agentSupportUnreadCount > 0)
+            <span class="badge bg-danger rounded-pill font-monospace" style="font-size: 0.68rem; padding: 2px 6px;">{{ $agentSupportUnreadCount > 99 ? '99+' : $agentSupportUnreadCount }}</span>
+        @endif
     </a>
 </div>
 

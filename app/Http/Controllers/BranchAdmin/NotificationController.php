@@ -7,6 +7,7 @@ use App\Models\AuditLog;
 use App\Models\Commission;
 use App\Models\Deposit;
 use App\Models\PromotionRequest;
+use App\Models\ShareTransaction;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 
@@ -49,7 +50,7 @@ class NotificationController extends Controller
             ->limit(20)
             ->get();
 
-        // 4. Important Admin Notices (Recent high-priority operational audit logs)
+        // 4. Important Admin Notices (Recent high-priority operational audit logs, excluding own actions)
         $adminNotices = AuditLog::where('branch_id', $branchId)
             ->whereIn('event', [
                 'deposit_approved',
@@ -59,7 +60,23 @@ class NotificationController extends Controller
                 'kyc_rejected',
                 'promotion_approved',
                 'promotion_rejected',
+                'share_purchase_recorded',
+                'share_payment_verified',
+                'share_purchase_approved',
+                'share_purchase_rejected',
             ])
+            ->where(function ($q) use ($user): void {
+                $q->whereNull('user_id')
+                    ->orWhere('user_id', '!=', (int) $user->id);
+            })
+            ->latest()
+            ->limit(15)
+            ->get();
+
+        // 5. Pending Share Purchases
+        $pendingSharePurchases = ShareTransaction::where('branch_id', $branchId)
+            ->whereIn('status', [ShareTransaction::STATUS_PENDING_VERIFICATION, ShareTransaction::STATUS_VERIFIED])
+            ->with(['shareAccount', 'agent', 'customer'])
             ->latest()
             ->limit(15)
             ->get();
@@ -67,13 +84,15 @@ class NotificationController extends Controller
         // Total count of actionable items
         $totalActionableCount = $maturingDeposits->count()
             + $pendingCommissions->count()
-            + $promotionRequests->count();
+            + $promotionRequests->count()
+            + $pendingSharePurchases->count();
 
         $counts = [
             'total' => $totalActionableCount,
             'maturities' => $maturingDeposits->count(),
             'commissions' => $pendingCommissions->count(),
             'promotions' => $promotionRequests->count(),
+            'shares' => $pendingSharePurchases->count(),
             'notices' => $adminNotices->count(),
         ];
 
@@ -81,6 +100,7 @@ class NotificationController extends Controller
             'maturingDeposits',
             'pendingCommissions',
             'promotionRequests',
+            'pendingSharePurchases',
             'adminNotices',
             'counts',
             'typeFilter'

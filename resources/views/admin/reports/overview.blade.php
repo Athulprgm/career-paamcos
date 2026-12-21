@@ -77,7 +77,7 @@
         <div class="page-breadcrumb">Reports / Executive Dashboard & Financial Summary</div>
     </div>
     <div class="d-flex gap-2 flex-wrap align-items-center report-actions">
-        <button onclick="window.print()" class="btn btn-outline-dark btn-sm">
+        <button type="button" onclick="printReportAllPages(this)" class="btn btn-outline-dark btn-sm">
             <i class="bi bi-printer me-1"></i> Print Overview
         </button>
     </div>

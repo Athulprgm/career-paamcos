@@ -9,9 +9,11 @@ use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\Lead;
+use App\Services\AgentNotificationService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 class LeadController extends Controller
@@ -71,7 +73,7 @@ class LeadController extends Controller
         $leads = $query->latest('id')->paginate(15)->withQueryString();
 
         // Agents dropdown (restricted to branch if branch admin, free-field agents accessible across branches)
-        $agentsQuery = Agent::active()->orderBy('name');
+        $agentsQuery = Agent::normalAgents()->active()->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentsQuery->where(function ($q) use ($restrictedBranchId) {
                 $q->where('branch_id', $restrictedBranchId)
@@ -133,7 +135,7 @@ class LeadController extends Controller
             'convertedCustomer',
             'creator',
             'deposits.scheme',
-            'deposits.commissions',
+            'deposits.commissions.agent.rank',
         ]);
 
         $existingCustomer = Customer::where('mobile', $lead->mobile)->first();
@@ -161,6 +163,9 @@ class LeadController extends Controller
         ]);
 
         $oldStatus = $lead->status;
+        if ($validated['status'] === Lead::STATUS_CONVERTED && ! $lead->converted_at) {
+            $validated['converted_at'] = now();
+        }
         $lead->update($validated);
 
         AuditLog::record(
@@ -170,6 +175,19 @@ class LeadController extends Controller
             oldValues: ['status' => $oldStatus],
             newValues: ['status' => $lead->status]
         );
+
+        if ($oldStatus !== $lead->status) {
+            try {
+                $notificationService = app(AgentNotificationService::class);
+                if ($lead->status === Lead::STATUS_CONVERTED) {
+                    $notificationService->notifyLeadConverted($lead);
+                } else {
+                    $notificationService->notifyLeadStatusUpdated($lead, $oldStatus);
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Admin lead status notification error: {$e->getMessage()}");
+            }
+        }
 
         return redirect()->back()
             ->with('success', "Lead '{$lead->name}' status updated to {$lead->status}.");

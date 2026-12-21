@@ -228,7 +228,7 @@
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const deleteModalEl = document.getElementById('deleteRankModal');
-    const deleteModal = deleteModalEl ? new bootstrap.Modal(deleteModalEl) : null;
+    const deleteModal = (deleteModalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(deleteModalEl) : null;
     const deleteForm = document.getElementById('deleteRankForm');
     const deleteName = document.getElementById('deleteModalRankName');
     const deleteCode = document.getElementById('deleteModalRankCode');

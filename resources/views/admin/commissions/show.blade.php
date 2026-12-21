@@ -5,8 +5,30 @@
 @section('content')
 <div class="page-header">
     <div>
-        <div class="d-flex align-items-center gap-3">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
             <h1 class="page-title mb-0">{{ $commission->commission_number }}</h1>
+            @if($commission->isGap())
+                <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="font-size:0.75rem; border-radius:6px; padding:4px 10px;">
+                    <i class="bi bi-layers-half me-1"></i>Gap Commission
+                </span>
+            @elseif($commission->is_override)
+                <span class="badge pill-override" style="font-size:0.75rem; border-radius:6px; padding:4px 10px;">
+                    <i class="bi bi-diagram-3-fill me-1"></i>Hierarchy Override
+                </span>
+            @else
+                <span class="badge pill-direct" style="font-size:0.75rem; border-radius:6px; padding:4px 10px;">
+                    <i class="bi bi-person-check-fill me-1"></i>Direct Commission
+                </span>
+            @endif
+            @if($commission->isSpot())
+                <span class="badge pill-spot" style="font-size:0.75rem; border-radius:6px; padding:4px 10px;">
+                    <i class="bi bi-lightning-charge-fill me-1"></i>Spot Commission
+                </span>
+            @else
+                <span class="badge pill-regular" style="font-size:0.75rem; border-radius:6px; padding:4px 10px;">
+                    <i class="bi bi-cash-stack me-1"></i>Regular Commission
+                </span>
+            @endif
             @php $st = strtoupper((string) $commission->status); @endphp
             @if($st === 'PENDING')
                 <span class="badge-pending fs-6">PENDING</span>
@@ -29,7 +51,7 @@
             <i class="bi bi-arrow-left me-1"></i> Back to List
         </a>
 
-        @if(!auth()->user()->isAgent())
+        @if(auth()->check() && (auth()->user()->isAdmin() || (!auth()->user()->isAgent() && auth()->user()->hasPermission('approve-commissions'))))
             @if($commission->canBeApproved())
                 <form action="{{ route('admin.commissions.approve', $commission) }}" method="POST" class="d-inline"
                       data-confirm="Approve this commission for ₹{{ number_format($commission->calculated_amount, 2) }}?"
@@ -172,7 +194,7 @@
                 <div class="row g-3 p-3 mb-0" style="background:var(--surface-subtle); border:1px solid var(--border-color);">
                     <div class="col-md-3">
                         <div class="text-muted small">Calculation Basis</div>
-                        <div class="fw-bold">{{ str_replace('_', ' ', $commission->rule->calculation_basis ?? 'COLLECTION AMOUNT') }}</div>
+                        <div class="fw-bold">{{ str_replace('_', ' ', $commission->rule->calculation_basis ?? ($commission->deposit_collection_id ? 'COLLECTION AMOUNT' : 'DEPOSIT PRINCIPAL')) }}</div>
                     </div>
                     <div class="col-md-3">
                         <div class="text-muted small">Base Amount</div>
@@ -193,8 +215,197 @@
                         <div class="fw-bold fs-4 text-success">₹{{ number_format($commission->calculated_amount, 2) }}</div>
                     </div>
                 </div>
+
+                {{-- Gap & Hierarchy Allocation Details --}}
+                <div class="row g-3 mt-1 pt-3 border-top small">
+                    <div class="col-md-3">
+                        <div class="text-muted">Allocation Type</div>
+                        <div class="mt-1">
+                            <span class="{{ $commission->getAllocationTypeBadgeClass() }}">{{ $commission->getAllocationTypeLabel() }}</span>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="text-muted">Originating Member</div>
+                        <div class="fw-semibold text-dark mt-1">
+                            {{ $commission->sourceAgent?->name ?? $commission->agent?->name ?? 'N/A' }}
+                            @if($commission->sourceAgent?->member_code)
+                                <span class="text-muted font-monospace d-block" style="font-size:0.72rem;">{{ $commission->sourceAgent->member_code }}</span>
+                            @endif
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="text-muted">Original Commission Rank</div>
+                        <div class="fw-semibold text-dark mt-1">{{ $commission->getOriginalRankDisplay() }}</div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="text-muted">Recipient Rank</div>
+                        <div class="fw-semibold text-dark mt-1">
+                            @if($commission->recipient_rank_level)
+                                Rank {{ $commission->recipient_rank_level }}
+                                @if($commission->recipient_rank_name) ({{ $commission->recipient_rank_name }}) @endif
+                            @else
+                                {{ $commission->agent?->rank?->name ?? '—' }}
+                            @endif
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="text-muted">Transaction Date</div>
+                        <div class="fw-semibold text-dark mt-1">
+                            {{ $commission->transaction_date ? $commission->transaction_date->format('d M Y') : $commission->created_at->format('d M Y') }}
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="text-muted">Missing Ranks</div>
+                        <div class="fw-semibold {{ $commission->isGap() ? 'text-warning-emphasis' : 'text-muted' }} mt-1">
+                            {{ $commission->getMissingRanksSummary() }}
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="text-muted">Allocation Reason</div>
+                        <div class="text-dark mt-1">{{ $commission->allocation_reason ?? 'Standard commission calculation based on configured rank rules.' }}</div>
+                    </div>
+                </div>
+
+                @if($commission->isGap() && is_array($commission->missing_ranks) && count($commission->missing_ranks) > 0)
+                @php
+                    $showGapSummary = $commission->getGapComponentSummary();
+                @endphp
+                <div class="mt-3 pt-3 border-top">
+                    <h6 class="fw-bold small text-uppercase text-muted mb-2">
+                        <i class="bi bi-layers-half me-1 text-warning"></i>
+                        {{ $showGapSummary['has_own'] ? 'Combined Super Admin Own Rank + Missing Rank Breakdown' : 'Missing Rank Breakdown Covered by This Gap Commission' }}
+                    </h6>
+                    <div class="table-responsive border rounded">
+                        <table class="table table-sm mb-0 align-middle">
+                            <thead class="table-light small">
+                                <tr>
+                                    <th>Rank Component</th>
+                                    <th class="text-end">Configured Rate</th>
+                                    <th class="text-end">Allocated Amount (₹)</th>
+                                    <th>Reason</th>
+                                </tr>
+                            </thead>
+                            <tbody class="small">
+                                @foreach($commission->missing_ranks as $mr)
+                                <tr>
+                                    <td class="fw-semibold">Rank {{ $mr['rank_level'] ?? '?' }} — {{ $mr['rank_name'] ?? 'Rank' }}</td>
+                                    <td class="text-end font-monospace">{{ number_format((float) ($mr['rate'] ?? 0), 3) }}%</td>
+                                    <td class="text-end font-monospace fw-semibold text-success">₹{{ number_format((float) ($mr['amount'] ?? 0), 2) }}</td>
+                                    <td class="text-muted">{{ $mr['reason'] ?? 'Vacant rank collected by next eligible higher-ranking member.' }}</td>
+                                </tr>
+                                @endforeach
+                                @if($showGapSummary['has_own'])
+                                <tr class="table-light">
+                                    <td class="fw-semibold">
+                                        Rank {{ $showGapSummary['own_rank_level'] }} — {{ $showGapSummary['own_rank_name'] }}
+                                        <span class="badge pill-dd ms-1" style="font-size: 0.65rem;">Super Admin Own</span>
+                                    </td>
+                                    <td class="text-end font-monospace">{{ number_format($showGapSummary['own_rate'], 3) }}%</td>
+                                    <td class="text-end font-monospace fw-semibold text-success">₹{{ number_format($showGapSummary['own_amount'], 2) }}</td>
+                                    <td class="text-muted">Super Admin apex rank commission combined into this ledger record.</td>
+                                </tr>
+                                @endif
+                            </tbody>
+                            @if($showGapSummary['has_own'])
+                            <tfoot class="table-light small fw-bold">
+                                <tr>
+                                    <td>Combined Total ({{ $commission->getOriginalRankDisplay() }})</td>
+                                    <td class="text-end font-monospace">{{ number_format((float) $commission->rate, 3) }}%</td>
+                                    <td class="text-end font-monospace text-success">₹{{ number_format((float) $commission->calculated_amount, 2) }}</td>
+                                    <td class="text-muted fw-normal">Single combined payout for Super Admin</td>
+                                </tr>
+                            </tfoot>
+                            @endif
+                        </table>
+                    </div>
+                </div>
+                @endif
             </div>
         </div>
+
+        @if(isset($transactionBreakdown) && ($transactionBreakdown['rank_allocations']->isNotEmpty() || $transactionBreakdown['commissions']->count() > 1))
+        <!-- Full Transaction Commission Distribution Breakdown -->
+        <div class="card mb-4">
+            <div class="card-header bg-transparent py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <h5 class="card-title mb-0">
+                    <i class="bi bi-diagram-3 me-2" style="color:var(--color-primary);"></i>Transaction Distribution Breakdown
+                </h5>
+                <div class="d-flex flex-wrap gap-2 small">
+                    <span class="badge bg-success-subtle text-success border border-success-subtle">Direct: ₹{{ number_format($transactionBreakdown['direct_total'], 2) }}</span>
+                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle">Override: ₹{{ number_format($transactionBreakdown['override_total'], 2) }}</span>
+                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Gap: ₹{{ number_format($transactionBreakdown['gap_total'], 2) }}</span>
+                    <span class="badge bg-dark text-white">Total: ₹{{ number_format($transactionBreakdown['grand_total'], 2) }}</span>
+                </div>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0 align-middle">
+                        <thead class="table-light small">
+                            <tr>
+                                <th class="ps-3">Original Rank</th>
+                                <th>Recipient</th>
+                                <th>Recipient Rank</th>
+                                <th>Type</th>
+                                <th class="text-end">Rate</th>
+                                <th class="text-end">Allocated (₹)</th>
+                                <th class="text-center">Status</th>
+                                <th class="pe-3">Allocation Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody class="small">
+                            @forelse($transactionBreakdown['rank_allocations'] as $alloc)
+                            <tr class="{{ $alloc->status === 'REVERSED' ? 'opacity-50' : '' }} {{ (int) $alloc->commission_ledger_id === (int) $commission->id ? 'table-active' : '' }}">
+                                <td class="ps-3 fw-semibold">
+                                    Rank {{ $alloc->original_rank_level }} — {{ $alloc->original_rank_name }}
+                                </td>
+                                <td>
+                                    @if($alloc->commission)
+                                        <a href="{{ route('admin.commissions.show', $alloc->commission) }}" class="text-decoration-none fw-medium">
+                                            {{ $alloc->recipientAgent?->name ?? 'N/A' }}
+                                        </a>
+                                    @else
+                                        {{ $alloc->recipientAgent?->name ?? 'N/A' }}
+                                    @endif
+                                </td>
+                                <td>Rank {{ $alloc->recipient_rank_level }} — {{ $alloc->recipient_rank_name }}</td>
+                                <td>
+                                    @if($alloc->is_gap)
+                                        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">GAP</span>
+                                    @elseif((int) $alloc->recipient_agent_id === (int) $alloc->originating_agent_id)
+                                        <span class="badge pill-direct">DIRECT</span>
+                                    @else
+                                        <span class="badge pill-override">OVERRIDE</span>
+                                    @endif
+                                </td>
+                                <td class="text-end font-monospace">{{ number_format((float) $alloc->rate, 3) }}%</td>
+                                <td class="text-end font-monospace fw-bold {{ $alloc->status === 'REVERSED' ? 'text-decoration-line-through text-muted' : 'text-success' }}">
+                                    ₹{{ number_format((float) $alloc->allocated_amount, 2) }}
+                                </td>
+                                <td class="text-center">
+                                    <span class="badge {{ $alloc->status === 'REVERSED' ? 'bg-danger-subtle text-danger' : 'bg-success-subtle text-success' }}">{{ $alloc->status }}</span>
+                                </td>
+                                <td class="pe-3 text-muted">{{ $alloc->allocation_reason ?: '—' }}</td>
+                            </tr>
+                            @empty
+                                @foreach($transactionBreakdown['commissions'] as $sib)
+                                <tr class="{{ (int) $sib->id === (int) $commission->id ? 'table-active' : '' }}">
+                                    <td class="ps-3">{{ $sib->getOriginalRankDisplay() }}</td>
+                                    <td><a href="{{ route('admin.commissions.show', $sib) }}" class="text-decoration-none">{{ $sib->agent?->name ?? 'N/A' }}</a></td>
+                                    <td>{{ $sib->recipient_rank_name ?? $sib->agent?->rank?->name ?? '—' }}</td>
+                                    <td><span class="{{ $sib->getAllocationTypeBadgeClass() }}">{{ $sib->getAllocationTypeLabel() }}</span></td>
+                                    <td class="text-end font-monospace">{{ number_format((float) $sib->rate, 2) }}%</td>
+                                    <td class="text-end font-monospace fw-bold text-success">₹{{ number_format((float) $sib->calculated_amount, 2) }}</td>
+                                    <td class="text-center"><span class="{{ $sib->getStatusBadgeClass() }}">{{ $sib->status }}</span></td>
+                                    <td class="pe-3 text-muted">{{ $sib->allocation_reason ?: '—' }}</td>
+                                </tr>
+                                @endforeach
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        @endif
 
         <!-- Traceability: Source Collection & Deposit Card -->
         <div class="card mb-4">
@@ -230,10 +441,24 @@
                             @else
                             <tr>
                                 <th style="width:220px;" class="text-muted">Source Collection:</th>
-                                <td class="text-muted italic">Legacy / Direct Deposit Record</td>
+                                <td class="text-muted fst-italic">Legacy / Direct Deposit Record</td>
                             </tr>
                             @endif
 
+                            <tr>
+                                <th class="text-muted">Source Lead:</th>
+                                <td>
+                                    @php $resolvedLead = $commission->lead ?? $commission->deposit?->lead; @endphp
+                                    @if($resolvedLead)
+                                        <a href="{{ route('admin.leads.show', $resolvedLead) }}" class="fw-bold text-decoration-none" style="color:var(--color-primary);">
+                                            Lead #{{ $resolvedLead->id }} — {{ $resolvedLead->name }}
+                                        </a>
+                                        <span class="ms-2 badge bg-light text-dark border">{{ $resolvedLead->status }}</span>
+                                    @else
+                                        <span class="text-muted">—</span>
+                                    @endif
+                                </td>
+                            </tr>
                             <tr>
                                 <th class="text-muted">Deposit Account:</th>
                                 <td>
@@ -248,11 +473,19 @@
                                 </td>
                             </tr>
                             @if($commission->deposit && $commission->payout_year)
+                            @php
+                                $showSched = \App\Services\CommissionService::describeScheduleEntry($commission, $commission->deposit);
+                            @endphp
                             <tr>
-                                <th class="text-muted">Tenure Payout Year:</th>
+                                <th class="text-muted">Tenure Payout Schedule:</th>
                                 <td>
                                     <span class="badge bg-primary text-white">Year {{ $commission->payout_year }}</span>
-                                    <span class="text-muted ms-2">(of {{ $commission->deposit->getTenureInYears() }} Year Tenure)</span>
+                                    @if($showSched['month_number'] !== null)
+                                        <span class="badge bg-dark text-white ms-1">Month {{ $showSched['month_number'] }} &bull; {{ $showSched['period_label'] }}</span>
+                                    @else
+                                        <span class="badge bg-light text-dark border ms-1">{{ $showSched['short_label'] }}</span>
+                                    @endif
+                                    <span class="text-muted ms-2">(of {{ $commission->deposit->getFormattedTenure() }} Tenure)</span>
                                 </td>
                             </tr>
                             @endif
@@ -260,8 +493,8 @@
                                 <th class="text-muted">Customer:</th>
                                 <td>
                                     <strong>{{ $commission->customer->name ?? 'N/A' }}</strong>
-                                    @if($commission->customer && $commission->customer->phone)
-                                        <span class="text-muted ms-2">({{ $commission->customer->phone }})</span>
+                                    @if($commission->customer && $commission->customer->mobile)
+                                        <span class="text-muted ms-2 font-monospace">({{ $commission->customer->mobile }})</span>
                                     @endif
                                 </td>
                             </tr>
@@ -367,7 +600,7 @@
                     </div>
                     <div class="d-flex justify-content-between py-1 small">
                         <span class="text-muted">Rule Status:</span>
-                        <span class="badge-active">{{ $commission->rule->status }}</span>
+                        <span class="{{ strtoupper((string) $commission->rule->status) === 'ACTIVE' ? 'badge-active' : 'badge-inactive' }}">{{ $commission->rule->status }}</span>
                     </div>
                 @else
                     <div class="text-muted small">Standard Default Commission Calculation</div>
@@ -417,7 +650,7 @@
 </div>
 
 <!-- Modal for Rejection -->
-@if($commission->canBeApproved())
+@if($commission->canBeRejected() && auth()->check() && (auth()->user()->isAdmin() || (!auth()->user()->isAgent() && auth()->user()->hasPermission('approve-commissions'))))
 <div class="modal fade" id="rejectModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog">
         <div class="modal-content">

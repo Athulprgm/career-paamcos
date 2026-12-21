@@ -476,21 +476,57 @@
                             $seniorTotal = $applicableRate + $seniorExtra;
 
                             $eligibleComms = $scheme->rankCommissions->where('is_eligible', true);
-                            $hasCommissionRules = $scheme->rankCommissions->isNotEmpty();
-                            $eligibleRanksCount = $eligibleComms->pluck('rank_id')->unique()->count();
-                            $activePayoutYears = $eligibleComms
-                                ->pluck('payout_year')
-                                ->map(fn($y) => (int)($y ?: 1))
+                            $activeDynRules = $scheme->schemeCommissionRules->where('is_active', true);
+                            $hasCommissionRules = $scheme->rankCommissions->isNotEmpty() || $activeDynRules->isNotEmpty();
+
+                            $eligibleRankIds = $eligibleComms->pluck('rank_id')
+                                ->merge($activeDynRules->pluck('rank_id'))
+                                ->unique();
+                            $eligibleRanksCount = $eligibleRankIds->count();
+
+                            $activePayoutYears = $eligibleComms->pluck('payout_year')
+                                ->merge($activeDynRules->pluck('year_number'))
+                                ->map(fn ($y) => (int) ($y ?: 1))
                                 ->unique()
                                 ->sort()
                                 ->values();
                             $yearCount = $activePayoutYears->count();
                             $primaryYear = $activePayoutYears->first() ?? max(1, $scheme->getTenureInYears());
-                            $primaryYearCommission = (float) $eligibleComms
-                                ->filter(fn($rc) => (int)($rc->payout_year ?: 1) === (int) $primaryYear)
-                                ->sum('commission_percentage');
+
+                            $yr1SpotPool = (float) $activeDynRules
+                                ->filter(fn ($sr) => (int) ($sr->year_number ?: 1) === 1)
+                                ->sum('spot_commission_rate');
+                            $totalRegularPool = (float) $activeDynRules->sum('regular_commission_rate');
+                            $hasDynamicRules = $activeDynRules->isNotEmpty();
+                            $hasSpotRates = $yr1SpotPool > 0;
+                            $hasRegularRates = $hasDynamicRules
+                                ? ($totalRegularPool > 0)
+                                : ($eligibleComms->sum('commission_percentage') > 0);
+
+                            $primaryDynRows = $activeDynRules->filter(fn ($sr) => (int) ($sr->year_number ?: 1) === (int) $primaryYear);
+                            $primaryYearCommission = $primaryDynRows->isNotEmpty()
+                                ? (float) $primaryDynRows->sum(fn ($sr) => (float) $sr->regular_commission_rate > 0 ? (float) $sr->regular_commission_rate : ((int) $primaryYear === 1 ? (float) $sr->spot_commission_rate : 0.0))
+                                : (float) $eligibleComms
+                                    ->filter(fn ($rc) => (int) ($rc->payout_year ?: 1) === (int) $primaryYear)
+                                    ->sum('commission_percentage');
+
                             $totalCommission = (float) $scheme->total_commission_percentage;
                             $isConfigured = $hasCommissionRules || $totalCommission > 0;
+
+                            $isDirectRank = fn ($rank) => (int) ($rank?->level ?? $rank?->sort_order ?? 0) === 1 || strtoupper((string) ($rank?->code ?? '')) === 'FACILITATOR';
+                            $isDdRank = fn ($rank) => (int) ($rank?->level ?? $rank?->sort_order ?? 0) === 12 || strtoupper((string) ($rank?->code ?? '')) === 'DEPUTY_DIRECTOR';
+
+                            $directDyn = $activeDynRules->first(fn ($sr) => $isDirectRank($sr->rank));
+                            $directAgentComm = $eligibleComms->first(fn ($rc) => $isDirectRank($rc->rank));
+                            $directAgentRate = $directDyn
+                                ? ((float) $directDyn->regular_commission_rate > 0 ? (float) $directDyn->regular_commission_rate : (float) $directDyn->spot_commission_rate)
+                                : ($directAgentComm ? (float) $directAgentComm->commission_percentage : null);
+
+                            $ddDyn = $activeDynRules->first(fn ($sr) => $isDdRank($sr->rank));
+                            $ddComm = $eligibleComms->first(fn ($rc) => $isDdRank($rc->rank));
+                            $ddRate = $ddDyn
+                                ? ((float) $ddDyn->regular_commission_rate > 0 ? (float) $ddDyn->regular_commission_rate : (float) $ddDyn->spot_commission_rate)
+                                : ($ddComm ? (float) $ddComm->commission_percentage : null);
                         @endphp
                         <tr>
                             <td class="ps-3 text-muted small num-tabular">{{ $schemes->firstItem() + $loop->index }}</td>
@@ -579,22 +615,51 @@
                                         </span>
                                     </div>
                                 @else
-                                    <div class="d-flex flex-column">
-                                        <div class="d-flex align-items-baseline gap-1">
+                                    <div class="d-flex flex-column gap-1">
+                                        <div class="d-flex align-items-center gap-1 flex-wrap">
                                             <span class="fw-bold text-success font-monospace num-tabular" style="font-size: 0.94rem;">
                                                 {{ number_format($totalCommission, 2) }}%
                                             </span>
                                             <span class="text-muted small" style="font-size: 0.72rem;">Pool</span>
+                                            @if($hasSpotRates)
+                                                <span class="badge pill-spot" style="font-size: 0.62rem;">Spot (Yr 1)</span>
+                                            @endif
+                                            @if($hasRegularRates && ! ($hasDynamicRules && ! $hasSpotRates && (int) $primaryYear === 1))
+                                                <span class="badge pill-regular" style="font-size: 0.62rem;">Regular (Yr {{ $primaryYear }})</span>
+                                            @elseif(! $hasSpotRates && (int) $primaryYear === 1)
+                                                <span class="badge pill-regular" style="font-size: 0.62rem;">Regular (Yr 1)</span>
+                                            @elseif(! $hasDynamicRules && (int) $primaryYear > 1)
+                                                <span class="badge pill-regular" style="font-size: 0.62rem;">Regular (Yr {{ $primaryYear }})</span>
+                                            @endif
+                                        </div>
+                                        <div class="d-flex align-items-center gap-1 flex-wrap" style="font-size: 0.72rem;">
+                                            @if($directAgentRate !== null)
+                                                <span class="badge bg-light text-dark border px-2 py-1" title="Direct Sourcing Agent Commission">
+                                                    <i class="bi bi-person me-1"></i>Agent: {{ number_format($directAgentRate, 2) }}%
+                                                </span>
+                                            @endif
+                                            @if($ddRate !== null && $ddRate > 0)
+                                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle px-2 py-1" title="Deputy Director (Super Admin Apex) Commission">
+                                                    <i class="bi bi-crown me-1"></i>DD: {{ number_format($ddRate, 2) }}%
+                                                </span>
+                                            @elseif($ddRate !== null)
+                                                <span class="badge bg-secondary-subtle text-muted border px-2 py-1" title="Deputy Director Commission Not Allotted">
+                                                    DD: 0.00%
+                                                </span>
+                                            @endif
                                         </div>
                                         @if($yearCount > 1)
-                                            <span class="text-muted" style="font-size: 0.73rem; line-height: 1.3;">
+                                            <span class="text-muted" style="font-size: 0.7rem; line-height: 1.2;">
                                                 Yr {{ $primaryYear }}: {{ number_format($primaryYearCommission, 2) }}% &bull; {{ $yearCount }} yrs &bull; {{ $eligibleRanksCount }}/{{ $totalRanksCount }} ranks
                                             </span>
                                         @else
-                                            <span class="text-muted" style="font-size: 0.73rem; line-height: 1.3;">
+                                            <span class="text-muted" style="font-size: 0.7rem; line-height: 1.2;">
                                                 Year {{ $primaryYear }} &bull; {{ $eligibleRanksCount }}/{{ $totalRanksCount }} {{ Str::plural('rank', $eligibleRanksCount) }}
                                             </span>
                                         @endif
+                                        <span class="text-muted" style="font-size: 0.68rem; line-height: 1.2;">
+                                            Payout: <strong class="text-dark">{{ $scheme->getCommissionPayoutFrequency()->label() }}</strong>
+                                        </span>
                                     </div>
                                 @endif
                             </td>
@@ -733,7 +798,7 @@
 document.addEventListener('DOMContentLoaded', function() {
     // Delete Scheme Modal Logic
     const deleteModalEl = document.getElementById('deleteSchemeModal');
-    const deleteModal = deleteModalEl ? new bootstrap.Modal(deleteModalEl) : null;
+    const deleteModal = (deleteModalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(deleteModalEl) : null;
     const deleteForm = document.getElementById('deleteSchemeForm');
     const deleteName = document.getElementById('deleteModalSchemeName');
     const deleteCode = document.getElementById('deleteModalSchemeCode');

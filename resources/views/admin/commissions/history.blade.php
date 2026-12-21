@@ -85,6 +85,17 @@
                 </select>
             </div>
 
+            <!-- Allocation Type filter -->
+            <div style="min-width:165px;">
+                <label class="form-label text-muted small mb-1">Allocation Type</label>
+                <select name="allocation_type" class="form-select form-select-sm">
+                    <option value="">All Allocations</option>
+                    <option value="direct" {{ request('allocation_type') === 'direct' ? 'selected' : '' }}>Direct Commission</option>
+                    <option value="override" {{ request('allocation_type') === 'override' ? 'selected' : '' }}>Hierarchy Override</option>
+                    <option value="gap" {{ request('allocation_type') === 'gap' ? 'selected' : '' }}>Gap Commission</option>
+                </select>
+            </div>
+
             <!-- Action buttons -->
             <div class="d-flex gap-1 align-self-end">
                 <button type="submit" class="btn btn-dark btn-sm">
@@ -125,14 +136,32 @@
                             <div class="small text-muted">Period: {{ $comm->period }}</div>
                         </td>
                         <td>
-                            <div class="fw-semibold">{{ $comm->agent->name ?? 'N/A' }}</div>
-                            <div class="small text-muted">{{ $comm->branch->name ?? 'N/A' }}</div>
+                            <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
+                                <span class="{{ $comm->getAllocationTypeBadgeClass() }}" style="font-size:0.64rem;">{{ $comm->isGap() ? 'GAP' : ($comm->is_override ? 'OVERRIDE' : 'DIRECT') }}</span>
+                                <span class="fw-semibold">{{ $comm->agent->name ?? 'N/A' }}</span>
+                            </div>
+                            <div class="small text-muted">
+                                {{ $comm->branch->name ?? 'N/A' }}
+                                @if($comm->recipient_rank_level) &bull; Rank {{ $comm->recipient_rank_level }} @endif
+                            </div>
+                            @if($comm->sourceAgent && (int) $comm->source_agent_id !== (int) $comm->agent_id)
+                                <div class="small text-muted">From: {{ $comm->sourceAgent->name }}</div>
+                            @endif
                         </td>
                         <td>
                             @if($comm->collection)
                                 <div class="small fw-semibold">Coll: {{ $comm->collection->collection_number }}</div>
                             @endif
-                            <div class="small text-muted">Dep: {{ $comm->deposit->deposit_number ?? 'N/A' }}</div>
+                            <div class="small text-muted">
+                                Dep: {{ $comm->deposit->deposit_number ?? 'N/A' }}
+                                @if($comm->lead_id) &bull; Lead #{{ $comm->lead_id }} @endif
+                            </div>
+                            @if($comm->isGap())
+                                <div class="small text-warning-emphasis">Missing: {{ $comm->getMissingRanksSummary() }}</div>
+                            @endif
+                            @if($comm->transaction_date)
+                                <div class="small text-muted">Tx: {{ $comm->transaction_date->format('d M Y') }}</div>
+                            @endif
                         </td>
                         <td class="text-end text-success fw-bold">
                             ₹{{ number_format($comm->calculated_amount, 2) }}
@@ -179,9 +208,7 @@
                             @endif
                         </td>
                         <td class="text-center">
-                            <a href="{{ route('admin.commissions.show', $comm) }}" class="btn btn-outline-dark btn-sm py-1 px-2" title="View Full Details & Audit">
-                                <i class="bi bi-eye"></i>
-                            </a>
+                            @include('partials.commission-action-buttons', ['commission' => $comm])
                         </td>
                     </tr>
                     @empty
@@ -207,4 +234,6 @@
     </div>
     @endif
 </div>
+
+@include('partials.commission-reject-modal')
 @endsection

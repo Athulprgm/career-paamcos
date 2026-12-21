@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Mail\AccountWelcomeMail;
 use App\Mail\TestEmail;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Mail;
@@ -14,7 +15,7 @@ class SendTestMailCommand extends Command
      *
      * @var string
      */
-    protected $signature = 'mail:test {to? : The email address to send the test email to}';
+    protected $signature = 'mail:test {to? : The email address to send the test email to} {--agent : Send the official Agent Welcome email template}';
 
     /**
      * The console command description.
@@ -42,13 +43,29 @@ class SendTestMailCommand extends Command
         $this->line('Port: '.config('mail.mailers.smtp.port'));
         $this->line('Username: '.(config('mail.mailers.smtp.username') ?? '(not set)'));
         $this->line('From: '.config('mail.from.name').' <'.config('mail.from.address').'>');
-        $this->line('Sending test email to: '.$recipient);
+        $this->line('Sending email to: '.$recipient);
 
         try {
-            Mail::to($recipient)->send(new TestEmail('Manual delivery test initiated via Artisan console.'));
+            if ($this->option('agent')) {
+                Mail::to($recipient)->send(new AccountWelcomeMail(
+                    recipientName: 'Rahul Menon',
+                    accountType: 'Agent',
+                    loginEmail: $recipient,
+                    rawPassword: 'Mc#4821xQ',
+                    loginUrl: route('agent.login'),
+                    identifier: 'AGT 2026 00147',
+                    branchName: null,
+                    roleOrRank: 'Associate'
+                ));
 
-            $this->newLine();
-            $this->info('✓ Test email successfully dispatched to: '.$recipient);
+                $this->newLine();
+                $this->info('✓ Official Agent Welcome email successfully dispatched to: '.$recipient);
+            } else {
+                Mail::to($recipient)->send(new TestEmail('Manual delivery test initiated via Artisan console.'));
+
+                $this->newLine();
+                $this->info('✓ Test email successfully dispatched to: '.$recipient);
+            }
 
             return self::SUCCESS;
         } catch (Throwable $e) {

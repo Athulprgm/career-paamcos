@@ -13,6 +13,9 @@
             <i class="bi bi-bell-fill me-1 text-warning"></i>
             {{ $counts['total'] }} Actionable Items
         </span>
+        <button type="button" class="btn btn-outline-success btn-sm flex-grow-1 flex-sm-grow-0 text-center" onclick="markAllAgentNotificationsAsRead(event)">
+            <i class="bi bi-check2-all me-1"></i> Mark All Read
+        </button>
         <a href="{{ route('agent.dashboard') }}" class="btn btn-outline-dark btn-sm flex-grow-1 flex-sm-grow-0 text-center">
             <i class="bi bi-speedometer2 me-1"></i> Dashboard
         </a>
@@ -66,22 +69,63 @@
        class="btn btn-sm text-nowrap {{ $typeFilter === 'deposits' ? 'btn-dark' : 'btn-outline-dark' }}">
         <i class="bi bi-piggy-bank me-1 text-info"></i> Deposits ({{ $counts['deposits'] }})
     </a>
+    <a href="{{ route('agent.notifications', ['type' => 'shares']) }}"
+       class="btn btn-sm text-nowrap {{ $typeFilter === 'shares' ? 'btn-dark' : 'btn-outline-dark' }}">
+        <i class="bi bi-pie-chart me-1 text-success"></i> Shares ({{ $counts['shares'] ?? 0 }})
+    </a>
     <a href="{{ route('agent.notifications', ['type' => 'commissions']) }}"
        class="btn btn-sm text-nowrap {{ $typeFilter === 'commissions' ? 'btn-dark' : 'btn-outline-dark' }}">
-        <i class="bi bi-percent me-1 text-success"></i> Commissions ({{ $counts['commissions'] }})
+        <i class="bi bi-percent me-1 text-success"></i> Commissions ({{ $counts['commissions'] ?? 0 }})
+    </a>
+    <a href="{{ route('agent.notifications', ['type' => 'leads']) }}"
+       class="btn btn-sm text-nowrap {{ $typeFilter === 'leads' ? 'btn-dark' : 'btn-outline-dark' }}">
+        <i class="bi bi-person-check me-1 text-primary"></i> Leads ({{ $counts['leads'] ?? 0 }})
     </a>
     <a href="{{ route('agent.notifications', ['type' => 'career']) }}"
        class="btn btn-sm text-nowrap {{ $typeFilter === 'career' ? 'btn-dark' : 'btn-outline-dark' }}">
-        <i class="bi bi-award me-1 text-warning"></i> Career ({{ $counts['career'] }})
+        <i class="bi bi-award me-1 text-warning"></i> Career ({{ $counts['career'] ?? 0 }})
     </a>
     <a href="{{ route('agent.notifications', ['type' => 'notices']) }}"
        class="btn btn-sm text-nowrap {{ $typeFilter === 'notices' ? 'btn-dark' : 'btn-outline-dark' }}">
-        <i class="bi bi-megaphone me-1 text-secondary"></i> Announcements ({{ $counts['notices'] }})
+        <i class="bi bi-megaphone me-1 text-secondary"></i> Announcements ({{ $counts['notices'] ?? 0 }})
     </a>
 </div>
 
 {{-- ── Notification Data Tables (Synced Table Card Design) ──────────────── --}}
 <div class="row g-3">
+
+    {{-- Live Event Feed (Commissions, Lead Conversions, Career & Notices) --}}
+    @if(!empty($aggregatedNotifications))
+    <div class="col-12">
+        <div class="card mb-3">
+            <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span><i class="bi bi-bell-fill me-2 text-warning"></i>Recent Activity & Alerts</span>
+                <span class="badge bg-light text-dark border">{{ count($aggregatedNotifications) }} alerts</span>
+            </div>
+            <div class="list-group list-group-flush">
+                @foreach($aggregatedNotifications as $notif)
+                    <a href="{{ $notif['link'] ?? '#' }}"
+                       onclick="markSingleAgentNotifRead(event, {{ $notif['id'] }}, false)"
+                       class="list-group-item list-group-item-action d-flex align-items-start gap-3 py-3 {{ !($notif['is_read'] ?? false) ? 'bg-light-subtle' : '' }}">
+                        <div class="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0 bg-dark text-white" style="width:38px;height:38px;">
+                            <i class="bi {{ $notif['icon'] ?? 'bi-bell' }}"></i>
+                        </div>
+                        <div class="flex-grow-1 min-w-0">
+                            <div class="d-flex justify-content-between align-items-center gap-2">
+                                <div class="fw-semibold text-dark text-truncate">{{ $notif['title'] }}</div>
+                                <span class="text-muted small text-nowrap">{{ $notif['time_ago'] ?? '' }}</span>
+                            </div>
+                            <div class="text-muted small mt-1">{{ $notif['body'] ?? '' }}</div>
+                        </div>
+                        <span class="badge {{ $notif['badge_class'] ?? 'bg-secondary-subtle text-secondary' }} align-self-center">
+                            {{ $notif['status'] ?? 'INFO' }}
+                        </span>
+                    </a>
+                @endforeach
+            </div>
+        </div>
+    </div>
+    @endif
 
     {{-- 3. Deposit Updates --}}
     @if(in_array($typeFilter, ['all', 'deposits']) && $depositUpdates->isNotEmpty())
@@ -264,12 +308,14 @@
 
     {{-- Empty State --}}
     @php
-        $hasItems = match($typeFilter) {
-            'deposits' => $counts['deposits'] > 0,
-            'commissions' => $counts['commissions'] > 0,
-            'career' => $counts['career'] > 0,
-            'notices' => $counts['notices'] > 0,
-            default => ($counts['total'] > 0 || $counts['notices'] > 0),
+        $hasItems = !empty($aggregatedNotifications) || match($typeFilter) {
+            'deposits' => ($counts['deposits'] ?? 0) > 0,
+            'shares' => ($counts['shares'] ?? 0) > 0,
+            'commissions' => ($counts['commissions'] ?? 0) > 0,
+            'leads' => ($counts['leads'] ?? 0) > 0,
+            'career' => ($counts['career'] ?? 0) > 0,
+            'notices' => ($counts['notices'] ?? 0) > 0,
+            default => (($counts['total'] ?? 0) > 0 || ($counts['notices'] ?? 0) > 0),
         };
     @endphp
 

@@ -67,7 +67,10 @@
         width: 100% !important;
         min-height: 0 !important;
         height: auto !important;
+        display: block !important;
         overflow: visible !important;
+        overflow-x: visible !important;
+        overflow-y: visible !important;
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
     }
@@ -188,7 +191,8 @@
     .modal-backdrop,
     #loadingOverlay,
     .loading-overlay,
-    .dropdown-menu {
+    .dropdown-menu,
+    .content-wrapper > .alert:not(.print-keep) {
         display: none !important;
     }
 
@@ -207,6 +211,9 @@
         background-color: transparent !important;
         margin-bottom: 0 !important;
         padding: 0 !important;
+        overflow: visible !important;
+        height: auto !important;
+        display: block !important;
     }
 
     .card-header,
@@ -244,6 +251,9 @@
         padding: 0 !important;
         background: transparent !important;
         background-color: transparent !important;
+        overflow: visible !important;
+        height: auto !important;
+        display: block !important;
     }
 
     .card-footer,
@@ -410,6 +420,11 @@
         background-color: #ffffff !important;
     }
 
+    table.table.text-nowrap,
+    table.table.text-nowrap tbody td {
+        white-space: normal !important;
+    }
+
     table.table thead,
     html.dark table.table thead {
         display: table-header-group !important;
@@ -419,7 +434,7 @@
 
     table.table tfoot,
     html.dark table.table tfoot {
-        display: table-footer-group !important;
+        display: table-row-group !important;
         break-inside: avoid !important;
         page-break-inside: avoid !important;
     }
@@ -721,5 +736,125 @@
             wasDarkBeforePrint = false;
         }
     });
+
+    window.__reportPrintCache = window.__reportPrintCache || {};
+
+    function printReportWithHtml(html) {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const currentTables = Array.from(document.querySelectorAll('.table-responsive table.table'));
+        const fetchedTables = Array.from(doc.querySelectorAll('.table-responsive table.table'));
+
+        if (!currentTables.length || currentTables.length !== fetchedTables.length) {
+            window.print();
+            return;
+        }
+
+        const snapshots = [];
+        currentTables.forEach(function(table, index) {
+            const fetchedTable = fetchedTables[index];
+            const currentBody = table.tBodies && table.tBodies[0] ? table.tBodies[0] : null;
+            const fetchedBody = fetchedTable && fetchedTable.tBodies && fetchedTable.tBodies[0] ? fetchedTable.tBodies[0] : null;
+            const currentFoot = table.tFoot || null;
+            const fetchedFoot = fetchedTable ? fetchedTable.tFoot : null;
+
+            snapshots.push({
+                table: table,
+                tbody: currentBody,
+                origBodyHtml: currentBody ? currentBody.innerHTML : null,
+                tfoot: currentFoot,
+                origFootHtml: currentFoot ? currentFoot.innerHTML : null,
+            });
+
+            if (currentBody && fetchedBody) {
+                currentBody.innerHTML = fetchedBody.innerHTML;
+            }
+            if (currentFoot && fetchedFoot) {
+                currentFoot.innerHTML = fetchedFoot.innerHTML;
+            }
+
+            if (typeof window.refreshIcons === 'function') {
+                try {
+                    window.refreshIcons(table);
+                } catch (e) {}
+            }
+        });
+
+        const restoreTables = function() {
+            snapshots.forEach(function(item) {
+                if (item.tbody && item.origBodyHtml !== null) {
+                    item.tbody.innerHTML = item.origBodyHtml;
+                }
+                if (item.tfoot && item.origFootHtml !== null) {
+                    item.tfoot.innerHTML = item.origFootHtml;
+                }
+            });
+        };
+
+        window.addEventListener('afterprint', restoreTables, { once: true });
+
+        requestAnimationFrame(function() {
+            requestAnimationFrame(function() {
+                window.print();
+            });
+        });
+    }
+
+    window.printReportAllPages = async function(button) {
+        const hasPagination = Boolean(document.querySelector('.pagination'));
+        const currentUrl = new URL(window.location.href);
+
+        if (!hasPagination || currentUrl.searchParams.get('print') === '1') {
+            window.print();
+            return;
+        }
+
+        currentUrl.searchParams.delete('page');
+        currentUrl.searchParams.set('print', '1');
+        const printUrl = currentUrl.toString();
+
+        if (window.__reportPrintCache[printUrl]) {
+            printReportWithHtml(window.__reportPrintCache[printUrl]);
+            return;
+        }
+
+        const originalHtml = button ? button.innerHTML : '';
+        if (button) {
+            button.disabled = true;
+            button.setAttribute('aria-busy', 'true');
+            button.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span> Preparing PDF...';
+        }
+
+        try {
+            const response = await fetch(printUrl, {
+                credentials: 'same-origin',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'text/html',
+                },
+            });
+
+            if (!response.ok || (response.redirected && response.url.indexOf('/login') !== -1)) {
+                throw new Error('Failed to load all report pages.');
+            }
+
+            const html = await response.text();
+            window.__reportPrintCache[printUrl] = html;
+
+            if (button) {
+                button.disabled = false;
+                button.removeAttribute('aria-busy');
+                button.innerHTML = originalHtml;
+            }
+
+            printReportWithHtml(html);
+        } catch (error) {
+            if (button) {
+                button.disabled = false;
+                button.removeAttribute('aria-busy');
+                button.innerHTML = originalHtml;
+            }
+            window.print();
+        }
+    };
 })();
 </script>

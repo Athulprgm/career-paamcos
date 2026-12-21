@@ -14,11 +14,20 @@
             <i class="bi bi-percent me-1"></i> Deposit Commissions
         </a>
         @endif
-        <a href="{{ route('admin.commissions.pending') }}" class="btn btn-outline-dark btn-sm">
+        <a href="{{ route('admin.commissions.index') }}" class="btn btn-outline-dark btn-sm">
+            <i class="bi bi-list-check me-1"></i> All Commissions
+        </a>
+        <a href="{{ route('admin.commissions.pending') }}" class="btn btn-outline-warning btn-sm">
             <i class="bi bi-hourglass-split me-1"></i> Pending ({{ $pendingCount }})
+        </a>
+        <a href="{{ route('admin.commissions.approved') }}" class="btn btn-outline-primary btn-sm">
+            <i class="bi bi-check2-circle me-1"></i> Approved ({{ $approvedCount }})
         </a>
         <a href="{{ route('admin.commissions.payable') }}" class="btn btn-outline-success btn-sm">
             <i class="bi bi-wallet2 me-1"></i> Payable ({{ $payableCount }})
+        </a>
+        <a href="{{ route('admin.commissions.paid') }}" class="btn btn-outline-dark btn-sm">
+            <i class="bi bi-cash-coin me-1"></i> Paid ({{ $paidCount }})
         </a>
     </div>
 </div>
@@ -97,6 +106,17 @@
                 </select>
             </div>
 
+            <!-- Allocation Type filter -->
+            <div style="min-width:165px;">
+                <label class="form-label text-muted small mb-1">Allocation Type</label>
+                <select name="allocation_type" class="form-select form-select-sm">
+                    <option value="">All Allocations</option>
+                    <option value="direct" {{ request('allocation_type') === 'direct' ? 'selected' : '' }}>Direct Commission</option>
+                    <option value="override" {{ request('allocation_type') === 'override' ? 'selected' : '' }}>Hierarchy Override</option>
+                    <option value="gap" {{ request('allocation_type') === 'gap' ? 'selected' : '' }}>Gap Commission</option>
+                </select>
+            </div>
+
             <div class="d-flex gap-1 align-self-end">
                 <button type="submit" class="btn btn-dark btn-sm">
                     <i class="bi bi-funnel me-1"></i> Filter
@@ -112,59 +132,67 @@
 <!-- Real Database Metrics Grid -->
 <div class="row g-3 mb-4">
     <!-- 1. Pending -->
-    <div class="col-md-4 col-xl-2">
-        <div class="stat-card">
-            <div class="stat-icon grey" style="background:rgba(217, 119, 6, 0.12);color:#d97706;">
-                <i class="bi bi-hourglass-split"></i>
+    <div class="col-sm-6 col-md-4 col-xxl-2">
+        <a href="{{ route('admin.commissions.pending') }}" class="text-decoration-none text-reset d-block">
+            <div class="stat-card">
+                <div class="stat-icon grey" style="background:var(--status-pending-bg);color:var(--status-pending-text);">
+                    <i class="bi bi-hourglass-split"></i>
+                </div>
+                <div>
+                    <div class="stat-value text-warning">₹{{ number_format($pendingAmount, 2) }}</div>
+                    <div class="stat-label">Pending ({{ $pendingCount }})</div>
+                </div>
             </div>
-            <div>
-                <div class="stat-value text-warning">₹{{ number_format($pendingAmount, 2) }}</div>
-                <div class="stat-label">Pending ({{ $pendingCount }})</div>
-            </div>
-        </div>
+        </a>
     </div>
 
     <!-- 2. Approved -->
-    <div class="col-md-4 col-xl-2">
-        <div class="stat-card">
-            <div class="stat-icon dark">
-                <i class="bi bi-check2-circle"></i>
+    <div class="col-sm-6 col-md-4 col-xxl-2">
+        <a href="{{ route('admin.commissions.approved') }}" class="text-decoration-none text-reset d-block">
+            <div class="stat-card">
+                <div class="stat-icon dark">
+                    <i class="bi bi-check2-circle"></i>
+                </div>
+                <div>
+                    <div class="stat-value" style="color:var(--color-primary);">₹{{ number_format($approvedAmount, 2) }}</div>
+                    <div class="stat-label">Approved ({{ $approvedCount }})</div>
+                </div>
             </div>
-            <div>
-                <div class="stat-value" style="color:var(--color-primary);">₹{{ number_format($approvedAmount, 2) }}</div>
-                <div class="stat-label">Approved ({{ $approvedCount }})</div>
-            </div>
-        </div>
+        </a>
     </div>
 
     <!-- 3. Payable -->
-    <div class="col-md-4 col-xl-2">
-        <div class="stat-card">
-            <div class="stat-icon emerald">
-                <i class="bi bi-wallet2"></i>
+    <div class="col-sm-6 col-md-4 col-xxl-2">
+        <a href="{{ route('admin.commissions.payable') }}" class="text-decoration-none text-reset d-block">
+            <div class="stat-card">
+                <div class="stat-icon emerald">
+                    <i class="bi bi-wallet2"></i>
+                </div>
+                <div>
+                    <div class="stat-value text-success">₹{{ number_format($payableAmount, 2) }}</div>
+                    <div class="stat-label">Payable ({{ $payableCount }})</div>
+                </div>
             </div>
-            <div>
-                <div class="stat-value text-success">₹{{ number_format($payableAmount, 2) }}</div>
-                <div class="stat-label">Payable ({{ $payableCount }})</div>
-            </div>
-        </div>
+        </a>
     </div>
 
     <!-- 4. Paid -->
-    <div class="col-md-4 col-xl-2">
-        <div class="stat-card">
-            <div class="stat-icon teal">
-                <i class="bi bi-cash-coin"></i>
+    <div class="col-sm-6 col-md-4 col-xxl-2">
+        <a href="{{ route('admin.commissions.paid') }}" class="text-decoration-none text-reset d-block">
+            <div class="stat-card">
+                <div class="stat-icon teal">
+                    <i class="bi bi-cash-coin"></i>
+                </div>
+                <div>
+                    <div class="stat-value" style="color:var(--color-accent);">₹{{ number_format($paidAmount, 2) }}</div>
+                    <div class="stat-label">Paid ({{ $paidCount }})</div>
+                </div>
             </div>
-            <div>
-                <div class="stat-value" style="color:var(--color-accent);">₹{{ number_format($paidAmount, 2) }}</div>
-                <div class="stat-label">Paid ({{ $paidCount }})</div>
-            </div>
-        </div>
+        </a>
     </div>
 
     <!-- 5. Current Period (YYYY-MM) -->
-    <div class="col-md-4 col-xl-2">
+    <div class="col-sm-6 col-md-4 col-xxl-2">
         <div class="stat-card">
             <div class="stat-icon black">
                 <i class="bi bi-calendar-month"></i>
@@ -177,7 +205,7 @@
     </div>
 
     <!-- 6. Total Commission -->
-    <div class="col-md-4 col-xl-2">
+    <div class="col-sm-6 col-md-4 col-xxl-2">
         <div class="stat-card">
             <div class="stat-icon light">
                 <i class="bi bi-pie-chart"></i>
@@ -187,6 +215,43 @@
                 <div class="stat-label">Total Commission</div>
             </div>
         </div>
+    </div>
+</div>
+
+<!-- Direct vs Override vs Gap Breakdown Strip -->
+<div class="row g-3 mb-4">
+    <div class="col-md-4">
+        <a href="{{ route('admin.commissions.index', ['allocation_type' => 'direct']) }}" class="text-decoration-none text-reset d-block">
+            <div class="stat-card">
+                <div class="stat-icon emerald"><i class="bi bi-person-check-fill"></i></div>
+                <div>
+                    <div class="stat-value text-success">₹{{ number_format($directCommissionAmount ?? 0, 2) }}</div>
+                    <div class="stat-label">Direct Commission ({{ $directCommissionCount ?? 0 }})</div>
+                </div>
+            </div>
+        </a>
+    </div>
+    <div class="col-md-4">
+        <a href="{{ route('admin.commissions.index', ['allocation_type' => 'override']) }}" class="text-decoration-none text-reset d-block">
+            <div class="stat-card">
+                <div class="stat-icon dark"><i class="bi bi-diagram-3-fill"></i></div>
+                <div>
+                    <div class="stat-value text-primary">₹{{ number_format($overrideCommissionAmount ?? 0, 2) }}</div>
+                    <div class="stat-label">Hierarchy Override ({{ $overrideCommissionCount ?? 0 }})</div>
+                </div>
+            </div>
+        </a>
+    </div>
+    <div class="col-md-4">
+        <a href="{{ route('admin.commissions.index', ['allocation_type' => 'gap']) }}" class="text-decoration-none text-reset d-block">
+            <div class="stat-card">
+                <div class="stat-icon grey" style="background:var(--bs-warning-bg-subtle);color:var(--bs-warning-text-emphasis);"><i class="bi bi-layers-half"></i></div>
+                <div>
+                    <div class="stat-value text-warning-emphasis">₹{{ number_format($gapCommissionAmount ?? 0, 2) }}</div>
+                    <div class="stat-label">Gap Commission ({{ $gapCommissionCount ?? 0 }})</div>
+                </div>
+            </div>
+        </a>
     </div>
 </div>
 
@@ -226,12 +291,27 @@
                             <div class="small text-muted">Period: {{ $comm->period }}</div>
                         </td>
                         <td>
-                            <div class="fw-semibold">{{ $comm->agent->name ?? 'N/A' }}</div>
-                            <div class="small text-muted">{{ $comm->agent->member_code ?? $comm->agent->agent_id }}</div>
+                            <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
+                                <span class="{{ $comm->getAllocationTypeBadgeClass() }}" style="font-size:0.64rem;">{{ $comm->isGap() ? 'GAP' : ($comm->is_override ? 'OVERRIDE' : 'DIRECT') }}</span>
+                                <span class="fw-semibold">{{ $comm->agent->name ?? 'N/A' }}</span>
+                            </div>
+                            <div class="small text-muted">
+                                {{ $comm->agent->member_code ?? $comm->agent->agent_id }}
+                                @if($comm->recipient_rank_level) &bull; Rank {{ $comm->recipient_rank_level }} @endif
+                            </div>
+                            @if($comm->sourceAgent && (int) $comm->source_agent_id !== (int) $comm->agent_id)
+                                <div class="small text-muted">From: {{ $comm->sourceAgent->name }}</div>
+                            @endif
                         </td>
                         <td>
                             <div class="fw-semibold">{{ $comm->customer->name ?? 'N/A' }}</div>
-                            <div class="small text-muted">Dep #{{ $comm->deposit->deposit_number ?? '' }}</div>
+                            <div class="small text-muted">
+                                @if($comm->deposit) Dep #{{ $comm->deposit->deposit_number }} @endif
+                                @if($comm->lead_id) &bull; Lead #{{ $comm->lead_id }} @endif
+                            </div>
+                            @if($comm->isGap())
+                                <div class="small text-warning-emphasis">Missing: {{ $comm->getMissingRanksSummary() }}</div>
+                            @endif
                         </td>
                         <td>
                             <div class="fw-semibold">{{ $comm->rule->name ?? 'Standard Rule' }}</div>
@@ -259,9 +339,7 @@
                             @endif
                         </td>
                         <td class="text-center">
-                            <a href="{{ route('admin.commissions.show', $comm) }}" class="btn btn-outline-dark btn-sm py-1 px-2" title="View Details">
-                                <i class="bi bi-eye"></i>
-                            </a>
+                            @include('partials.commission-action-buttons', ['commission' => $comm])
                         </td>
                     </tr>
                     @empty
@@ -277,4 +355,6 @@
         </div>
     </div>
 </div>
+
+@include('partials.commission-reject-modal')
 @endsection

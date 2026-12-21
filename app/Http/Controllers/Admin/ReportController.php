@@ -12,6 +12,8 @@ use App\Models\User;
 use App\Services\ReportService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ReportController extends Controller
@@ -67,7 +69,7 @@ class ReportController extends Controller
             ? Branch::where('is_active', true)->orderBy('name')->get()
             : Branch::where('id', $restrictedBranchId)->get();
 
-        $agentQuery = Agent::whereIn('status', ['active', 'ACTIVE']);
+        $agentQuery = Agent::normalAgents()->whereIn('status', ['active', 'ACTIVE']);
         if ($restrictedBranchId !== null) {
             $agentQuery->where('branch_id', $restrictedBranchId);
         }
@@ -80,6 +82,32 @@ class ReportController extends Controller
         $careerLevels = CareerLevel::ordered()->get();
 
         return compact('branches', 'agents', 'schemes', 'careerLevels', 'restrictedBranchId', 'restrictedAgentId');
+    }
+
+    /**
+     * Wrap full result collections in a single-page paginator when rendering print-all views.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function prepareReportData(array $data, bool $isPrint): array
+    {
+        if ($isPrint && isset($data['records']) && $data['records'] instanceof Collection) {
+            $items = $data['records'];
+            $total = $items->count();
+            $data['records'] = new LengthAwarePaginator(
+                $items,
+                $total,
+                max(1, $total),
+                1,
+                [
+                    'path' => LengthAwarePaginator::resolveCurrentPath(),
+                    'query' => request()->query(),
+                ]
+            );
+        }
+
+        return $data;
     }
 
     /**
@@ -107,12 +135,17 @@ class ReportController extends Controller
         $filters = $request->only(['date_from', 'date_to', 'branch_id', 'agent_id', 'customer_id', 'deposit_scheme_id', 'status', 'search']);
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
+        $isPrint = $request->boolean('print');
 
-        $data = $this->reportService->getDepositReportData($filters, $restrictedBranchId, $restrictedAgentId);
+        $data = $this->prepareReportData(
+            $this->reportService->getDepositReportData($filters, $restrictedBranchId, $restrictedAgentId, 25, $isPrint),
+            $isPrint
+        );
         $options = $this->getFilterOptions();
 
         return view('admin.reports.deposits', array_merge($data, $options, [
             'filters' => $filters,
+            'isPrint' => $isPrint,
         ]));
     }
 
@@ -167,21 +200,26 @@ class ReportController extends Controller
      */
     public function commissions(Request $request)
     {
-        $filters = $request->only(['date_from', 'date_to', 'period', 'branch_id', 'agent_id', 'status', 'search']);
+        $filters = $request->only(['date_from', 'date_to', 'period', 'branch_id', 'agent_id', 'status', 'allocation_type', 'search']);
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
+        $isPrint = $request->boolean('print');
 
-        $data = $this->reportService->getCommissionReportData($filters, $restrictedBranchId, $restrictedAgentId);
+        $data = $this->prepareReportData(
+            $this->reportService->getCommissionReportData($filters, $restrictedBranchId, $restrictedAgentId, 25, $isPrint),
+            $isPrint
+        );
         $options = $this->getFilterOptions();
 
         return view('admin.reports.commissions', array_merge($data, $options, [
             'filters' => $filters,
+            'isPrint' => $isPrint,
         ]));
     }
 
     public function exportCommissions(Request $request): StreamedResponse
     {
-        $filters = $request->only(['date_from', 'date_to', 'period', 'branch_id', 'agent_id', 'status', 'search']);
+        $filters = $request->only(['date_from', 'date_to', 'period', 'branch_id', 'agent_id', 'status', 'allocation_type', 'search']);
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 
@@ -194,9 +232,16 @@ class ReportController extends Controller
             $handle = fopen('php://output', 'w');
             fputcsv($handle, [
                 'Commission Number',
-                'Agent Code',
-                'Agent Name',
+                'Allocation Type',
+                'Is Gap',
+                'Recipient Code',
+                'Recipient Name',
+                'Recipient Rank',
+                'Originating Member',
+                'Original Commission Rank',
+                'Missing Ranks',
                 'Customer Name',
+                'Source Lead ID',
                 'Deposit Number',
                 'Payout Year',
                 'Collection Number',
@@ -204,6 +249,8 @@ class ReportController extends Controller
                 'Rate (%)',
                 'Commission Amount (INR)',
                 'Period',
+                'Transaction Date',
+                'Allocation Reason',
                 'Status',
                 'Created Date',
             ]);
@@ -211,9 +258,16 @@ class ReportController extends Controller
             foreach ($records as $com) {
                 fputcsv($handle, [
                     $com->commission_number ?: $com->commission_id,
+                    $com->getAllocationTypeLabel(),
+                    $com->isGap() ? 'YES' : 'NO',
                     $com->agent?->agent_code ?? '-',
                     $com->agent?->name ?? '-',
+                    $com->recipient_rank_name ?? $com->agent?->rank?->name ?? '-',
+                    $com->sourceAgent?->name ?? $com->agent?->name ?? '-',
+                    $com->getOriginalRankDisplay(),
+                    $com->getMissingRanksSummary(),
                     $com->customer?->name ?? '-',
+                    $com->lead_id ?? '-',
                     $com->deposit?->deposit_number ?? '-',
                     $com->payout_year ? 'Year '.$com->payout_year : ($com->collection_id ? 'N/A' : 'Year 1'),
                     $com->collection?->collection_number ?? '-',
@@ -221,6 +275,8 @@ class ReportController extends Controller
                     number_format((float) ($com->commission_rate ?? $com->rate), 2, '.', ''),
                     number_format((float) $com->commission_amount, 2, '.', ''),
                     $com->period ?? '-',
+                    $com->transaction_date ? $com->transaction_date->format('Y-m-d') : ($com->created_at ? $com->created_at->format('Y-m-d') : '-'),
+                    $com->allocation_reason ?? '-',
                     $com->status,
                     $com->created_at ? $com->created_at->format('Y-m-d') : '-',
                 ]);
@@ -237,12 +293,17 @@ class ReportController extends Controller
         $filters = $request->only(['period', 'branch_id', 'agent_id', 'career_level_id', 'status', 'search']);
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
+        $isPrint = $request->boolean('print');
 
-        $data = $this->reportService->getAgentPerformanceReportData($filters, $restrictedBranchId, $restrictedAgentId);
+        $data = $this->prepareReportData(
+            $this->reportService->getAgentPerformanceReportData($filters, $restrictedBranchId, $restrictedAgentId, 25, $isPrint),
+            $isPrint
+        );
         $options = $this->getFilterOptions();
 
         return view('admin.reports.agents', array_merge($data, $options, [
             'filters' => $filters,
+            'isPrint' => $isPrint,
         ]));
     }
 
@@ -302,12 +363,17 @@ class ReportController extends Controller
         $filters = $request->only(['date_from', 'date_to', 'branch_id', 'agent_id', 'status', 'kyc_status', 'search']);
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
+        $isPrint = $request->boolean('print');
 
-        $data = $this->reportService->getCustomerReportData($filters, $restrictedBranchId, $restrictedAgentId);
+        $data = $this->prepareReportData(
+            $this->reportService->getCustomerReportData($filters, $restrictedBranchId, $restrictedAgentId, 25, $isPrint),
+            $isPrint
+        );
         $options = $this->getFilterOptions();
 
         return view('admin.reports.customers', array_merge($data, $options, [
             'filters' => $filters,
+            'isPrint' => $isPrint,
         ]));
     }
 
@@ -363,12 +429,17 @@ class ReportController extends Controller
         $filters = $request->only(['date_from', 'date_to', 'branch_id', 'agent_id', 'status']);
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
+        $isPrint = $request->boolean('print');
 
-        $data = $this->reportService->getCareerReportData($filters, $restrictedBranchId, $restrictedAgentId);
+        $data = $this->prepareReportData(
+            $this->reportService->getCareerReportData($filters, $restrictedBranchId, $restrictedAgentId, 25, $isPrint),
+            $isPrint
+        );
         $options = $this->getFilterOptions();
 
         return view('admin.reports.career', array_merge($data, $options, [
             'filters' => $filters,
+            'isPrint' => $isPrint,
         ]));
     }
 
@@ -428,8 +499,12 @@ class ReportController extends Controller
         $filters = $request->only(['date_from', 'date_to', 'user_id', 'event', 'auditable_type', 'search']);
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
+        $isPrint = $request->boolean('print');
 
-        $data = $this->reportService->getAuditReportData($filters, $restrictedBranchId, $restrictedAgentId);
+        $data = $this->prepareReportData(
+            $this->reportService->getAuditReportData($filters, $restrictedBranchId, $restrictedAgentId, 25, $isPrint),
+            $isPrint
+        );
         $options = $this->getFilterOptions();
 
         $users = User::orderBy('name')->get();
@@ -437,6 +512,7 @@ class ReportController extends Controller
         return view('admin.reports.audit', array_merge($data, $options, [
             'filters' => $filters,
             'allUsers' => $users,
+            'isPrint' => $isPrint,
         ]));
     }
 
@@ -474,6 +550,86 @@ class ReportController extends Controller
                     $log->description,
                     $log->financial_amount !== null ? number_format((float) $log->financial_amount, 2, '.', '') : '-',
                     $log->ip_address ?? '-',
+                ]);
+            }
+            fclose($handle);
+        }, $filename, ['Content-Type' => 'text/csv']);
+    }
+
+    /**
+     * 9. Share Capital Report
+     */
+    public function shares(Request $request)
+    {
+        $filters = $request->only(['date_from', 'date_to', 'branch_id', 'agent_id', 'holder_type', 'status', 'payment_mode', 'search']);
+        $restrictedBranchId = $this->getRestrictedBranchId();
+        $restrictedAgentId = $this->getRestrictedAgentId();
+        $isPrint = $request->boolean('print');
+
+        $data = $this->prepareReportData(
+            $this->reportService->getShareReportData($filters, $restrictedBranchId, $restrictedAgentId, 15, $isPrint),
+            $isPrint
+        );
+        $options = $this->getFilterOptions();
+
+        return view('admin.reports.shares', array_merge($data, $options, [
+            'filters' => $filters,
+            'isPrint' => $isPrint,
+        ]));
+    }
+
+    public function exportShares(Request $request): StreamedResponse
+    {
+        $filters = $request->only(['date_from', 'date_to', 'branch_id', 'agent_id', 'holder_type', 'status', 'payment_mode', 'search']);
+        $restrictedBranchId = $this->getRestrictedBranchId();
+        $restrictedAgentId = $this->getRestrictedAgentId();
+
+        $data = $this->reportService->getShareReportData($filters, $restrictedBranchId, $restrictedAgentId, 0, true);
+        $records = $data['records'];
+
+        $filename = 'share-capital-report-'.now()->format('Ymd-His').'.csv';
+
+        return response()->streamDownload(function () use ($records) {
+            $handle = fopen('php://output', 'w');
+            fputcsv($handle, [
+                'Transaction #',
+                'Share Account #',
+                'Holder Type',
+                'Holder Code',
+                'Holder Name',
+                'Branch',
+                'Purchase Type',
+                'Shares',
+                'Share Price (INR)',
+                'Amount (INR)',
+                'Payment Mode',
+                'Payment Reference',
+                'Payment Date',
+                'Receipt #',
+                'Certificate #',
+                'Distinctive Shares',
+                'Status',
+            ]);
+
+            foreach ($records as $tx) {
+                fputcsv($handle, [
+                    $tx->transaction_number,
+                    $tx->shareAccount?->share_account_number ?? '-',
+                    $tx->holder_type,
+                    $tx->holder_code ?: '-',
+                    $tx->holder_name,
+                    $tx->branch?->name ?? 'Free Field',
+                    $tx->purchase_type,
+                    (string) $tx->shares_count,
+                    number_format((float) $tx->share_price, 2, '.', ''),
+                    number_format((float) $tx->amount, 2, '.', ''),
+                    $tx->payment_mode,
+                    $tx->payment_reference ?? '-',
+                    $tx->payment_date ? $tx->payment_date->format('Y-m-d') : '-',
+                    $tx->receipt_number ?? '-',
+                    $tx->certificate_number ?? '-',
+                    $tx->distinctive_range_label ?? '-',
+                    $tx->status,
                 ]);
             }
             fclose($handle);

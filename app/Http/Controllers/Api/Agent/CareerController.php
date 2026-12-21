@@ -2,20 +2,26 @@
 
 namespace App\Http\Controllers\Api\Agent;
 
+use App\Models\AgentPromotionHistory;
 use App\Models\AgentRank;
 use App\Models\CareerHistory;
 use App\Models\CareerLevel;
 use App\Models\Deposit;
+use App\Models\PromotionContribution;
 use App\Models\PromotionRequest;
 use App\Services\CareerPerformanceService;
+use App\Services\PromotionTargetService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class CareerController extends BaseAgentApiController
 {
     public function __construct(
-        protected CareerPerformanceService $careerService
-    ) {}
+        protected CareerPerformanceService $careerService,
+        protected ?PromotionTargetService $promotionTargetService = null,
+    ) {
+        $this->promotionTargetService ??= app(PromotionTargetService::class);
+    }
 
     /**
      * Career progression evaluation (composite score, targets, and criteria).
@@ -121,6 +127,70 @@ class CareerController extends BaseAgentApiController
             ],
             'requested_at' => $hasPendingRequest ? now()->toISOString() : null,
             'updated_at' => now()->toISOString(),
+            'promotion_progress' => $this->promotionTargetService->getAgentProgressPayload($agent),
+        ]);
+    }
+
+    /**
+     * Authoritative server-calculated promotion target progress payload for the agent app.
+     */
+    public function promotionProgress(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+        $periodKey = $request->filled('period_key') ? (string) $request->input('period_key') : null;
+
+        return response()->json(
+            $this->promotionTargetService->getAgentProgressPayload($agent, $periodKey)
+        );
+    }
+
+    /**
+     * Paginated lead-wise promotion contribution statement for the authenticated agent.
+     */
+    public function promotionContributions(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+
+        $validated = $request->validate([
+            'contribution_type' => ['nullable', 'string', 'in:personal,downline'],
+            'scheme_type' => ['nullable', 'string', 'max:20'],
+            'status' => ['nullable', 'string', 'in:credited,reversed,pending_review,excluded'],
+            'period_key' => ['nullable', 'string', 'max:30'],
+            'from_date' => ['nullable', 'date'],
+            'to_date' => ['nullable', 'date'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        $perPage = (int) ($validated['per_page'] ?? 20);
+        $paginator = $this->promotionTargetService
+            ->getStatementQuery($agent, $validated)
+            ->paginate($perPage);
+
+        $progress = $this->promotionTargetService->getAgentProgressPayload($agent, $validated['period_key'] ?? null);
+
+        $items = collect($paginator->items())
+            ->map(fn (PromotionContribution $c): array => $this->promotionTargetService->formatContribution($c))
+            ->values()
+            ->all();
+
+        return response()->json([
+            'summary' => [
+                'total_actual_deposit_amount' => $progress['total_actual_deposit_amount'],
+                'total_achieved_amount' => $progress['total_achieved_amount'],
+                'required_target_amount' => $progress['required_target_amount'],
+                'remaining_target_amount' => $progress['remaining_target_amount'],
+                'progress_percentage' => $progress['progress_percentage'],
+                'personal_contribution' => $progress['personal_contribution'],
+                'downline_contribution' => $progress['downline_contribution'],
+                'eligible_lead_count' => $progress['eligible_lead_count'],
+            ],
+            'data' => $items,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
         ]);
     }
 
@@ -151,6 +221,22 @@ class CareerController extends BaseAgentApiController
             ->values()
             ->all();
 
+        if (empty($careerHistories)) {
+            $agent->loadMissing('rank');
+            $careerHistories = [
+                [
+                    'id' => (int) $agent->id,
+                    'period' => $agent->joining_date ? $agent->joining_date->format('Y-m') : now()->format('Y-m'),
+                    'rank_id' => (int) ($agent->rank?->id ?? 1),
+                    'rank_name' => (string) ($agent->rank?->name ?? 'Advisor'),
+                    'rank_level' => (int) ($agent->rank?->level ?? $agent->rank?->sort_order ?? 1),
+                    'changed_at' => $agent->joining_date ? $agent->joining_date->toISOString() : now()->toISOString(),
+                    'remarks' => 'Initial onboarding',
+                    'type' => 'JOINING',
+                ],
+            ];
+        }
+
         $requests = PromotionRequest::where('agent_id', $agent->id)
             ->with(['proposedLevel', 'currentLevel'])
             ->latest()
@@ -172,9 +258,35 @@ class CareerController extends BaseAgentApiController
             ->values()
             ->all();
 
+        $versionedHistory = AgentPromotionHistory::with(['fromRank:id,name,code,level', 'toRank:id,name,code,level'])
+            ->where('agent_id', $agent->id)
+            ->latest('id')
+            ->get()
+            ->map(fn (AgentPromotionHistory $vh): array => [
+                'id' => (int) $vh->id,
+                'from_rank_name' => $vh->fromRank?->name,
+                'to_rank_name' => $vh->toRank?->name,
+                'rule_version' => (int) $vh->rule_version,
+                'action' => (string) $vh->action,
+                'approval_mode' => (string) $vh->approval_mode,
+                'required_target_amount' => (float) $vh->required_target_amount,
+                'achieved_weighted_amount' => (float) $vh->achieved_weighted_amount,
+                'fd_achieved_amount' => (float) $vh->fd_achieved_amount,
+                'rd_achieved_amount' => (float) $vh->rd_achieved_amount,
+                'personal_contribution_amount' => (float) $vh->personal_contribution_amount,
+                'downline_contribution_amount' => (float) $vh->downline_contribution_amount,
+                'carry_forward_amount' => (float) $vh->carry_forward_amount,
+                'reason' => $vh->reason,
+                'reviewed_at' => $vh->reviewed_at?->toISOString(),
+                'created_at' => $vh->created_at?->toISOString(),
+            ])
+            ->values()
+            ->all();
+
         return response()->json([
             'career_history' => $careerHistories,
             'promotion_requests' => $requests,
+            'versioned_history' => $versionedHistory,
         ]);
     }
 
@@ -185,8 +297,12 @@ class CareerController extends BaseAgentApiController
     {
         $agent = $this->getAuthenticatedAgent();
 
+        $levelId = $request->input('proposed_level_id') ?? $request->input('target_rank_id');
+        $request->merge(['proposed_level_id' => $levelId]);
+
         $validated = $request->validate([
             'proposed_level_id' => ['nullable', 'integer'],
+            'target_rank_id' => ['nullable', 'integer'],
             'remarks' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -205,7 +321,18 @@ class CareerController extends BaseAgentApiController
         return response()->json([
             'success' => true,
             'message' => 'Promotion request submitted successfully.',
-            'request_id' => $promotionRequest->id,
+            'request_id' => (int) $promotionRequest->id,
+            'outcome' => 'PENDING_REVIEW',
+            'request' => [
+                'id' => (int) $promotionRequest->id,
+                'period' => (string) ($promotionRequest->performance_period ?? now()->format('Y-m')),
+                'requested_rank_id' => (int) ($promotionRequest->proposed_level_id ?? $proposedLevel?->id ?? 1),
+                'requested_rank_name' => $proposedLevel?->name ?? 'Higher Rank',
+                'requested_rank_level' => (int) ($proposedLevel?->level ?? $proposedLevel?->sort_order ?? 2),
+                'status' => 'PENDING_REVIEW',
+                'remarks' => $promotionRequest->remarks,
+                'created_at' => $promotionRequest->created_at ? $promotionRequest->created_at->toISOString() : now()->toISOString(),
+            ],
         ], 201);
     }
 }

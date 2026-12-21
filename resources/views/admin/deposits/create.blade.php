@@ -112,6 +112,7 @@
                                             data-lead-id="{{ $lead->id }}"
                                             data-name="{{ $lead->name }}"
                                             data-mobile="{{ $lead->mobile }}"
+                                            data-email="{{ $lead->email }}"
                                             data-agent-id="{{ $lead->agent_id }}"
                                             data-agent-name="{{ $lead->agent?->name }}"
                                             data-branch-id="{{ $lead->branch_id }}"
@@ -168,6 +169,15 @@
                                    placeholder="10-digit mobile" maxlength="15"
                                    value="{{ old('manual_customer_mobile', $selectedLead?->mobile ?? $selectedCustomer?->mobile) }}">
                             @error('manual_customer_mobile')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="manual_customer_email" class="form-label small fw-medium mb-1">Email Address</label>
+                            <input type="email" name="manual_customer_email" id="manual_customer_email"
+                                   class="form-control @error('manual_customer_email') is-invalid @enderror"
+                                   placeholder="customer@example.com" maxlength="255"
+                                   value="{{ old('manual_customer_email', $selectedLead?->email ?? $selectedCustomer?->email) }}">
+                            @error('manual_customer_email')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
                         </div>
                     </div>
                 </div>
@@ -832,10 +842,27 @@ function resetSchemeFields() {
 
 function onLeadSelect(selectEl, isInit = false) {
     const opt = selectEl.options[selectEl.selectedIndex];
-    if (!opt || !opt.value) return;
+    const nameInput = document.getElementById('manual_customer_name');
+    const mobileInput = document.getElementById('manual_customer_mobile');
+    const emailInput = document.getElementById('manual_customer_email');
+    const seniorSwitch = document.getElementById('is_senior_citizen');
+    const branchInput = document.getElementById('branch_id');
+    const agentSelect = document.getElementById('agent_id');
+    const amountInput = document.getElementById('amount');
+    const schemeSelect = document.getElementById('deposit_scheme_id');
+
+    if (!opt || !opt.value) {
+        if (!isInit && amountInput && amountInput.dataset.leadAutofilled === '1' && amountInput.dataset.userCustomized !== '1') {
+            amountInput.value = '';
+            delete amountInput.dataset.leadAutofilled;
+            calculateMaturityPreview();
+        }
+        return;
+    }
 
     const name = opt.getAttribute('data-name') || '';
     const mobile = opt.getAttribute('data-mobile') || '';
+    const email = opt.getAttribute('data-email') || '';
     const agentId = opt.getAttribute('data-agent-id') || '';
     const agentName = opt.getAttribute('data-agent-name') || '';
     const branchId = opt.getAttribute('data-branch-id') || '';
@@ -843,26 +870,24 @@ function onLeadSelect(selectEl, isInit = false) {
     const amount = opt.getAttribute('data-amount') || '';
     const isSenior = opt.getAttribute('data-is-senior') === '1';
 
-    const nameInput = document.getElementById('manual_customer_name');
-    const mobileInput = document.getElementById('manual_customer_mobile');
     if (nameInput && name && (!isInit || !hasValidationOldInput || !nameInput.value)) {
         nameInput.value = name;
     }
     if (mobileInput && mobile && (!isInit || !hasValidationOldInput || !mobileInput.value)) {
         mobileInput.value = mobile;
     }
+    if (emailInput && email && (!isInit || !hasValidationOldInput || !emailInput.value)) {
+        emailInput.value = email;
+    }
 
-    const seniorSwitch = document.getElementById('is_senior_citizen');
     if (seniorSwitch && !seniorSwitch.disabled && (!isInit || !hasValidationOldInput)) {
         seniorSwitch.checked = isSenior;
     }
 
-    const branchInput = document.getElementById('branch_id');
     if (branchInput && branchId && (!isInit || !hasValidationOldInput || !branchInput.value)) {
         branchInput.value = branchId;
     }
 
-    const agentSelect = document.getElementById('agent_id');
     if (agentSelect && agentId && (!isInit || !hasValidationOldInput || !agentSelect.value)) {
         let agentOpt = agentSelect.querySelector(`option[value="${agentId}"]`);
         if (!agentOpt && agentName) {
@@ -876,19 +901,22 @@ function onLeadSelect(selectEl, isInit = false) {
         onAgentSelect(agentSelect);
     }
 
-    const amountInput = document.getElementById('amount');
-    if (amountInput && amount && (!isInit || !hasValidationOldInput) && (!amountInput.value || amountInput.dataset.userCustomized !== '1')) {
+    if (amountInput && amount && (!isInit || !hasValidationOldInput) && (amountInput.dataset.leadAutofilled === '1' || amountInput.dataset.userCustomized !== '1' || !amountInput.value)) {
         amountInput.value = parseFloat(amount).toFixed(2);
-        amountInput.dataset.userCustomized = '1';
+        amountInput.dataset.leadAutofilled = '1';
+        amountInput.dataset.userCustomized = '0';
     }
 
-    const schemeSelect = document.getElementById('deposit_scheme_id');
-    if (schemeSelect && schemeId && !schemeSelect.value) {
+    if (schemeSelect && schemeId && (!schemeSelect.value || (!isInit && schemeSelect.dataset.leadAutofilled === '1'))) {
         schemeSelect.value = schemeId;
+        schemeSelect.dataset.leadAutofilled = '1';
         if (!isInit) {
             onSchemeChange(schemeSelect, false);
+            return;
         }
-    } else if (!isInit) {
+    }
+
+    if (!isInit) {
         calculateMaturityPreview();
     }
 }
@@ -1643,9 +1671,9 @@ function calculateMaturityPreview() {
         if (maturityDisplay) maturityDisplay.value = periodicReturnFormatted;
         if (maturityHint) maturityHint.innerText = `Principal Refund: ${formatInr(amount)}`;
     } else if (profile.mode === 'RD') {
-        const numMonths = unit === 'YEARS' ? (tenure * 12) : (unit === 'DAYS' ? Math.ceil(tenure / 30) : tenure);
+        const numMonths = unit === 'YEARS' ? (tenure * 12) : (unit === 'DAYS' ? Math.max(1, Math.round(tenure / 30.4167)) : (unit === 'WEEKS' ? Math.max(1, Math.round((tenure * 7) / 30.4167)) : tenure));
         const n = Math.max(1, numMonths);
-        const rdBreakdown = calculateRdSimpleInterest(amount, n, effectiveRate, true);
+        const rdBreakdown = calculateRdHalfYearlyCompound(amount, n, effectiveRate);
         const totalPrincipal = rdBreakdown.total_principal;
         const rdMaturity = rdBreakdown.maturity_value;
 
@@ -1733,29 +1761,29 @@ function calculateMaturityPreview() {
     }
 }
 
-function calculateRdSimpleInterest(P, n, r, truncateMonthlyInterest = true) {
+function calculateRdHalfYearlyCompound(P, n, r) {
     if (P <= 0 || n <= 0) {
         return {
-            monthly_interest: 0,
+            half_yearly_rate: 0,
             total_principal: 0,
             total_interest: 0,
             maturity_value: 0,
-            schedule: [],
         };
     }
 
-    const rawMonthlyInterest = r > 0 ? (P * (r / 100)) / 12 : 0;
-    const monthlyInterest = truncateMonthlyInterest
-        ? Math.floor((rawMonthlyInterest * 100) + 1e-9) / 100
-        : rawMonthlyInterest;
-
-    const sumOfMonths = (n * (n + 1)) / 2;
+    const halfYearlyRate = r > 0 ? (r / 200) : 0;
     const totalPrincipal = Math.round(P * n * 100) / 100;
-    const totalInterest = Math.round(monthlyInterest * sumOfMonths * 100) / 100;
-    const maturityValue = Math.round((totalPrincipal + totalInterest) * 100) / 100;
+    let rawMaturity = 0;
+
+    for (let m = 1; m <= n; m++) {
+        rawMaturity += halfYearlyRate > 0 ? P * Math.pow(1 + halfYearlyRate, m / 6) : P;
+    }
+
+    const maturityValue = halfYearlyRate > 0 ? Math.round((Math.round(rawMaturity / 5) * 5) * 100) / 100 : totalPrincipal;
+    const totalInterest = Math.round((maturityValue - totalPrincipal) * 100) / 100;
 
     return {
-        monthly_interest: monthlyInterest,
+        half_yearly_rate: halfYearlyRate,
         total_principal: totalPrincipal,
         total_interest: totalInterest,
         maturity_value: maturityValue,

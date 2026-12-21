@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Services\CommissionService;
 use App\Services\NumberingService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 class DepositCollection extends Model
 {
@@ -84,6 +87,23 @@ class DepositCollection extends Model
         static::creating(function (DepositCollection $collection) {
             if (empty($collection->collection_number)) {
                 $collection->collection_number = static::generateCollectionNumber();
+            }
+        });
+
+        // Commission follows the scheme's collection frequency: every time an installment
+        // (monthly RD, yearly Kisan, daily Pigmi...) is marked PAID, the agent earns that
+        // installment's commission automatically. Scheme-agnostic - no names or types checked.
+        static::updated(function (DepositCollection $collection) {
+            if (! $collection->wasChanged('status') || ! $collection->isPaid() || (float) $collection->paid_amount <= 0) {
+                return;
+            }
+
+            try {
+                app(CommissionService::class)->generateForCollection($collection, null, auth()->user());
+            } catch (ValidationException $e) {
+                // Not eligible (no rule configured, inactive agent, already generated...) - nothing to pay.
+            } catch (\Throwable $e) {
+                Log::warning("Installment commission error for collection {$collection->collection_number}: {$e->getMessage()}");
             }
         });
     }

@@ -10,7 +10,9 @@ use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositScheme;
 use App\Models\Role;
+use App\Models\SchemeCommissionRule;
 use App\Models\User;
+use App\Services\CommissionService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Tests\TestCase;
 
@@ -221,5 +223,235 @@ class CommissionsIndexModernDesignTest extends TestCase
         $paidResponse->assertStatus(200);
         $paidResponse->assertSee($paidComm->commission_number);
         $paidResponse->assertDontSee($pendingComm->commission_number);
+    }
+
+    public function test_commissions_page_displays_each_agent_name_separately_for_direct_and_deputy_director_overrides(): void
+    {
+        $ddRank = AgentRank::firstOrCreate(['level' => 12], ['code' => 'DD_TEST', 'name' => 'Deputy Director']);
+        $ddUser = User::create([
+            'name' => 'DD Super Admin',
+            'email' => 'dd_user_'.uniqid().'@multicred.com',
+            'password' => bcrypt('password'),
+        ]);
+        $ddAgent = Agent::create([
+            'user_id' => $ddUser->id,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $ddRank->id,
+            'name' => 'DD Super Admin',
+            'email' => $ddUser->email,
+            'phone' => '98'.rand(10000000, 99999999),
+            'member_code' => 'AG_DD_'.rand(100, 999),
+            'agent_id' => 'AG_DD_'.rand(100, 999),
+            'joining_date' => now()->toDateString(),
+            'status' => 'active',
+            'is_active' => true,
+            'parent_agent_id' => null,
+        ]);
+
+        $directAgentRank = AgentRank::firstOrCreate(['level' => 1], ['code' => 'FAC_TEST', 'name' => 'Facilitator']);
+        $directUser = User::create([
+            'name' => 'Aami Direct Agent',
+            'email' => 'aami_'.uniqid().'@multicred.com',
+            'password' => bcrypt('password'),
+        ]);
+        $directAgent = Agent::create([
+            'user_id' => $directUser->id,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $directAgentRank->id,
+            'name' => 'Aami Direct Agent',
+            'email' => $directUser->email,
+            'phone' => '98'.rand(10000000, 99999999),
+            'member_code' => 'AG_AAMI_'.rand(100, 999),
+            'agent_id' => 'AG_AAMI_'.rand(100, 999),
+            'joining_date' => now()->toDateString(),
+            'status' => 'active',
+            'is_active' => true,
+            'parent_agent_id' => $ddAgent->id,
+        ]);
+
+        $deposit = Deposit::create([
+            'deposit_number' => 'DEP_HIER_'.uniqid(),
+            'branch_id' => $this->branch->id,
+            'agent_id' => $directAgent->id,
+            'customer_id' => $this->customer->id,
+            'deposit_scheme_id' => $this->scheme->id,
+            'amount' => 5000,
+            'tenure_months' => 24,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'status' => Deposit::STATUS_ACTIVE,
+        ]);
+
+        // Direct agent commission (2.00% = 100)
+        $directComm = Commission::create([
+            'commission_number' => 'COM_DIR_'.uniqid(),
+            'deposit_id' => $deposit->id,
+            'branch_id' => $this->branch->id,
+            'agent_id' => $directAgent->id,
+            'customer_id' => $this->customer->id,
+            'payout_year' => 2,
+            'base_amount' => 5000,
+            'commission_rate' => 2.0,
+            'commission_amount' => 100,
+            'status' => Commission::STATUS_PENDING,
+            'period' => '2026-11',
+        ]);
+
+        // Deputy Director override commission (0.25% = 12.50)
+        $ddComm = Commission::create([
+            'commission_number' => 'COM_DD_'.uniqid(),
+            'deposit_id' => $deposit->id,
+            'branch_id' => $this->branch->id,
+            'agent_id' => $ddAgent->id,
+            'customer_id' => $this->customer->id,
+            'payout_year' => 2,
+            'base_amount' => 5000,
+            'commission_rate' => 0.25,
+            'commission_amount' => 12.50,
+            'status' => Commission::STATUS_PENDING,
+            'period' => '2026-11',
+        ]);
+
+        $response = $this->actingAs($this->superAdmin)
+            ->get(route('admin.commissions.index', ['search' => $deposit->deposit_number]));
+
+        $response->assertStatus(200);
+
+        // Parent summary row should attribute to the sourcing direct agent
+        $response->assertSee('Sourcing Agent');
+        $response->assertSee($directAgent->name);
+        $response->assertSee($directAgent->member_code);
+
+        // Child rows must show individual agent names with appropriate role badges
+        $response->assertSee('Direct');
+        $response->assertSee('DD');
+        $response->assertSee($ddAgent->name);
+        $response->assertSee($ddAgent->member_code);
+        $response->assertSee('100.00');
+        $response->assertSee('12.50');
+        $response->assertSee('112.50'); // Pool total
+
+        // Also verify the status-list view (e.g. pending commissions)
+        $statusResponse = $this->actingAs($this->superAdmin)
+            ->get(route('admin.commissions.pending', ['search' => $deposit->deposit_number]));
+
+        $statusResponse->assertStatus(200);
+        $statusResponse->assertSee('Sourcing Agent');
+        $statusResponse->assertSee($directAgent->name);
+        $statusResponse->assertSee('Direct');
+        $statusResponse->assertSee('DD');
+        $statusResponse->assertSee($ddAgent->name);
+    }
+
+    public function test_commissions_index_shows_all_six_years_with_subtotals_and_combined_super_admin_gap(): void
+    {
+        $ddRank = AgentRank::firstOrCreate(['level' => 12], ['code' => 'DD_6Y', 'name' => 'Deputy Director']);
+        $ddUser = User::create([
+            'name' => 'Super Admin SixYear',
+            'email' => 'sa_6y_'.uniqid().'@multicred.com',
+            'password' => bcrypt('password'),
+            'branch_id' => $this->branch->id,
+        ]);
+        $ddAgent = Agent::create([
+            'user_id' => $ddUser->id,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $ddRank->id,
+            'agent_id' => 'DD6Y_'.rand(100, 999),
+            'member_code' => 'DD6Y_'.rand(100, 999),
+            'name' => 'Super Admin SixYear',
+            'email' => $ddUser->email,
+            'phone' => '98'.rand(10000000, 99999999),
+            'joining_date' => now()->toDateString(),
+            'status' => 'active',
+            'is_active' => true,
+        ]);
+
+        // Ensure higher rank levels exist (2..11) for complete 6-year FD pool distribution
+        $r2 = AgentRank::firstOrCreate(['level' => 2], ['code' => 'R2_6Y', 'name' => 'Senior Advisor']);
+        $directRank = $this->agent->rank;
+        $directAgent = $this->agent;
+        $directAgent->update(['parent_agent_id' => $ddAgent->id]);
+
+        $scheme6Y = DepositScheme::create([
+            'name' => 'FD 6 Year Progressive',
+            'code' => 'FD6Y_T_'.uniqid(),
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'payment_frequency' => 'one_time',
+            'collection_frequency' => DepositScheme::FREQ_ONE_TIME,
+            'commission_payout_frequency' => 'one_time',
+            'tenure' => 6,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 9.00,
+            'status' => DepositScheme::STATUS_ACTIVE,
+        ]);
+
+        // Direct gets 1%..6% across Years 1..6; R2 gets 2%; DD gets 1% = 4%..9% per year -> 39% total
+        for ($yr = 1; $yr <= 6; $yr++) {
+            SchemeCommissionRule::create([
+                'deposit_scheme_id' => $scheme6Y->id,
+                'rank_id' => $directRank->id,
+                'year_number' => $yr,
+                'tenure_months' => 72,
+                'spot_commission_rate' => $yr === 1 ? 1.00 : 0.00,
+                'regular_commission_rate' => $yr === 1 ? 0.00 : (float) $yr,
+                'is_active' => true,
+            ]);
+            SchemeCommissionRule::create([
+                'deposit_scheme_id' => $scheme6Y->id,
+                'rank_id' => $r2->id,
+                'year_number' => $yr,
+                'tenure_months' => 72,
+                'spot_commission_rate' => $yr === 1 ? 2.00 : 0.00,
+                'regular_commission_rate' => $yr === 1 ? 0.00 : 2.00,
+                'is_active' => true,
+            ]);
+            SchemeCommissionRule::create([
+                'deposit_scheme_id' => $scheme6Y->id,
+                'rank_id' => $ddRank->id,
+                'year_number' => $yr,
+                'tenure_months' => 72,
+                'spot_commission_rate' => $yr === 1 ? 1.00 : 0.00,
+                'regular_commission_rate' => $yr === 1 ? 0.00 : 1.00,
+                'is_active' => true,
+            ]);
+        }
+
+        $deposit = Deposit::create([
+            'deposit_number' => 'DEP6Y_'.uniqid(),
+            'branch_id' => $this->branch->id,
+            'agent_id' => $directAgent->id,
+            'customer_id' => $this->customer->id,
+            'deposit_scheme_id' => $scheme6Y->id,
+            'deposit_type' => DepositScheme::TYPE_FD,
+            'amount' => 5000.00,
+            'start_date' => now()->toDateString(),
+            'deposit_date' => now()->toDateString(),
+            'tenure' => 6,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'status' => Deposit::STATUS_ACTIVE,
+        ]);
+
+        $commissions = app(CommissionService::class)->calculateAndCreateForDeposit($deposit, $this->superAdmin);
+
+        // 2 rows per year (Direct + Combined Super Admin & Gap) across all 6 years = 12 rows
+        $this->assertCount(12, $commissions);
+        // Pool on ₹5,000 = Y1 ₹200 + Y2 ₹250 + Y3 ₹300 + Y4 ₹350 + Y5 ₹400 + Y6 ₹450 = ₹1,950.00
+        $this->assertSame(1950.00, round((float) $commissions->sum('calculated_amount'), 2));
+
+        $response = $this->actingAs($this->superAdmin)
+            ->get(route('admin.commissions.index', ['search' => $deposit->deposit_number]));
+
+        $response->assertOk();
+        $response->assertSee($deposit->deposit_number);
+        $response->assertSee('Super Admin + Gap');
+        for ($yr = 1; $yr <= 6; $yr++) {
+            $response->assertSee("Year {$yr} Commission Total");
+        }
+        $response->assertSee('200.00');
+        $response->assertSee('250.00');
+        $response->assertSee('300.00');
+        $response->assertSee('350.00');
+        $response->assertSee('400.00');
+        $response->assertSee('450.00');
+        $response->assertSee('1,950.00');
     }
 }

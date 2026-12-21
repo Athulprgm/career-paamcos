@@ -7,6 +7,14 @@
     $passwordError = $errors->first('password');
     $tokenError = $errors->first('token');
     $generalError = $tokenError ?: ($emailError ?: $passwordError);
+    $resolvedPortal = old('portal', $portal ?? null);
+    $resolvedBranch = old('branch', $branchCode ?? null);
+    $backToLoginUrl = route('login');
+    if ($resolvedPortal === 'agent') {
+        $backToLoginUrl = route('agent.login');
+    } elseif ($resolvedPortal === 'branch' && ! empty($resolvedBranch)) {
+        $backToLoginUrl = route('branch.login', ['code' => $resolvedBranch]);
+    }
 @endphp
 <!DOCTYPE html>
 <html lang="en" class="h-full">
@@ -117,7 +125,7 @@
 
             <!-- Brand Header -->
             <div class="text-center mb-6">
-                <a href="{{ route('login') }}" class="inline-flex items-center justify-center mb-3 transition-transform hover:scale-105" title="{{ $resolvedSocietyName }}">
+                <a href="{{ $backToLoginUrl }}" class="inline-flex items-center justify-center mb-3 transition-transform hover:scale-105" title="{{ $resolvedSocietyName }}">
                     @if(file_exists(public_path('logo.png')))
                         <img src="{{ asset('logo.png') }}" alt="{{ $resolvedShortName }} Logo" class="w-12 h-12 object-contain">
                     @elseif(file_exists(public_path('logo-transparent.png')))
@@ -165,6 +173,12 @@
                 <form method="POST" action="{{ route('password.update') }}" id="resetPasswordForm" class="space-y-4" novalidate>
                     @csrf
                     <input type="hidden" name="token" value="{{ $token }}">
+                    @if(!empty($resolvedPortal))
+                        <input type="hidden" name="portal" value="{{ $resolvedPortal }}">
+                    @endif
+                    @if(!empty($resolvedBranch))
+                        <input type="hidden" name="branch" value="{{ $resolvedBranch }}">
+                    @endif
 
                     <!-- Email Input -->
                     <div>
@@ -291,7 +305,7 @@
 
                     <!-- Back to Login Navigation -->
                     <div class="pt-2 text-center">
-                        <a href="{{ route('login') }}" class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:underline transition-colors">
+                        <a href="{{ $backToLoginUrl }}" class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:underline transition-colors">
                             <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
                             </svg>

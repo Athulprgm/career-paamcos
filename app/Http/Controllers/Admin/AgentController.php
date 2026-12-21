@@ -4,19 +4,25 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Mail\AccountWelcomeMail;
+use App\Mail\AgentLoginLinkMail;
 use App\Models\Agent;
+use App\Models\AgentProfileChangeRequest;
 use App\Models\AgentRank;
 use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\CareerHistory;
 use App\Models\Commission;
+use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\Lead;
 use App\Models\PromotionRequest;
 use App\Models\Role;
+use App\Models\ShareAccount;
+use App\Models\ShareTransaction;
 use App\Models\Staff;
 use App\Models\User;
+use App\Services\AgentNotificationService;
 use App\Services\CareerPerformanceService;
 use App\Services\NumberingService;
 use App\Services\PasswordGeneratorService;
@@ -27,7 +33,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Validation\Rule;
 
 class AgentController extends Controller
 {
@@ -61,7 +66,7 @@ class AgentController extends Controller
     {
         $restrictedBranchId = $this->getRestrictedBranchId();
 
-        $query = Agent::with(['branch', 'rank', 'reportingStaff', 'parentAgent']);
+        $query = Agent::normalAgents()->with(['branch', 'rank', 'reportingStaff', 'parentAgent', 'user.roles']);
 
         // Structural branch restriction: free-field agents (null branch) are accessible across branches
         if ($restrictedBranchId !== null) {
@@ -100,6 +105,10 @@ class AgentController extends Controller
             $agentTree = collect();
         } else {
             $agents = $query->orderBy('name')->get();
+            $ddAgent = Agent::getDeputyDirectorAgent();
+            if ($ddAgent && ! $agents->contains('id', $ddAgent->id) && $restrictedBranchId === null && ! $request->filled('branch_id')) {
+                $agents->prepend($ddAgent);
+            }
             $agentTree = $this->buildAgentTree($agents);
         }
 
@@ -108,10 +117,10 @@ class AgentController extends Controller
             ? Branch::where('id', $restrictedBranchId)->get()
             : Branch::active()->orderBy('name')->get();
 
-        $ranks = AgentRank::active()->orderBy('level', 'desc')->orderBy('name')->get();
+        $ranks = AgentRank::active()->orderBy('level', 'asc')->orderBy('name')->get();
 
-        // Summary KPI statistics
-        $statsBaseQuery = Agent::query();
+        // Summary KPI statistics (normal agents only — excludes dedicated Pigmi collection agents)
+        $statsBaseQuery = Agent::normalAgents();
         if ($restrictedBranchId !== null) {
             $statsBaseQuery->where(function ($q) use ($restrictedBranchId) {
                 $q->where('branch_id', $restrictedBranchId)
@@ -168,7 +177,13 @@ class AgentController extends Controller
             $parent->treeChildren->push($agent);
         }
 
-        return $roots;
+        // Deputy Director is top in the agent tree:
+        // Ensure Deputy Director (Rank 12) always appears first at the top of the hierarchy tree roots.
+        return $roots->sortBy(function (Agent $agent) {
+            $level = (int) ($agent->rank?->level ?? $agent->careerLevel?->level ?? 0);
+
+            return $level === 12 ? -1 : 0;
+        })->values();
     }
 
     /**
@@ -199,7 +214,7 @@ class AgentController extends Controller
             ? Branch::where('id', $restrictedBranchId)->get()
             : Branch::active()->orderBy('name')->get();
 
-        $ranks = AgentRank::active()->orderBy('level', 'desc')->orderBy('name')->get();
+        $ranks = AgentRank::active()->orderBy('level', 'asc')->orderBy('name')->get();
 
         // Potential reporting staff: all active staff for Super Admin, or scoped to branch
         $staffQuery = Staff::active()->with('branch')->orderBy('name');
@@ -208,8 +223,8 @@ class AgentController extends Controller
         }
         $staffMembers = $staffQuery->get();
 
-        // Potential parent upline agents: agents are free, can sponsor across any branch/place
-        $parentAgentsQuery = Agent::active()->with(['branch', 'rank'])->orderBy('name');
+        // Potential parent upline agents: normal agents are free, can sponsor across any branch/place
+        $parentAgentsQuery = Agent::normalAgents()->active()->with(['branch', 'rank'])->orderBy('name');
         if ($restrictedBranchId !== null) {
             $parentAgentsQuery->where(function ($q) use ($restrictedBranchId) {
                 $q->where('branch_id', $restrictedBranchId)
@@ -222,10 +237,12 @@ class AgentController extends Controller
         try {
             $suggestedAgentId = app(NumberingService::class)->previewNext('agent');
         } catch (\Throwable) {
-            $suggestedAgentId = 'PAG'.date('my').'1';
+            $suggestedAgentId = 'PAG'.date('my').'2';
         }
 
-        return view('admin.agents.create', compact('branches', 'ranks', 'staffMembers', 'parentAgents', 'restrictedBranchId', 'suggestedAgentId'));
+        $ddAgent = Agent::getDeputyDirectorAgent();
+
+        return view('admin.agents.create', compact('branches', 'ranks', 'staffMembers', 'parentAgents', 'ddAgent', 'restrictedBranchId', 'suggestedAgentId'));
     }
 
     /**
@@ -239,7 +256,7 @@ class AgentController extends Controller
         try {
             $nextId = app(NumberingService::class)->previewAgentId($name, $joiningDate);
         } catch (\Throwable) {
-            $nextId = 'PAG'.date('my').'1';
+            $nextId = 'PAG'.date('my').'2';
         }
 
         return response()->json([
@@ -254,8 +271,8 @@ class AgentController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'agent_id' => ['nullable', 'string', 'max:50', 'unique:agents,agent_id', 'unique:agents,member_code'],
-            'email' => ['required', 'email', 'max:255', 'unique:agents,email'],
+            'agent_id' => array_merge(['nullable', 'string', 'max:50'], Agent::uniqueCodeValidationRules()),
+            'email' => ['required', 'email', 'max:255', Agent::uniqueEmailValidationRule()],
             'password' => ['nullable', 'string', 'min:6'],
             'phone' => ['required', 'string', 'max:20'],
             'place' => ['nullable', 'string', 'max:255'],
@@ -299,6 +316,11 @@ class AgentController extends Controller
             $profileImagePath = app(ProfileImageService::class)->saveImage($request->input('profile_image'));
         }
 
+        // Default to Deputy Director (top in agent tree) if no parent sponsor selected
+        $parentAgentId = ! empty($validated['parent_agent_id'])
+            ? (int) $validated['parent_agent_id']
+            : Agent::getDeputyDirectorAgent()?->id;
+
         $agent = Agent::create([
             'name' => $validated['name'],
             'agent_id' => $agentId,
@@ -310,7 +332,7 @@ class AgentController extends Controller
             'address' => $validated['address'] ?? null,
             'branch_id' => ! empty($validated['branch_id']) ? (int) $validated['branch_id'] : null,
             'rank_id' => $validated['rank_id'],
-            'parent_agent_id' => $validated['parent_agent_id'] ?? null,
+            'parent_agent_id' => $parentAgentId,
             'reporting_staff_id' => $validated['reporting_staff_id'] ?? null,
             'joining_date' => $validated['joining_date'],
             'status' => $validated['status'],
@@ -318,22 +340,25 @@ class AgentController extends Controller
         ]);
 
         $this->syncAgentUser($agent, $rawPassword);
+        $agent->saveViewablePassword($rawPassword);
 
         // Dispatch Welcome Credentials Email
         $emailDispatched = false;
         if ($request->boolean('send_welcome_email', true) && ! empty($agent->email)) {
             try {
                 $agent->loadMissing(['branch', 'rank']);
+                $loginLink = $agent->generateLoginLink();
                 Mail::to($agent->email)->send(new AccountWelcomeMail(
                     recipientName: $agent->name,
                     accountType: 'Agent',
                     loginEmail: $agent->email,
                     rawPassword: $rawPassword,
-                    loginUrl: route('superadmin.login'),
+                    loginUrl: route('agent.login'),
                     identifier: $agent->agent_id,
                     branchName: $agent->branch?->name,
                     roleOrRank: $agent->rank?->name,
-                    customMessage: 'Your agent account has been created. You can now access the agent workspace and start tracking your network, customers, and commissions.'
+                    customMessage: 'Your agent account has been created. You can now access the agent workspace and start tracking your network, customers, and commissions.',
+                    magicLoginUrl: $loginLink
                 ));
                 $emailDispatched = true;
             } catch (\Throwable $e) {
@@ -361,7 +386,12 @@ class AgentController extends Controller
     {
         $this->authorizeBranchAccess($agent->branch_id);
 
-        $agent->load(['branch', 'rank', 'reportingStaff.position', 'parentAgent', 'downlineAgents']);
+        if ($agent->isPigmiOnly()) {
+            return redirect()->route('admin.pigmi.agents.show', $agent);
+        }
+
+        $agentRelations = ['branch', 'rank', 'reportingStaff.position', 'parentAgent.rank', 'downlineAgents.rank', 'user.roles'];
+        $agent->load($agentRelations);
 
         // 1. Deposit Performance
         $depositPerformance = [
@@ -370,6 +400,10 @@ class AgentController extends Controller
             'active_volume' => (float) $agent->deposits()->where('status', Deposit::STATUS_ACTIVE)->sum('amount'),
             'total_volume' => (float) $agent->deposits()->sum('amount'),
         ];
+
+        // 2. Customer Summary
+        $totalCustomersCount = $agent->customers()->count();
+        $activeCustomersCount = $agent->customers()->where('status', Customer::STATUS_ACTIVE)->count();
 
         // 3. Collection Performance
         $collectionPerformance = [
@@ -391,7 +425,7 @@ class AgentController extends Controller
 
         // 5. Career & Target Performance
         $targetAchievement = app(CareerPerformanceService::class)->calculateTargetAchievement($agent);
-        $agent->refresh()->load('rank');
+        $agent->refresh()->load($agentRelations);
         $careerPerformance = [
             'current_rank' => $agent->rank,
             'promotion_requests_count' => PromotionRequest::where('agent_id', $agent->id)->count(),
@@ -408,12 +442,32 @@ class AgentController extends Controller
         $newLeadsCount = $agent->leads()->where('status', Lead::STATUS_NEW)->count();
         $convertedLeadsCount = $agent->leads()->where('status', Lead::STATUS_CONVERTED)->count();
 
+        $pendingProfileRequest = AgentProfileChangeRequest::where('agent_id', $agent->id)
+            ->where('status', 'pending')
+            ->latest()
+            ->first();
+
         $branches = Branch::active()->orderBy('name')->get();
+        $agentLoginLink = route('agent.login');
+
+        $shareAccount = ShareAccount::where('agent_id', $agent->id)->first();
+        $approvedShareInvoices = ShareTransaction::with(['shareAccount', 'branch', 'approver'])
+            ->where('agent_id', $agent->id)
+            ->where('status', ShareTransaction::STATUS_APPROVED)
+            ->latest('approved_at')
+            ->latest('id')
+            ->get();
+        $pendingShareCount = ShareTransaction::where('agent_id', $agent->id)
+            ->whereIn('status', [ShareTransaction::STATUS_PENDING_VERIFICATION, ShareTransaction::STATUS_VERIFIED])
+            ->count();
 
         return view('admin.agents.show', compact(
             'agent',
+            'agentLoginLink',
             'branches',
             'depositPerformance',
+            'totalCustomersCount',
+            'activeCustomersCount',
             'collectionPerformance',
             'commissionSummary',
             'careerPerformance',
@@ -421,7 +475,11 @@ class AgentController extends Controller
             'agentLeads',
             'totalLeadsCount',
             'newLeadsCount',
-            'convertedLeadsCount'
+            'convertedLeadsCount',
+            'pendingProfileRequest',
+            'shareAccount',
+            'approvedShareInvoices',
+            'pendingShareCount'
         ));
     }
 
@@ -435,7 +493,7 @@ class AgentController extends Controller
             ? Branch::where('id', $restrictedBranchId)->get()
             : Branch::active()->orderBy('name')->get();
 
-        $ranks = AgentRank::active()->orderBy('level', 'desc')->orderBy('name')->get();
+        $ranks = AgentRank::active()->orderBy('level', 'asc')->orderBy('name')->get();
 
         // Staff members: Super Admin can pick staff from any branch; branch-restricted user is scoped
         $staffQuery = Staff::active()->with('branch')->orderBy('name');
@@ -444,8 +502,8 @@ class AgentController extends Controller
         }
         $staffMembers = $staffQuery->get();
 
-        // Potential parent upline agents: agents are free, hierarchy can span across any branch/place
-        $parentAgentsQuery = Agent::active()->where('id', '!=', $agent->id)->with(['branch', 'rank'])->orderBy('name');
+        // Potential parent upline agents: normal agents are free, hierarchy can span across any branch/place
+        $parentAgentsQuery = Agent::normalAgents()->active()->where('id', '!=', $agent->id)->with(['branch', 'rank'])->orderBy('name');
         if ($restrictedBranchId !== null) {
             $parentAgentsQuery->where(function ($q) use ($restrictedBranchId) {
                 $q->where('branch_id', $restrictedBranchId)
@@ -453,8 +511,9 @@ class AgentController extends Controller
             });
         }
         $parentAgents = $parentAgentsQuery->get();
+        $ddAgent = Agent::getDeputyDirectorAgent();
 
-        return view('admin.agents.edit', compact('agent', 'branches', 'ranks', 'staffMembers', 'parentAgents', 'restrictedBranchId'));
+        return view('admin.agents.edit', compact('agent', 'branches', 'ranks', 'staffMembers', 'parentAgents', 'ddAgent', 'restrictedBranchId'));
     }
 
     public function update(Request $request, Agent $agent)
@@ -463,19 +522,8 @@ class AgentController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'agent_id' => [
-                'required',
-                'string',
-                'max:50',
-                Rule::unique('agents', 'agent_id')->ignore($agent->id),
-                Rule::unique('agents', 'member_code')->ignore($agent->id),
-            ],
-            'email' => [
-                'required',
-                'email',
-                'max:255',
-                Rule::unique('agents', 'email')->ignore($agent->id),
-            ],
+            'agent_id' => array_merge(['required', 'string', 'max:50'], Agent::uniqueCodeValidationRules($agent->id)),
+            'email' => ['required', 'email', 'max:255', Agent::uniqueEmailValidationRule($agent->id)],
             'password' => ['nullable', 'string', 'min:6'],
             'phone' => ['required', 'string', 'max:20'],
             'place' => ['nullable', 'string', 'max:255'],
@@ -489,6 +537,11 @@ class AgentController extends Controller
                 function ($attribute, $value, $fail) use ($agent) {
                     if ($value && (int) $value === (int) $agent->id) {
                         $fail('An agent cannot be their own parent upline agent.');
+
+                        return;
+                    }
+                    if ($value && Agent::wouldCreateHierarchyCycle($agent, (int) $value)) {
+                        $fail('Circular hierarchy detected: assigning this parent agent would create an upline loop.');
                     }
                 },
             ],
@@ -548,6 +601,13 @@ class AgentController extends Controller
             $profileImagePath = app(ProfileImageService::class)->saveImage($request->input('profile_image'), $agent->profile_image);
         }
 
+        $parentAgentId = $agent->parent_agent_id;
+        if ($request->has('parent_agent_id')) {
+            $parentAgentId = ! empty($validated['parent_agent_id'])
+                ? (int) $validated['parent_agent_id']
+                : ($agent->isDeputyDirector() ? null : Agent::getDeputyDirectorAgent()?->id);
+        }
+
         $updateData = [
             'name' => $validated['name'],
             'agent_id' => $validated['agent_id'],
@@ -558,7 +618,7 @@ class AgentController extends Controller
             'address' => $validated['address'] ?? null,
             'branch_id' => ! empty($validated['branch_id']) ? (int) $validated['branch_id'] : null,
             'rank_id' => $validated['rank_id'],
-            'parent_agent_id' => $request->has('parent_agent_id') ? ($validated['parent_agent_id'] ?? null) : $agent->parent_agent_id,
+            'parent_agent_id' => $parentAgentId,
             'reporting_staff_id' => $request->has('reporting_staff_id') ? ($validated['reporting_staff_id'] ?? null) : $agent->reporting_staff_id,
             'joining_date' => $validated['joining_date'],
             'status' => $validated['status'],
@@ -568,6 +628,8 @@ class AgentController extends Controller
         if ($rawPassword !== null) {
             $updateData['password'] = Hash::make($rawPassword);
         }
+
+        Agent::releaseTrashedUniqueConflicts($validated['agent_id'], $validated['email'], $agent->id);
 
         $agent->update($updateData);
 
@@ -580,24 +642,29 @@ class AgentController extends Controller
             ]);
         }
 
-        if ($rawPassword !== null || ! $agent->user_id || $profileImagePath !== $agent->getOriginal('profile_image')) {
-            $this->syncAgentUser($agent, $rawPassword ?? 'password123');
+        if ($rawPassword !== null) {
+            $this->syncAgentUser($agent, $rawPassword);
+            $agent->saveViewablePassword($rawPassword);
+        } elseif (! $agent->user_id || $profileImagePath !== $agent->getOriginal('profile_image')) {
+            $this->syncAgentUser($agent, null);
         }
 
         $emailDispatched = false;
         if ($rawPassword !== null && $request->boolean('send_welcome_email') && ! empty($agent->email)) {
             try {
                 $agent->loadMissing(['branch', 'rank']);
+                $loginLink = $agent->generateLoginLink();
                 Mail::to($agent->email)->send(new AccountWelcomeMail(
                     recipientName: $agent->name,
                     accountType: 'Agent',
                     loginEmail: $agent->email,
                     rawPassword: $rawPassword,
-                    loginUrl: route('superadmin.login'),
+                    loginUrl: route('agent.login'),
                     identifier: $agent->agent_id,
                     branchName: $agent->branch?->name,
                     roleOrRank: $agent->rank?->name,
-                    customMessage: 'Your agent portal login password has been updated by an administrator.'
+                    customMessage: 'Your agent portal login password has been updated by an administrator.',
+                    magicLoginUrl: $loginLink
                 ));
                 $emailDispatched = true;
             } catch (\Throwable $e) {
@@ -637,6 +704,15 @@ class AgentController extends Controller
             auditable: $agent,
             newValues: ['status' => $newStatus]
         );
+
+        try {
+            app(AgentNotificationService::class)->notifyAccountStatusEvent(
+                $agent,
+                $newStatus === 'active' ? 'activated' : 'deactivated'
+            );
+        } catch (\Throwable $e) {
+            Log::warning("Agent status toggle notification error: {$e->getMessage()}");
+        }
 
         return redirect()->back()
             ->with('success', "Agent '{$agent->name}' has been {$actionWord}.");
@@ -744,16 +820,18 @@ class AgentController extends Controller
         if (! empty($agent->email)) {
             try {
                 $agent->loadMissing(['branch', 'rank']);
+                $loginLink = $agent->generateLoginLink();
                 Mail::to($agent->email)->send(new AccountWelcomeMail(
                     recipientName: $agent->name,
                     accountType: 'Agent',
                     loginEmail: $agent->email,
                     rawPassword: '(Your configured account password)',
-                    loginUrl: route('superadmin.login'),
+                    loginUrl: route('agent.login'),
                     identifier: $agent->agent_id,
                     branchName: $agent->branch?->name,
                     roleOrRank: $agent->rank?->name,
-                    customMessage: "Congratulations! Your agent registration has been officially verified and accepted by Central Administration, assigned to {$branchName}{$placeText}. Your account is now fully active."
+                    customMessage: 'Congratulations! Your agent registration has been officially verified and accepted by Central Administration. Your Free Field agent account is now fully active.',
+                    magicLoginUrl: $loginLink
                 ));
                 $emailDispatched = true;
             } catch (\Throwable $e) {
@@ -768,6 +846,16 @@ class AgentController extends Controller
             oldValues: ['status' => $oldStatus, 'branch_id' => $oldBranchId],
             newValues: ['status' => Agent::STATUS_ACTIVE, 'branch_id' => $agent->branch_id, 'place' => $agent->place]
         );
+
+        try {
+            $notificationService = app(AgentNotificationService::class);
+            $notificationService->notifyAccountStatusEvent($agent, 'activated');
+            if ($agent->parent_agent_id) {
+                $notificationService->notifyDownlineEvent($agent, 'activated');
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Agent accept notification error: {$e->getMessage()}");
+        }
 
         $flashMessage = "Agent '{$agent->name}' ({$agent->agent_id}) has been verified, accepted, and assigned to {$branchName}{$placeText} successfully.";
         if ($emailDispatched) {
@@ -800,6 +888,16 @@ class AgentController extends Controller
             newValues: ['status' => Agent::STATUS_REJECTED]
         );
 
+        try {
+            $notificationService = app(AgentNotificationService::class);
+            $notificationService->notifyAccountStatusEvent($agent, 'rejected');
+            if ($agent->parent_agent_id) {
+                $notificationService->notifyDownlineEvent($agent, 'rejected');
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Agent reject notification error: {$e->getMessage()}");
+        }
+
         return redirect()->back()
             ->with('success', "Agent '{$agent->name}' ({$agent->agent_id}) has been rejected.");
     }
@@ -807,7 +905,7 @@ class AgentController extends Controller
     /**
      * Ensure a User account exists and is synced for the agent.
      */
-    protected function syncAgentUser(Agent $agent, string $password): User
+    protected function syncAgentUser(Agent $agent, ?string $password = null): User
     {
         $agentRole = Role::firstOrCreate(['slug' => 'agent'], [
             'name' => 'Agent',
@@ -822,13 +920,16 @@ class AgentController extends Controller
         }
 
         if ($user) {
-            $user->update([
+            $userData = [
                 'name' => $agent->name,
                 'email' => $agent->email,
-                'password' => Hash::make($password),
                 'branch_id' => $agent->branch_id,
                 'profile_image' => $agent->profile_image,
-            ]);
+            ];
+            if ($password !== null && $password !== '') {
+                $userData['password'] = Hash::make($password);
+            }
+            $user->update($userData);
             $user->roles()->syncWithoutDetaching([$agentRole->id]);
 
             if ((int) $agent->user_id !== (int) $user->id) {
@@ -838,10 +939,14 @@ class AgentController extends Controller
             return $user;
         }
 
+        $newPasswordHash = ($password !== null && $password !== '')
+            ? Hash::make($password)
+            : ($agent->getAttributes()['password'] ?? Hash::make('password123'));
+
         $newUser = User::create([
             'name' => $agent->name,
             'email' => $agent->email,
-            'password' => Hash::make($password),
+            'password' => $newPasswordHash,
             'branch_id' => $agent->branch_id,
             'profile_image' => $agent->profile_image,
             'email_verified_at' => now(),
@@ -852,5 +957,59 @@ class AgentController extends Controller
         $agent->updateQuietly(['user_id' => $newUser->id]);
 
         return $newUser;
+    }
+
+    /**
+     * Dispatch a cryptographically signed direct login link email to the agent.
+     */
+    public function sendLoginLink(Agent $agent)
+    {
+        $this->authorizeBranchAccess($agent->branch_id);
+
+        if (empty($agent->email)) {
+            return back()->with('error', "Cannot send login link: Agent '{$agent->name}' does not have an email address configured.");
+        }
+
+        try {
+            $loginLink = route('agent.login');
+            $agent->loadMissing(['branch', 'rank']);
+
+            Mail::to($agent->email)->send(new AgentLoginLinkMail(
+                agent: $agent,
+                loginLink: $loginLink,
+                expiresAt: null
+            ));
+
+            AuditLog::record(
+                event: 'agent_login_link_sent',
+                description: 'Super Admin ['.auth()->user()->name."] dispatched common agent portal login link email to agent [{$agent->name}] ({$agent->email}).",
+                auditable: $agent,
+                newValues: ['email' => $agent->email]
+            );
+
+            return back()->with('success', "Agent Portal login link has been sent to {$agent->email} successfully.");
+        } catch (\Throwable $e) {
+            Log::error("Failed to email agent login link to {$agent->email}: ".$e->getMessage());
+
+            return back()->with('error', "Could not send email to {$agent->email}. Please check mail configuration or copy the link manually.");
+        }
+    }
+
+    /**
+     * Provide a fresh direct login link and details via JSON for modals or dynamic copy buttons.
+     */
+    public function loginLink(Agent $agent)
+    {
+        $this->authorizeBranchAccess($agent->branch_id);
+
+        return response()->json([
+            'success' => true,
+            'agent_id' => $agent->id,
+            'agent_code' => $agent->member_code ?? $agent->agent_id,
+            'name' => $agent->name,
+            'email' => $agent->email,
+            'login_link' => route('agent.login'),
+            'send_email_url' => route('admin.agents.send-login-link', $agent),
+        ]);
     }
 }

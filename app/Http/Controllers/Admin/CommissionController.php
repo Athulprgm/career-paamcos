@@ -10,6 +10,7 @@ use App\Models\DepositCollection;
 use App\Models\DepositScheme;
 use App\Services\CommissionService;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Validation\ValidationException;
 
 class CommissionController extends Controller
@@ -114,6 +115,15 @@ class CommissionController extends Controller
             $query->byPeriod($request->period);
         }
 
+        // Allocation type filter (direct / override / gap)
+        if ($request->filled('allocation_type')) {
+            $query->byAllocationType($request->allocation_type);
+        }
+
+        if ($request->filled('commission_type')) {
+            $query->byCommissionType($request->commission_type);
+        }
+
         // Real Database Values
         $pendingQuery = (clone $query)->where('status', Commission::STATUS_PENDING);
         $pendingCount = (clone $pendingQuery)->count();
@@ -132,14 +142,33 @@ class CommissionController extends Controller
         $paidAmount = (float) (clone $paidQuery)->sum('commission_amount');
 
         $currentPeriod = now()->format('Y-m');
-        $currentPeriodQuery = (clone $query)->where('period', $currentPeriod);
+        $currentPeriodQuery = (clone $query)
+            ->where('period', $currentPeriod)
+            ->where('status', '!=', Commission::STATUS_REJECTED);
         $currentPeriodAmount = (float) (clone $currentPeriodQuery)->sum('commission_amount');
         $currentPeriodCount = (clone $currentPeriodQuery)->count();
 
         $totalCommissionAmount = (float) (clone $query)->where('status', '!=', Commission::STATUS_REJECTED)->sum('commission_amount');
 
+        $nonRejectedQuery = (clone $query)->where('status', '!=', Commission::STATUS_REJECTED);
+        $directCommissionAmount = (float) (clone $nonRejectedQuery)->directOnly()->sum('commission_amount');
+        $directCommissionCount = (int) (clone $nonRejectedQuery)->directOnly()->count();
+        $overrideCommissionAmount = (float) (clone $nonRejectedQuery)->byAllocationType(Commission::ALLOCATION_OVERRIDE)->sum('commission_amount');
+        $overrideCommissionCount = (int) (clone $nonRejectedQuery)->byAllocationType(Commission::ALLOCATION_OVERRIDE)->count();
+        $gapCommissionAmount = (float) (clone $nonRejectedQuery)->gapOnly()->sum('commission_amount');
+        $gapCommissionCount = (int) (clone $nonRejectedQuery)->gapOnly()->count();
+
         // Recent Commissions
-        $recentCommissions = (clone $query)->with(['agent', 'customer', 'deposit', 'collection', 'rule'])
+        $recentCommissions = (clone $query)->with([
+            'agent.rank',
+            'sourceAgent.rank',
+            'originalRank',
+            'customer',
+            'lead',
+            'deposit',
+            'collection',
+            'rule',
+        ])
             ->latest()
             ->limit(10)
             ->get();
@@ -149,7 +178,7 @@ class CommissionController extends Controller
             ? Branch::where('id', $restrictedBranchId)->get()
             : Branch::active()->orderBy('name')->get();
 
-        $agentQuery = Agent::active()->orderBy('name');
+        $agentQuery = Agent::normalAgents()->active()->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentQuery->where('branch_id', $restrictedBranchId);
         }
@@ -173,6 +202,12 @@ class CommissionController extends Controller
             'currentPeriodAmount',
             'currentPeriodCount',
             'totalCommissionAmount',
+            'directCommissionAmount',
+            'directCommissionCount',
+            'overrideCommissionAmount',
+            'overrideCommissionCount',
+            'gapCommissionAmount',
+            'gapCommissionCount',
             'recentCommissions',
             'branches',
             'agents',
@@ -198,10 +233,16 @@ class CommissionController extends Controller
 
         $query = Commission::with([
             'agent.careerLevel',
+            'agent.rank',
+            'sourceAgent.rank',
+            'originalRank',
+            'lead',
             'branch',
             'customer',
             'deposit.scheme',
+            'deposit.lead',
             'deposit.agent.careerLevel',
+            'deposit.agent.rank',
             'deposit.customer',
             'deposit.branch',
             'collection',
@@ -232,19 +273,72 @@ class CommissionController extends Controller
             $query->byScheme($request->scheme_id);
         }
 
+        if ($request->filled('commission_type')) {
+            $query->byCommissionType($request->commission_type);
+        }
+
+        if ($request->filled('allocation_type')) {
+            $query->byAllocationType($request->allocation_type);
+        }
+
+        if ($request->filled('is_gap')) {
+            $request->boolean('is_gap') ? $query->gapOnly() : $query->nonGapOnly();
+        }
+
         if ($request->filled('search')) {
             $query->search($request->search);
         }
 
-        $commissions = $query->orderByRaw('COALESCE(deposit_id, 0) DESC, payout_year ASC, id DESC')
-            ->paginate(30)
+        $totalMatchingCommissions = (clone $query)->count();
+        $depositPaginator = (clone $query)
+            ->selectRaw('COALESCE(deposit_id, 0) as group_deposit_id, MAX(id) as latest_comm_id')
+            ->groupByRaw('COALESCE(deposit_id, 0)')
+            ->orderByDesc('latest_comm_id')
+            ->paginate(10)
             ->withQueryString();
+
+        $pageGroupIds = $depositPaginator->pluck('group_deposit_id')->map(fn ($id) => (int) $id)->all();
+        $pageCommissionItems = $pageGroupIds !== []
+            ? (clone $query)
+                ->where(function ($q) use ($pageGroupIds) {
+                    $nonZeroIds = array_values(array_filter($pageGroupIds, fn (int $id) => $id > 0));
+                    if ($nonZeroIds !== []) {
+                        $q->whereIn('deposit_id', $nonZeroIds);
+                    }
+                    if (in_array(0, $pageGroupIds, true)) {
+                        $q->orWhereNull('deposit_id');
+                    }
+                })
+                ->orderByRaw('COALESCE(deposit_id, 0) DESC, payout_year ASC, period ASC, is_override ASC, id ASC')
+                ->get()
+            : collect();
+
+        $commissions = new LengthAwarePaginator(
+            $pageCommissionItems,
+            $totalMatchingCommissions,
+            max(1, $totalMatchingCommissions),
+            1,
+            [
+                'path' => $request->url(),
+                'query' => $request->query(),
+            ]
+        );
+
+        $depositIds = $commissions->pluck('deposit_id')->filter()->unique()->values();
+        $depositTotalsMap = $depositIds->isNotEmpty()
+            ? Commission::whereIn('deposit_id', $depositIds)
+                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->selectRaw('deposit_id, COUNT(*) as valid_count, SUM(COALESCE(commission_amount, 0)) as valid_sum')
+                ->groupBy('deposit_id')
+                ->get()
+                ->keyBy('deposit_id')
+            : collect();
 
         $branches = $restrictedBranchId !== null
             ? Branch::where('id', $restrictedBranchId)->get()
             : Branch::active()->orderBy('name')->get();
 
-        $agentQuery = Agent::active()->orderBy('name');
+        $agentQuery = Agent::normalAgents()->active()->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentQuery->where('branch_id', $restrictedBranchId);
         }
@@ -253,13 +347,37 @@ class CommissionController extends Controller
         $schemes = DepositScheme::orderBy('name')->get();
         $periods = Commission::select('period')->distinct()->orderBy('period', 'desc')->pluck('period');
 
-        // Calculate KPI Metrics and Status Counts (scoped by restrictions)
-        $statsBase = Commission::query();
+        // Calculate KPI Metrics and Status Counts scoped by active non-status filters
+        $nonTypeStatsBase = Commission::query();
         if ($restrictedBranchId !== null) {
-            $statsBase->where('branch_id', $restrictedBranchId);
+            $nonTypeStatsBase->where('branch_id', $restrictedBranchId);
+        } elseif ($request->filled('branch_id')) {
+            $nonTypeStatsBase->where('branch_id', $request->branch_id);
         }
         if ($restrictedAgentId !== null) {
-            $statsBase->where('agent_id', $restrictedAgentId);
+            $nonTypeStatsBase->where('agent_id', $restrictedAgentId);
+        } elseif ($request->filled('agent_id')) {
+            $nonTypeStatsBase->where('agent_id', $request->agent_id);
+        }
+        if ($request->filled('period')) {
+            $nonTypeStatsBase->byPeriod($request->period);
+        }
+        if ($request->filled('scheme_id')) {
+            $nonTypeStatsBase->byScheme($request->scheme_id);
+        }
+        if ($request->filled('search')) {
+            $nonTypeStatsBase->search($request->search);
+        }
+
+        $statsBase = (clone $nonTypeStatsBase);
+        if ($request->filled('commission_type')) {
+            $statsBase->byCommissionType($request->commission_type);
+        }
+        if ($request->filled('allocation_type')) {
+            $statsBase->byAllocationType($request->allocation_type);
+        }
+        if ($request->filled('is_gap')) {
+            $request->boolean('is_gap') ? $statsBase->gapOnly() : $statsBase->nonGapOnly();
         }
 
         $statusRows = (clone $statsBase)
@@ -269,6 +387,18 @@ class CommissionController extends Controller
 
         $statusCounts = $statusRows->pluck('cnt', 'status')->map(fn ($v) => (int) $v)->toArray();
         $statusAmounts = $statusRows->pluck('total_sum', 'status')->map(fn ($v) => (float) $v)->toArray();
+
+        $spotAmount = (float) (clone $nonTypeStatsBase)->spot()->where('status', '!=', Commission::STATUS_REJECTED)->sum('commission_amount');
+        $regularAmount = (float) (clone $nonTypeStatsBase)->regular()->where('status', '!=', Commission::STATUS_REJECTED)->sum('commission_amount');
+        $spotCount = (int) (clone $nonTypeStatsBase)->spot()->where('status', '!=', Commission::STATUS_REJECTED)->count();
+        $regularCount = (int) (clone $nonTypeStatsBase)->regular()->where('status', '!=', Commission::STATUS_REJECTED)->count();
+
+        $directAmount = (float) (clone $nonTypeStatsBase)->directOnly()->where('status', '!=', Commission::STATUS_REJECTED)->sum('commission_amount');
+        $directCount = (int) (clone $nonTypeStatsBase)->directOnly()->where('status', '!=', Commission::STATUS_REJECTED)->count();
+        $overrideAmount = (float) (clone $nonTypeStatsBase)->byAllocationType(Commission::ALLOCATION_OVERRIDE)->where('status', '!=', Commission::STATUS_REJECTED)->sum('commission_amount');
+        $overrideCount = (int) (clone $nonTypeStatsBase)->byAllocationType(Commission::ALLOCATION_OVERRIDE)->where('status', '!=', Commission::STATUS_REJECTED)->count();
+        $gapAmount = (float) (clone $nonTypeStatsBase)->gapOnly()->where('status', '!=', Commission::STATUS_REJECTED)->sum('commission_amount');
+        $gapCount = (int) (clone $nonTypeStatsBase)->gapOnly()->where('status', '!=', Commission::STATUS_REJECTED)->count();
 
         $kpis = [
             'total_count' => array_sum($statusCounts),
@@ -283,6 +413,16 @@ class CommissionController extends Controller
             'paid_amount' => (float) ($statusAmounts[Commission::STATUS_PAID] ?? 0),
             'rejected_count' => (int) ($statusCounts[Commission::STATUS_REJECTED] ?? 0),
             'rejected_amount' => (float) ($statusAmounts[Commission::STATUS_REJECTED] ?? 0),
+            'spot_amount' => $spotAmount,
+            'regular_amount' => $regularAmount,
+            'spot_count' => $spotCount,
+            'regular_count' => $regularCount,
+            'direct_amount' => $directAmount,
+            'direct_count' => $directCount,
+            'override_amount' => $overrideAmount,
+            'override_count' => $overrideCount,
+            'gap_amount' => $gapAmount,
+            'gap_count' => $gapCount,
         ];
 
         return view('admin.commissions.index', compact(
@@ -294,7 +434,9 @@ class CommissionController extends Controller
             'restrictedBranchId',
             'restrictedAgentId',
             'kpis',
-            'statusCounts'
+            'statusCounts',
+            'depositTotalsMap',
+            'depositPaginator'
         ));
     }
 
@@ -346,7 +488,19 @@ class CommissionController extends Controller
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 
-        $query = Commission::with(['agent', 'branch', 'customer', 'deposit', 'collection', 'rule', 'payer', 'approver']);
+        $query = Commission::with([
+            'agent.rank',
+            'sourceAgent.rank',
+            'originalRank',
+            'lead',
+            'branch',
+            'customer',
+            'deposit',
+            'collection',
+            'rule',
+            'payer',
+            'approver',
+        ]);
 
         if ($restrictedBranchId !== null) {
             $query->where('branch_id', $restrictedBranchId);
@@ -368,6 +522,14 @@ class CommissionController extends Controller
             $query->byPeriod($request->period);
         }
 
+        if ($request->filled('commission_type')) {
+            $query->byCommissionType($request->commission_type);
+        }
+
+        if ($request->filled('allocation_type')) {
+            $query->byAllocationType($request->allocation_type);
+        }
+
         if ($request->filled('search')) {
             $query->search($request->search);
         }
@@ -378,7 +540,7 @@ class CommissionController extends Controller
             ? Branch::where('id', $restrictedBranchId)->get()
             : Branch::active()->orderBy('name')->get();
 
-        $agentQuery = Agent::active()->orderBy('name');
+        $agentQuery = Agent::normalAgents()->active()->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentQuery->where('branch_id', $restrictedBranchId);
         }
@@ -411,10 +573,16 @@ class CommissionController extends Controller
 
         $query = Commission::with([
             'agent.careerLevel',
+            'agent.rank',
+            'sourceAgent.rank',
+            'originalRank',
+            'lead',
             'branch',
             'customer',
             'deposit.scheme',
+            'deposit.lead',
             'deposit.agent.careerLevel',
+            'deposit.agent.rank',
             'deposit.customer',
             'deposit.branch',
             'collection',
@@ -437,11 +605,19 @@ class CommissionController extends Controller
             $query->byPeriod($request->period);
         }
 
+        if ($request->filled('commission_type')) {
+            $query->byCommissionType($request->commission_type);
+        }
+
+        if ($request->filled('allocation_type')) {
+            $query->byAllocationType($request->allocation_type);
+        }
+
         if ($request->filled('search')) {
             $query->search($request->search);
         }
 
-        $commissions = $query->orderByRaw('COALESCE(deposit_id, 0) DESC, payout_year ASC, id DESC')
+        $commissions = $query->orderByRaw('COALESCE(deposit_id, 0) DESC, payout_year ASC, period ASC, is_gap ASC, is_override ASC, id ASC')
             ->paginate(30)
             ->withQueryString();
 
@@ -449,7 +625,7 @@ class CommissionController extends Controller
             ? Branch::where('id', $restrictedBranchId)->get()
             : Branch::active()->orderBy('name')->get();
 
-        $agentQuery = Agent::active()->orderBy('name');
+        $agentQuery = Agent::normalAgents()->active()->orderBy('name');
         if ($restrictedBranchId !== null) {
             $agentQuery->where('branch_id', $restrictedBranchId);
         }
@@ -478,11 +654,17 @@ class CommissionController extends Controller
 
         $commission->load([
             'agent.rank',
+            'sourceAgent.rank',
+            'originalRank',
+            'lead',
             'branch',
             'customer',
             'deposit.scheme',
+            'deposit.lead',
             'collection',
             'rule',
+            'rankAllocations.originalRank',
+            'rankAllocations.recipientAgent.rank',
             'creator',
             'approver',
             'payer',
@@ -490,7 +672,30 @@ class CommissionController extends Controller
             'auditLogs.user',
         ]);
 
-        return view('admin.commissions.show', compact('commission'));
+        $transactionBreakdown = $this->commissionService->getTransactionBreakdown($commission);
+
+        // Enforce agent isolation: non-admin agents only see their own commission & rank allocations
+        $restrictedAgentId = $this->getRestrictedAgentId();
+        if ($restrictedAgentId !== null) {
+            $ownComms = $transactionBreakdown['commissions']
+                ->where('agent_id', $restrictedAgentId)
+                ->values();
+            $ownAllocs = $transactionBreakdown['rank_allocations']
+                ->where('recipient_agent_id', $restrictedAgentId)
+                ->values();
+            $activeOwn = $ownComms->reject(fn (Commission $c): bool => $c->isRejected());
+
+            $transactionBreakdown = [
+                'commissions' => $ownComms,
+                'rank_allocations' => $ownAllocs,
+                'direct_total' => (float) $activeOwn->filter(fn (Commission $c): bool => $c->isDirect())->sum('calculated_amount'),
+                'override_total' => (float) $activeOwn->filter(fn (Commission $c): bool => $c->isOccupiedOverride())->sum('calculated_amount'),
+                'gap_total' => (float) $activeOwn->filter(fn (Commission $c): bool => $c->isGap())->sum('calculated_amount'),
+                'grand_total' => (float) $activeOwn->sum('calculated_amount'),
+            ];
+        }
+
+        return view('admin.commissions.show', compact('commission', 'transactionBreakdown'));
     }
 
     /**

@@ -304,7 +304,7 @@
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const toggleModalEl = document.getElementById('toggleStaffStatusModal');
-    const toggleModal = toggleModalEl ? new bootstrap.Modal(toggleModalEl) : null;
+    const toggleModal = (toggleModalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(toggleModalEl) : null;
     const toggleForm = document.getElementById('toggleStaffStatusForm');
     const toggleTitle = document.getElementById('toggleStaffStatusModalLabel');
     const toggleSubtitle = document.getElementById('toggleStaffModalSubtitle');
@@ -368,7 +368,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Delete Staff Member Modal
     const deleteModalEl = document.getElementById('deleteStaffModal');
-    const deleteModal = deleteModalEl ? new bootstrap.Modal(deleteModalEl) : null;
+    const deleteModal = (deleteModalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(deleteModalEl) : null;
     const deleteForm = document.getElementById('deleteStaffForm');
     const deleteName = document.getElementById('deleteStaffModalName');
     const deleteId = document.getElementById('deleteStaffModalId');

@@ -196,6 +196,33 @@ class PermissionSeeder extends Seeder
                 'description' => 'Inspect comprehensive system audit trail, security events, and user activities.',
             ],
         ],
+        'shares' => [
+            [
+                'slug' => 'view-shares',
+                'name' => 'View Shareholding & Transactions',
+                'description' => 'View shareholder accounts, share balances, certificates, receipts, and purchase history.',
+            ],
+            [
+                'slug' => 'create-shares',
+                'name' => 'Record Share Purchases',
+                'description' => 'Allocate initial and additional shares and record share purchase payments.',
+            ],
+            [
+                'slug' => 'verify-shares',
+                'name' => 'Verify Share Payments',
+                'description' => 'Execute Level-1 verification of share purchase payments and references.',
+            ],
+            [
+                'slug' => 'approve-shares',
+                'name' => 'Approve Share Allotments',
+                'description' => 'Authorize verified share purchases, issue digital certificates, or reject requests.',
+            ],
+            [
+                'slug' => 'manage-shares',
+                'name' => 'Manage Share Module',
+                'description' => 'Full operational management of shareholder records, certificates, and share capital reports.',
+            ],
+        ],
     ];
 
     /**
@@ -218,6 +245,9 @@ class PermissionSeeder extends Seeder
             'verify-deposits',
             'view-schemes',
             'view-customers',
+            'view-shares',
+            'verify-shares',
+            'approve-shares',
             'view-reports',
             'export-reports',
         ],
@@ -230,6 +260,9 @@ class PermissionSeeder extends Seeder
             'view-schemes',
             'view-deposits',
             'create-deposits',
+            'view-shares',
+            'create-shares',
+            'verify-shares',
             'view-commissions',
             'view-reports',
             'export-reports',

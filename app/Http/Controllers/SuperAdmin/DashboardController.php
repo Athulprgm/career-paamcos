@@ -51,7 +51,7 @@ class DashboardController extends Controller
         $pendingCommissionsAmount = (float) Commission::where('status', Commission::STATUS_PENDING)->sum('commission_amount');
         $paidCommissionsAmount = (float) Commission::where('status', Commission::STATUS_PAID)->sum('commission_amount');
 
-        $pendingAgentsCount = Agent::where('status', Agent::STATUS_PENDING)->count();
+        $pendingAgentsCount = Agent::normalAgents()->where('status', Agent::STATUS_PENDING)->count();
         $pendingPromotionsCount = PromotionRequest::where('status', PromotionRequest::STATUS_PENDING_REVIEW)->count();
 
         $stats = [
@@ -69,8 +69,8 @@ class DashboardController extends Controller
             'staff_positions' => StaffPosition::count(),
             'agent_ranks' => AgentRank::count(),
             'total_staff' => Staff::count(),
-            'total_agents' => Agent::count(),
-            'active_agents' => Agent::where('status', Agent::STATUS_ACTIVE)->count(),
+            'total_agents' => Agent::normalAgents()->count(),
+            'active_agents' => Agent::normalAgents()->where('status', Agent::STATUS_ACTIVE)->count(),
             'pending_agents_count' => $pendingAgentsCount,
             'total_customers' => $totalCustomers,
             'active_customers' => $activeCustomers,
@@ -122,7 +122,7 @@ class DashboardController extends Controller
             : 100.0;
 
         // ─── 4. Top Performing Field Agents ─────────────────────────────────────
-        $topAgents = Agent::with(['branch:id,name,code', 'rank:id,name,level', 'user.roles'])
+        $topAgents = Agent::normalAgents()->with(['branch:id,name,code', 'rank:id,name,level', 'user.roles'])
             ->withCount(['deposits', 'customers'])
             ->withSum(['deposits' => function ($q) {
                 $q->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED]);
@@ -174,6 +174,9 @@ class DashboardController extends Controller
             ->take(5)
             ->get();
 
+        // ─── 8. Share Capital & Shareholder Summary ──────────────────────────────
+        $shareSummary = $this->analytics->getShareSummary();
+
         return view('superadmin.dashboard', compact(
             'stats',
             'monthlyTrends',
@@ -192,7 +195,8 @@ class DashboardController extends Controller
             'pendingApprovalDeposits',
             'branches',
             'recent_branches',
-            'recentAudits'
+            'recentAudits',
+            'shareSummary'
         ));
     }
 }

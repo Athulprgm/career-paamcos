@@ -45,7 +45,9 @@ class User extends Authenticatable
                 return asset($image);
             }
 
-            return asset('storage/'.ltrim($image, '/'));
+            $relativePath = ltrim((string) preg_replace('#^/?storage/#', '', $image), '/');
+
+            return asset('storage/'.$relativePath);
         }
 
         if ($this->isSuperAdmin()) {
@@ -56,6 +58,19 @@ class User extends Authenticatable
             if (file_exists(public_path('logo-transparent.png'))) {
                 return asset('logo-transparent.png');
             }
+        }
+
+        return null;
+    }
+
+    public function getIdCoverUrlAttribute(): ?string
+    {
+        if (file_exists(public_path('images/agent-id-cover.jpg'))) {
+            return asset('images/agent-id-cover.jpg');
+        }
+
+        if (file_exists(public_path('agent-id-cover.jpg'))) {
+            return asset('agent-id-cover.jpg');
         }
 
         return null;
@@ -94,6 +109,11 @@ class User extends Authenticatable
     public function agentProfile()
     {
         return $this->hasOne(Agent::class, 'user_id');
+    }
+
+    public function profileChangeRequests()
+    {
+        return $this->hasMany(AgentProfileChangeRequest::class, 'user_id');
     }
 
     public function getAgentProfileAttribute(): ?Agent
@@ -139,7 +159,7 @@ class User extends Authenticatable
         $agent = Agent::where('user_id', $this->id)->first();
 
         if (! $agent) {
-            $code = Agent::generateAgentId($this->name, $this->created_at ?? now());
+            $code = Agent::generateAgentId($this->name, $this->created_at ?? now(), true);
             $agent = Agent::create([
                 'user_id' => $this->id,
                 'name' => $this->name,

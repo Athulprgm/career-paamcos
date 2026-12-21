@@ -2,213 +2,67 @@
 
 namespace App\Http\Controllers\Api\Agent;
 
-use App\Models\AuditLog;
-use App\Models\Commission;
-use App\Models\Deposit;
-use App\Models\Lead;
-use App\Models\PromotionRequest;
-use Carbon\Carbon;
+use App\Models\Agent;
+use App\Models\AgentDeviceToken;
+use App\Models\AgentNotification;
+use App\Services\AgentNotificationService;
+use App\Services\FcmService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Support\Facades\Cache;
 
 class NotificationController extends BaseAgentApiController
 {
+    public function __construct(
+        protected AgentNotificationService $notificationService,
+        protected FcmService $fcmService
+    ) {}
+
     /**
      * Return list of agent notifications with unread count and pagination.
      */
     public function index(Request $request): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
-        $agentId = (int) $agent->id;
-        $branchId = (int) ($agent->branch_id ?? auth()->user()->branch_id ?? 1);
-        $category = $request->get('category') ?? $request->get('type', 'all');
+        $category = (string) ($request->get('category') ?? $request->get('type', 'all'));
 
-        $readIds = Cache::get("agent_{$agentId}_read_notifications", []);
-        if (! is_array($readIds)) {
-            $readIds = [];
-        }
-        $markAllReadAt = Cache::get("agent_{$agentId}_all_read_at");
-        $markAllReadCarbon = $markAllReadAt ? Carbon::parse($markAllReadAt) : null;
+        $serviceData = $this->notificationService->getNotifications(
+            agent: $agent,
+            category: $category,
+            limit: 0,
+            forMobileApi: true
+        );
 
-        $notifications = collect();
+        $items = collect($serviceData['notifications'])->map(static function (array $item): array {
+            return [
+                'id' => (int) $item['id'],
+                'title' => (string) $item['title'],
+                'body' => (string) ($item['body'] ?? ''),
+                'category' => (string) $item['category'],
+                'is_read' => (bool) $item['is_read'],
+                'created_at' => (string) $item['created_at'],
+                'link_route' => $item['link_route'] ?? null,
+                'entity_type' => $item['entity_type'] ?? null,
+                'entity_id' => $item['entity_id'] ?? null,
+                'meta' => $item['meta'] ?? null,
+            ];
+        })->values();
 
-        // 1. Deposits
-        if ($category === 'all' || $category === 'deposits') {
-            $deposits = Deposit::where('agent_id', $agentId)
-                ->with(['customer', 'scheme'])
-                ->latest('updated_at')
-                ->limit(20)
-                ->get();
-
-            foreach ($deposits as $dep) {
-                $status = strtoupper((string) $dep->status);
-                $custName = $dep->customer?->name ?? 'Customer';
-                $accNum = $dep->account_number ?? $dep->deposit_number ?? ('DEP'.$dep->id);
-                $amt = number_format((float) ($dep->amount ?? 0), 2);
-                $notifId = 100000 + (int) $dep->id;
-                $updatedCarbon = $dep->updated_at ?? now();
-                $isRead = in_array($notifId, $readIds, true)
-                    || ($markAllReadCarbon && $updatedCarbon->lte($markAllReadCarbon));
-
-                $notifications->push([
-                    'id' => $notifId,
-                    'title' => "Deposit #{$accNum} - {$status}",
-                    'body' => "{$custName}: ₹{$amt} in {$dep->scheme?->name}",
-                    'category' => 'deposits',
-                    'is_read' => $isRead,
-                    'created_at' => $dep->updated_at ? $dep->updated_at->toISOString() : now()->toISOString(),
-                    'link_route' => $dep->lead_id ? "/leads/{$dep->lead_id}" : null,
-                    'entity_type' => 'deposit',
-                    'entity_id' => (int) $dep->id,
-                    'meta' => $status,
-                ]);
-            }
-        }
-
-        // 2. Commissions
-        if ($category === 'all' || $category === 'commissions') {
-            $commissions = Commission::where('agent_id', $agentId)
-                ->with(['deposit', 'customer'])
-                ->latest('updated_at')
-                ->limit(20)
-                ->get();
-
-            foreach ($commissions as $comm) {
-                $status = strtoupper((string) $comm->status);
-                $amt = number_format((float) ($comm->commission_amount ?? 0), 2);
-                $notifId = 200000 + (int) $comm->id;
-                $updatedCarbon = $comm->updated_at ?? now();
-                $isRead = in_array($notifId, $readIds, true)
-                    || ($markAllReadCarbon && $updatedCarbon->lte($markAllReadCarbon));
-
-                $notifications->push([
-                    'id' => $notifId,
-                    'title' => "Commission {$status} (₹{$amt})",
-                    'body' => "Commission #{$comm->commission_number} for period {$comm->period}",
-                    'category' => 'commissions',
-                    'is_read' => $isRead,
-                    'created_at' => $comm->updated_at ? $comm->updated_at->toISOString() : now()->toISOString(),
-                    'link_route' => "/commissions/{$comm->id}",
-                    'entity_type' => 'commission',
-                    'entity_id' => (int) $comm->id,
-                    'meta' => $status,
-                ]);
-            }
-        }
-
-        // 3. Career
-        if ($category === 'all' || $category === 'career') {
-            $requests = PromotionRequest::where('agent_id', $agentId)
-                ->with(['proposedLevel'])
-                ->latest('updated_at')
-                ->limit(10)
-                ->get();
-
-            foreach ($requests as $req) {
-                $targetRank = $req->proposedLevel?->name ?? 'Higher Rank';
-                $status = str_replace('_', ' ', (string) $req->status);
-                $notifId = 300000 + (int) $req->id;
-                $updatedCarbon = $req->updated_at ?? now();
-                $isRead = in_array($notifId, $readIds, true)
-                    || ($markAllReadCarbon && $updatedCarbon->lte($markAllReadCarbon));
-
-                $notifications->push([
-                    'id' => $notifId,
-                    'title' => "Promotion: {$status}",
-                    'body' => "Your promotion application for {$targetRank} is {$status}.",
-                    'category' => 'career',
-                    'is_read' => $isRead,
-                    'created_at' => $req->updated_at ? $req->updated_at->toISOString() : now()->toISOString(),
-                    'link_route' => '/career',
-                    'entity_type' => 'promotion_request',
-                    'entity_id' => (int) $req->id,
-                    'meta' => (string) $req->status,
-                ]);
-            }
-        }
-
-        // 4. Lead Follow-up Reminders
-        if ($category === 'all' || $category === 'branch_notices') {
-            $leadsDue = Lead::where('agent_id', $agentId)
-                ->whereDate('follow_up_date', '<=', today())
-                ->whereNotIn('status', [Lead::STATUS_CONVERTED, Lead::STATUS_NOT_INTERESTED])
-                ->latest('follow_up_date')
-                ->limit(10)
-                ->get();
-
-            foreach ($leadsDue as $leadDue) {
-                $isOverdue = $leadDue->follow_up_date && Carbon::parse($leadDue->follow_up_date)->lt(today());
-                $statusText = $isOverdue ? 'Overdue Follow-up' : 'Follow-up Due Today';
-                $dateFormatted = $leadDue->follow_up_date ? Carbon::parse($leadDue->follow_up_date)->format('d M Y') : 'Today';
-                $notifId = 500000 + (int) $leadDue->id;
-                $updatedCarbon = $leadDue->updated_at ?? now();
-                $isRead = in_array($notifId, $readIds, true)
-                    || ($markAllReadCarbon && $updatedCarbon->lte($markAllReadCarbon));
-
-                $notifications->push([
-                    'id' => $notifId,
-                    'title' => "{$statusText}: {$leadDue->name}",
-                    'body' => "Follow-up scheduled for {$dateFormatted}. Phone: {$leadDue->mobile}",
-                    'category' => 'branch_notices',
-                    'is_read' => $isRead,
-                    'created_at' => $leadDue->updated_at ? $leadDue->updated_at->toISOString() : now()->toISOString(),
-                    'link_route' => "/leads/{$leadDue->id}",
-                    'entity_type' => 'lead',
-                    'entity_id' => (int) $leadDue->id,
-                    'meta' => $leadDue->status,
-                ]);
-            }
-        }
-
-        // 5. Branch Notices
-        if ($category === 'all' || $category === 'branch_notices') {
-            $notices = AuditLog::where('branch_id', $branchId)
-                ->latest('created_at')
-                ->limit(10)
-                ->get();
-
-            foreach ($notices as $notice) {
-                $notifId = 400000 + (int) $notice->id;
-                $createdCarbon = $notice->created_at ?? now();
-                $isRead = in_array($notifId, $readIds, true)
-                    || ($markAllReadCarbon && $createdCarbon->lte($markAllReadCarbon));
-
-                $notifications->push([
-                    'id' => $notifId,
-                    'title' => ucwords(str_replace('_', ' ', (string) $notice->event)),
-                    'body' => (string) $notice->description,
-                    'category' => 'branch_notices',
-                    'is_read' => $isRead,
-                    'created_at' => $notice->created_at ? $notice->created_at->toISOString() : now()->toISOString(),
-                    'link_route' => null,
-                    'entity_type' => 'notice',
-                    'entity_id' => (int) $notice->id,
-                    'meta' => null,
-                ]);
-            }
-        }
-
-        // Sort by created_at desc
-        $sorted = $notifications->sortByDesc('created_at')->values();
-
-        $unreadCount = $sorted->where('is_read', false)->count();
-
-        $page = (int) $request->get('page', 1);
-        $perPage = (int) $request->get('per_page', 20);
-        $slice = $sorted->slice(($page - 1) * $perPage, $perPage)->values();
+        $page = max(1, (int) $request->get('page', 1));
+        $perPage = max(1, min(50, (int) $request->get('per_page', 20)));
+        $slice = $items->slice(($page - 1) * $perPage, $perPage)->values();
 
         $paginator = new LengthAwarePaginator(
             $slice,
-            $sorted->count(),
+            $items->count(),
             $perPage,
             $page,
             ['path' => $request->url(), 'query' => $request->query()]
         );
 
         return response()->json([
-            'unread_count' => (int) $unreadCount,
+            'unread_count' => (int) $serviceData['unread_count'],
+            'counts' => $serviceData['counts'],
             'data' => $slice->all(),
             'meta' => $this->formatPaginationMeta($paginator),
         ]);
@@ -217,24 +71,15 @@ class NotificationController extends BaseAgentApiController
     /**
      * Mark a single notification as read.
      */
-    public function markAsRead(Request $request, $id): JsonResponse
+    public function markAsRead(Request $request, int|string $id): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
-        $agentId = (int) $agent->id;
-        $numId = (int) $id;
-
-        $readIds = Cache::get("agent_{$agentId}_read_notifications", []);
-        if (! is_array($readIds)) {
-            $readIds = [];
-        }
-        if (! in_array($numId, $readIds, true)) {
-            $readIds[] = $numId;
-            Cache::forever("agent_{$agentId}_read_notifications", $readIds);
-        }
+        $this->notificationService->markAsRead($agent, (int) $id);
 
         return response()->json([
             'success' => true,
             'message' => 'Notification marked as read.',
+            'unread_count' => $this->notificationService->getUnreadCount($agent),
         ]);
     }
 
@@ -244,13 +89,135 @@ class NotificationController extends BaseAgentApiController
     public function markAllAsRead(Request $request): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
-        $agentId = (int) $agent->id;
-
-        Cache::forever("agent_{$agentId}_all_read_at", now()->toISOString());
+        $this->notificationService->markAllAsRead($agent);
 
         return response()->json([
             'success' => true,
             'message' => 'All notifications marked as read.',
+            'unread_count' => 0,
         ]);
+    }
+
+    /**
+     * Register or refresh an FCM device token for push notifications.
+     */
+    public function registerDeviceToken(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent(requireActive: false);
+
+        $validated = $request->validate([
+            'token' => ['required', 'string', 'max:4096'],
+            'platform' => ['nullable', 'string', 'in:android,ios,web'],
+            'device_name' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $this->upsertAgentDeviceToken(
+            agent: $agent,
+            userId: auth()->id(),
+            token: trim($validated['token']),
+            platform: $validated['platform'] ?? 'android',
+            deviceName: $validated['device_name'] ?? null
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Device token registered successfully.',
+        ]);
+    }
+
+    /**
+     * Unregister an FCM device token on logout or permission revocation.
+     */
+    public function unregisterDeviceToken(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent(requireActive: false);
+
+        $validated = $request->validate([
+            'token' => ['required', 'string', 'max:4096'],
+        ]);
+
+        $tokenHash = hash('sha256', trim($validated['token']));
+
+        AgentDeviceToken::where('agent_id', $agent->id)
+            ->where('token_hash', $tokenHash)
+            ->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Device token removed successfully.',
+        ]);
+    }
+
+    /**
+     * Create a test notification and send a diagnostic FCM push to the authenticated agent's devices.
+     */
+    public function sendTestPush(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+
+        $title = 'Pristine Agro Test Notification';
+        $body = "Push notification verified for {$agent->name} ({$agent->agent_id}).";
+
+        $notification = $this->notificationService->notify(
+            agent: $agent,
+            category: AgentNotification::CATEGORY_BRANCH_NOTICES,
+            type: 'test_push',
+            title: $title,
+            body: $body,
+            linkRoute: '/notifications',
+            webLink: route('agent.notifications'),
+            meta: 'TEST',
+            sendPush: false,
+            allowSelfNotification: true
+        );
+
+        $fcmResult = $this->fcmService->sendDiagnosticPush(
+            agent: $agent,
+            title: $title,
+            body: $body,
+            data: [
+                'notification_id' => (string) ($notification?->id ?? ''),
+                'category' => AgentNotification::CATEGORY_BRANCH_NOTICES,
+                'type' => 'test_push',
+                'link_route' => '/notifications',
+            ],
+            allowSelfNotification: true
+        );
+
+        if ($notification && $fcmResult['sent_count'] > 0) {
+            $notification->updateQuietly(['pushed_at' => now()]);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $fcmResult['sent_count'] > 0
+                ? "Test push sent to {$fcmResult['sent_count']} device(s)."
+                : 'In-app notification created. '.($fcmResult['errors'][0] ?? 'No active FCM device pushed.'),
+            'notification_id' => $notification ? (int) $notification->id : null,
+            'fcm' => $fcmResult,
+        ]);
+    }
+
+    protected function upsertAgentDeviceToken(
+        Agent $agent,
+        ?int $userId,
+        string $token,
+        string $platform = 'android',
+        ?string $deviceName = null
+    ): void {
+        $tokenHash = hash('sha256', $token);
+
+        AgentDeviceToken::updateOrCreate(
+            ['token_hash' => $tokenHash],
+            [
+                'agent_id' => $agent->id,
+                'user_id' => $userId,
+                'token' => $token,
+                'platform' => $platform,
+                'device_name' => $deviceName,
+                'is_active' => true,
+                'last_used_at' => now(),
+            ]
+        );
     }
 }

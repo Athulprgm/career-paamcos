@@ -187,15 +187,27 @@ class CommissionHierarchyAndOverrideTest extends TestCase
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
-        // Direct agent L1 gets 4% = ₹4,000
-        $this->assertCount(1, $commissions);
-        $directComm = $commissions->first();
+        // Direct agent L1 gets 4% = ₹4,000, Apex DD gets combined Gap Ranks 2–11 (₹5,900) + Rank 12 own (₹100) = ₹6,000
+        $this->assertCount(2, $commissions);
+        $directComm = $commissions->where('agent_id', $directL1->id)->first();
+        $this->assertNotNull($directComm);
         $this->assertEquals($directL1->id, $directComm->agent_id);
         $this->assertEquals(4000.00, (float) $directComm->commission_amount);
 
         // Recruiter L1 gets NOTHING because they are at the same rank (L1 vs L1)
         $recruiterComm = Commission::where('deposit_id', $deposit->id)->where('agent_id', $recruiterL1->id)->first();
         $this->assertNull($recruiterComm);
+
+        // Apex Deputy Director (Super Admin) gets a single combined record: Rank 12 own (₹100) + gap Ranks 2–11 (₹5,900) = ₹6,000
+        $ddAgent = Agent::getDeputyDirectorAgent();
+        $this->assertNotNull($ddAgent);
+        $this->assertNull($commissions->where('agent_id', $ddAgent->id)->where('is_gap', false)->first());
+        $ddCombined = $commissions->where('agent_id', $ddAgent->id)->where('is_gap', true)->first();
+        $this->assertNotNull($ddCombined);
+        $this->assertEquals(6000.00, (float) $ddCombined->commission_amount);
+        $this->assertSame(100.00, $ddCombined->getGapComponentSummary()['own_amount']);
+        $this->assertSame(5900.00, $ddCombined->getGapComponentSummary()['gap_amount']);
+        $this->assertEquals(10000.00, (float) $commissions->sum('commission_amount'));
     }
 
     /**
@@ -210,26 +222,34 @@ class CommissionHierarchyAndOverrideTest extends TestCase
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
-        // Both direct L1 (4%) and recruiter L2 (1.5%) receive commission
-        $this->assertCount(2, $commissions);
+        // Direct L1 (4%), recruiter L2 (1.5%), and combined Apex DD [Ranks 3–11 gap (4.4%) + Apex own (0.10%)] = 3 records
+        $this->assertCount(3, $commissions);
 
         $directComm = $commissions->where('agent_id', $directL1->id)->first();
         $this->assertNotNull($directComm);
         $this->assertEquals(4000.00, (float) $directComm->commission_amount);
 
-        $overrideComm = $commissions->where('agent_id', $recruiterL2->id)->first();
+        $overrideComm = $commissions->where('agent_id', $recruiterL2->id)->where('is_gap', false)->first();
         $this->assertNotNull($overrideComm);
         $this->assertEquals(1500.00, (float) $overrideComm->commission_amount); // 1.5% of 100,000
 
-        // Ineligible recruiter test: Inactive recruiter earns NO override
+        $ddAgent = Agent::getDeputyDirectorAgent();
+        $ddCombined = $commissions->where('agent_id', $ddAgent->id)->where('is_gap', true)->first();
+        $this->assertEquals(4500.00, (float) $ddCombined?->commission_amount);
+        $this->assertNull($commissions->where('agent_id', $ddAgent->id)->where('is_gap', false)->first());
+
+        // Ineligible recruiter test: Inactive recruiter earns NO override (Rank 2 flows to DD gap)
         $inactiveRecruiterL2 = $this->createAgent(level: 2, branch: $this->branch, active: false);
         $directL1_2 = $this->createAgent(level: 1, parentAgent: $inactiveRecruiterL2, branch: $this->branch);
         $customer2 = $this->createCustomer($directL1_2, $this->branch);
         $deposit2 = $this->createDeposit($customer2, $directL1_2, 100000.00);
 
         $commissions2 = $this->commissionService->calculateAndCreateForDeposit($deposit2, $this->superAdmin);
-        $this->assertCount(1, $commissions2);
-        $this->assertEquals($directL1_2->id, $commissions2->first()->agent_id);
+        // Direct L1 + combined Apex DD [gap (Ranks 2–11) + Apex own (Rank 12)] = 2 records
+        $this->assertCount(2, $commissions2);
+        $this->assertNotNull($commissions2->where('agent_id', $directL1_2->id)->first());
+        $this->assertNull($commissions2->where('agent_id', $inactiveRecruiterL2->id)->first());
+        $this->assertEquals(6000.00, (float) $commissions2->where('agent_id', $ddAgent->id)->where('is_gap', true)->first()?->commission_amount);
     }
 
     /**
@@ -245,10 +265,10 @@ class CommissionHierarchyAndOverrideTest extends TestCase
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
-        // Child L7 earns direct commission (0.40% = ₹400)
-        $this->assertCount(1, $commissions);
-        $this->assertEquals($l7Agent->id, $commissions->first()->agent_id);
-        $this->assertEquals(400.00, (float) $commissions->first()->commission_amount);
+        // Child L7 earns direct commission (0.40% = ₹400), combined Apex DD [gap Ranks 8–11 (₹1,000) + own (₹100)] = ₹1,100
+        $this->assertCount(2, $commissions);
+        $this->assertNotNull($commissions->where('agent_id', $l7Agent->id)->first());
+        $this->assertEquals(400.00, (float) $commissions->where('agent_id', $l7Agent->id)->first()->commission_amount);
 
         // Recruiter L6 has lower rank than direct agent L7 (even if recruiter's DB id < child's DB id).
         // Recruiter must NOT earn override!
@@ -393,7 +413,8 @@ class CommissionHierarchyAndOverrideTest extends TestCase
         // 4. L3_B: 1.00% = ₹1,000 (L3 > L2)
         // 5. L3_A: 0% (same rank as L3_B)
         // 6. L4: 0.80% = ₹800 (L4 > L3)
-        $this->assertCount(4, $commissions);
+        // 7. Apex DD Combined (Ranks 5–11 gap 2.60% + Rank 12 own 0.10%): 2.70% = ₹2,700
+        $this->assertCount(5, $commissions);
 
         $commDirect = $commissions->where('agent_id', $l1_direct->id)->first();
         $this->assertNotNull($commDirect);
@@ -414,6 +435,16 @@ class CommissionHierarchyAndOverrideTest extends TestCase
         $commL4 = $commissions->where('agent_id', $l4->id)->first();
         $this->assertNotNull($commL4);
         $this->assertEquals(800.00, (float) $commL4->commission_amount);
+
+        $ddAgent = Agent::getDeputyDirectorAgent();
+        $this->assertNotNull($ddAgent);
+        $commDDCombined = $commissions->where('agent_id', $ddAgent->id)->where('is_gap', true)->first();
+        $this->assertNull($commissions->where('agent_id', $ddAgent->id)->where('is_gap', false)->first());
+        $this->assertNotNull($commDDCombined);
+        $this->assertEquals(2700.00, (float) $commDDCombined->commission_amount);
+        $this->assertSame(100.00, $commDDCombined->getGapComponentSummary()['own_amount']);
+        $this->assertSame(2600.00, $commDDCombined->getGapComponentSummary()['gap_amount']);
+        $this->assertEquals(10000.00, (float) $commissions->sum('commission_amount'));
     }
 
     /**
@@ -474,8 +505,10 @@ class CommissionHierarchyAndOverrideTest extends TestCase
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
-        $this->assertCount(1, $commissions);
-        $comm = $commissions->first();
+        // Direct agent L1 + combined Apex DD [gap (Ranks 2–11) + Apex own (Rank 12)] = 2 records
+        $this->assertCount(2, $commissions);
+        $comm = $commissions->where('agent_id', $freeAgent->id)->first();
+        $this->assertNotNull($comm);
         $this->assertEquals($freeAgent->id, $comm->agent_id);
         $this->assertEquals(4000.00, (float) $comm->commission_amount);
         // Commission branch_id must safely fall back to deposit branch
@@ -491,19 +524,19 @@ class CommissionHierarchyAndOverrideTest extends TestCase
         $customer = $this->createCustomer($agent, $this->branch);
         $deposit = $this->createDeposit($customer, $agent, 100000.00);
 
-        // First execution creates vouchers
+        // First execution creates vouchers (Direct L1 + combined Apex DD)
         $firstRun = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
-        $this->assertCount(1, $firstRun);
-        $this->assertEquals(1, Commission::where('deposit_id', $deposit->id)->count());
+        $this->assertCount(2, $firstRun);
+        $this->assertEquals(2, Commission::where('deposit_id', $deposit->id)->count());
 
         // Second execution returns existing vouchers without duplicating
         $secondRun = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
-        $this->assertCount(1, $secondRun);
-        $this->assertEquals(1, Commission::where('deposit_id', $deposit->id)->count());
+        $this->assertCount(2, $secondRun);
+        $this->assertEquals(2, Commission::where('deposit_id', $deposit->id)->count());
     }
 
     /**
-     * 11. Deposit cancellations and reversals: Rejecting deposit cancels active commissions with audit trail.
+     * 11. Deposit cancellations and reversals: Rejecting deposit cancels active regular and gap commissions with audit trail.
      */
     public function test_11_deposit_cancellation_and_reversal(): void
     {
@@ -512,12 +545,13 @@ class CommissionHierarchyAndOverrideTest extends TestCase
         $deposit = $this->createDeposit($customer, $agent, 100000.00);
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
-        $commission = $commissions->first();
+        $this->assertCount(2, $commissions);
+        $commission = $commissions->where('agent_id', $agent->id)->first();
         $this->assertEquals(Commission::STATUS_PENDING, $commission->status);
 
         // Cancel/reverse deposit commissions
         $cancelled = $this->commissionService->cancelOrReverseForDeposit($deposit, 'Deposit application rejected by auditor', $this->superAdmin);
-        $this->assertCount(1, $cancelled);
+        $this->assertCount(2, $cancelled);
 
         $commission->refresh();
         $this->assertEquals(Commission::STATUS_REJECTED, $commission->status);
@@ -562,8 +596,8 @@ class CommissionHierarchyAndOverrideTest extends TestCase
         $this->assertNotNull($deposit);
 
         $commissions = Commission::where('deposit_id', $deposit->id)->get();
-        // Direct L1 + Recruiter L2
-        $this->assertCount(2, $commissions);
+        // Direct L1 + Recruiter L2 + combined Apex DD [gap (Ranks 3–11) + Apex own (Rank 12)] = 3 records
+        $this->assertCount(3, $commissions);
 
         foreach ($commissions as $comm) {
             $this->assertEquals(Commission::STATUS_PENDING, $comm->status);

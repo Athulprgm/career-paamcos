@@ -78,7 +78,7 @@ class CareerController extends Controller
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 
-        $agentQuery = Agent::query();
+        $agentQuery = Agent::normalAgents();
         if ($restrictedBranchId !== null) {
             $agentQuery->where('branch_id', $restrictedBranchId);
         } elseif ($request->filled('branch_id')) {
@@ -155,7 +155,7 @@ class CareerController extends Controller
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 
-        $query = Agent::with(['branch', 'careerLevel']);
+        $query = Agent::normalAgents()->with(['branch', 'careerLevel']);
 
         if ($restrictedBranchId !== null) {
             $query->where('branch_id', $restrictedBranchId);

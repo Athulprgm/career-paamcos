@@ -362,6 +362,9 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Row 5: Branch Share Capital & Shareholder Management -->
+            @include('partials.share-dashboard-widget')
         </div>
 
         <!-- ═══ RIGHT RAIL (4 COLS) ══════════════════════════════════════════ -->

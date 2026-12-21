@@ -554,4 +554,73 @@ class ReportsAndAnalyticsTest extends TestCase
         $tamperedResponse->assertSee($this->deposit1->deposit_number);
         $tamperedResponse->assertDontSee($this->deposit2->deposit_number);
     }
+
+    /**
+     * Test Audit Report paginates on screen but loads all matching pages when print=1.
+     */
+    public function test_audit_report_print_mode_loads_all_pages_and_respects_filters(): void
+    {
+        $markerPrefix = 'PRINT_AUDIT_ROW_'.uniqid().'_';
+        for ($i = 1; $i <= 30; $i++) {
+            AuditLog::create([
+                'user_id' => $this->superAdmin->id,
+                'user_name' => $this->superAdmin->name,
+                'event' => 'PRINT_TEST_EVENT',
+                'description' => $markerPrefix.str_pad((string) $i, 2, '0', STR_PAD_LEFT),
+                'financial_amount' => 100.00,
+            ]);
+        }
+
+        // Standard paginated screen view only shows 25 per page and includes pagination links
+        $screenResponse = $this->actingAs($this->superAdmin)
+            ->get(route('admin.reports.audit', ['event' => 'PRINT_TEST_EVENT']));
+
+        $screenResponse->assertStatus(200);
+        $screenResponse->assertSee('printReportAllPages(this)', false);
+        $screenResponse->assertSee($markerPrefix.'30');
+        $screenResponse->assertDontSee($markerPrefix.'01');
+        $screenResponse->assertSee('pagination', false);
+
+        // Print mode (?print=1) returns all 30 matching rows across all pages without pagination links
+        $printResponse = $this->actingAs($this->superAdmin)
+            ->get(route('admin.reports.audit', ['event' => 'PRINT_TEST_EVENT', 'print' => 1]));
+
+        $printResponse->assertStatus(200);
+        $printResponse->assertSee($markerPrefix.'01');
+        $printResponse->assertSee($markerPrefix.'15');
+        $printResponse->assertSee($markerPrefix.'30');
+        $printResponse->assertDontSee('class="pagination"', false);
+    }
+
+    /**
+     * Test other paginated report endpoints support print=1 with branch isolation intact.
+     */
+    public function test_paginated_reports_support_print_all_mode_with_branch_isolation(): void
+    {
+        $printRoutes = [
+            'admin.reports.deposits',
+            'admin.reports.commissions',
+            'admin.reports.agents',
+            'admin.reports.customers',
+            'admin.reports.career',
+            'admin.reports.shares',
+            'admin.pigmi.reports',
+        ];
+
+        foreach ($printRoutes as $routeName) {
+            $response = $this->actingAs($this->superAdmin)
+                ->get(route($routeName, ['print' => 1]));
+
+            $response->assertStatus(200);
+            $response->assertSee('printReportAllPages(this)', false);
+        }
+
+        // Branch isolation must still hold in print=1 mode
+        $branchScopedPrint = $this->actingAs($this->branchAdmin1)
+            ->get(route('admin.reports.deposits', ['branch_id' => $this->branch2->id, 'print' => 1]));
+
+        $branchScopedPrint->assertStatus(200);
+        $branchScopedPrint->assertSee($this->deposit1->deposit_number);
+        $branchScopedPrint->assertDontSee($this->deposit2->deposit_number);
+    }
 }

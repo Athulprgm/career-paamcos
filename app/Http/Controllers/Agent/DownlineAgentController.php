@@ -10,6 +10,7 @@ use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\AgentNotificationService;
 use App\Services\NumberingService;
 use App\Services\PasswordGeneratorService;
 use App\Services\ProfileImageService;
@@ -63,7 +64,12 @@ class DownlineAgentController extends Controller
 
         // Status filter
         if ($request->filled('status')) {
-            $query->where('status', $request->input('status'));
+            $status = (string) $request->input('status');
+            if ($status === 'inactive') {
+                $query->whereIn('status', [Agent::STATUS_INACTIVE, Agent::STATUS_REJECTED]);
+            } else {
+                $query->where('status', $status);
+            }
         }
 
         $downlines = $query->latest('joining_date')->paginate(15)->withQueryString();
@@ -82,6 +88,7 @@ class DownlineAgentController extends Controller
         $totalDownlines = Agent::where('parent_agent_id', $currentAgent->id)->count();
         $activeDownlines = Agent::where('parent_agent_id', $currentAgent->id)->where('status', Agent::STATUS_ACTIVE)->count();
         $pendingDownlines = Agent::where('parent_agent_id', $currentAgent->id)->where('status', Agent::STATUS_PENDING)->count();
+        $inactiveDownlines = Agent::where('parent_agent_id', $currentAgent->id)->whereIn('status', [Agent::STATUS_INACTIVE, Agent::STATUS_REJECTED])->count();
         $directDownlineIds = Agent::where('parent_agent_id', $currentAgent->id)->pluck('id');
         $totalTeamLeads = DB::table('leads')->whereIn('agent_id', $directDownlineIds)->count();
 
@@ -91,6 +98,7 @@ class DownlineAgentController extends Controller
             'totalDownlines',
             'activeDownlines',
             'pendingDownlines',
+            'inactiveDownlines',
             'totalTeamLeads'
         ));
     }
@@ -118,7 +126,7 @@ class DownlineAgentController extends Controller
         try {
             $suggestedAgentId = app(NumberingService::class)->previewNext('agent');
         } catch (\Throwable) {
-            $suggestedAgentId = 'PAG'.date('my').'1';
+            $suggestedAgentId = 'PAG'.date('my').'2';
         }
 
         $branches = Branch::active()->orderBy('name')->get();
@@ -137,7 +145,7 @@ class DownlineAgentController extends Controller
         try {
             $nextId = app(NumberingService::class)->previewAgentId($name, $joiningDate);
         } catch (\Throwable) {
-            $nextId = 'PAG'.date('my').'1';
+            $nextId = 'PAG'.date('my').'2';
         }
 
         return response()->json([
@@ -160,8 +168,8 @@ class DownlineAgentController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'agent_id' => ['nullable', 'string', 'max:50', 'unique:agents,agent_id', 'unique:agents,member_code'],
-            'email' => ['required', 'email', 'max:255', 'unique:agents,email', 'unique:users,email'],
+            'agent_id' => array_merge(['nullable', 'string', 'max:50'], Agent::uniqueCodeValidationRules()),
+            'email' => ['required', 'email', 'max:255', Agent::uniqueEmailValidationRule(), 'unique:users,email'],
             'phone' => ['required', 'string', 'max:20'],
             'password' => ['nullable', 'string', 'min:6'],
             'rank_id' => [
@@ -247,6 +255,7 @@ class DownlineAgentController extends Controller
             ]);
 
             $this->syncAgentUser($agent, $rawPassword);
+            $agent->saveViewablePassword($rawPassword);
 
             AuditLog::record(
                 event: 'agent_recruited',
@@ -258,6 +267,12 @@ class DownlineAgentController extends Controller
             return $agent;
         });
 
+        try {
+            app(AgentNotificationService::class)->notifyDownlineEvent($newAgent, 'recruited');
+        } catch (\Throwable $e) {
+            Log::warning("Downline recruit notification error: {$e->getMessage()}");
+        }
+
         // Dispatch Welcome / Onboarding Credentials Email
         $emailDispatched = false;
         if ($request->boolean('send_welcome_email', true) && ! empty($newAgent->email)) {
@@ -268,7 +283,7 @@ class DownlineAgentController extends Controller
                     accountType: 'Agent (Pending Verification)',
                     loginEmail: $newAgent->email,
                     rawPassword: $rawPassword,
-                    loginUrl: route('superadmin.login'),
+                    loginUrl: route('agent.login'),
                     identifier: $newAgent->agent_id,
                     branchName: $newAgent->branch?->name,
                     roleOrRank: $newAgent->rank?->name,

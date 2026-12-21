@@ -35,4 +35,11 @@ return [
         ],
     ],
 
+    'firebase' => [
+        'enabled' => env('FCM_ENABLED', true),
+        'project_id' => env('FIREBASE_PROJECT_ID', 'pristine-80e86'),
+        'credentials' => env('FIREBASE_CREDENTIALS', storage_path('app/firebase/service-account.json')),
+        'channel_id' => env('FCM_ANDROID_CHANNEL_ID', 'high_importance_channel'),
+    ],
+
 ];

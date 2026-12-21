@@ -8,6 +8,7 @@ use App\Models\Deposit;
 use App\Models\Lead;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\AgentNotificationService;
 use App\Services\NumberingService;
 use App\Services\PasswordGeneratorService;
 use App\Services\ProfileImageService;
@@ -15,6 +16,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 
 class DownlineController extends BaseAgentApiController
 {
@@ -41,7 +43,12 @@ class DownlineController extends BaseAgentApiController
         }
 
         if ($request->filled('status')) {
-            $query->where('status', $request->input('status'));
+            $status = (string) $request->input('status');
+            if ($status === 'inactive') {
+                $query->whereIn('status', [Agent::STATUS_INACTIVE, Agent::STATUS_REJECTED]);
+            } else {
+                $query->where('status', $status);
+            }
         }
 
         $perPage = (int) $request->get('per_page', 20);
@@ -83,7 +90,7 @@ class DownlineController extends BaseAgentApiController
         try {
             $nextId = app(NumberingService::class)->previewAgentId($name, $joiningDate);
         } catch (\Throwable) {
-            $nextId = 'PAG'.date('my').'1';
+            $nextId = 'PAG'.date('my').'2';
         }
 
         return response()->json([
@@ -106,8 +113,8 @@ class DownlineController extends BaseAgentApiController
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'agent_id' => ['nullable', 'string', 'max:50', 'unique:agents,agent_id', 'unique:agents,member_code'],
-            'email' => ['required', 'email', 'max:255', 'unique:agents,email', 'unique:users,email'],
+            'agent_id' => array_merge(['nullable', 'string', 'max:50'], Agent::uniqueCodeValidationRules()),
+            'email' => ['required', 'email', 'max:255', Agent::uniqueEmailValidationRule(), 'unique:users,email'],
             'phone' => ['required', 'string', 'max:20'],
             'password' => ['nullable', 'string', 'min:6'],
             'rank_id' => [
@@ -184,9 +191,16 @@ class DownlineController extends BaseAgentApiController
             ]);
             $newUser->roles()->syncWithoutDetaching([$agentRole->id]);
             $agent->updateQuietly(['user_id' => $newUser->id]);
+            $agent->saveViewablePassword($rawPassword);
 
             return $agent;
         });
+
+        try {
+            app(AgentNotificationService::class)->notifyDownlineEvent($newAgent, 'recruited');
+        } catch (\Throwable $e) {
+            Log::warning("API downline recruit notification error: {$e->getMessage()}");
+        }
 
         return response()->json($this->formatDownline($newAgent), 201);
     }

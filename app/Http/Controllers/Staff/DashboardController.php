@@ -7,6 +7,8 @@ use App\Models\AuditLog;
 use App\Models\Commission;
 use App\Models\Deposit;
 use App\Models\Lead;
+use App\Models\ShareAccount;
+use App\Models\ShareTransaction;
 use App\Models\Staff;
 use Illuminate\Http\Request;
 
@@ -29,6 +31,11 @@ class DashboardController extends Controller
         $canLeads = $user->isAdmin() || $user->hasPermission('view-leads') || $user->hasPermission('manage-leads');
         $canStaff = $user->isAdmin() || $user->hasPermission('view-employees');
         $canReports = $user->isAdmin() || $user->hasPermission('view-reports');
+        $canShares = $user->isAdmin()
+            || $user->hasPermission('view-shares')
+            || $user->hasPermission('create-shares')
+            || $user->hasPermission('verify-shares')
+            || $user->hasPermission('manage-shares');
 
         $pendingDepositsCount = $canDeposits
             ? Deposit::when($branchId, fn ($q) => $q->where('branch_id', $branchId))
@@ -85,6 +92,17 @@ class DashboardController extends Controller
             ->take(8)
             ->get();
 
+        $pendingSharesCount = $canShares
+            ? ShareTransaction::when($branchId, function ($q) use ($branchId): void {
+                $q->where(function ($sub) use ($branchId): void {
+                    $sub->where('branch_id', $branchId)
+                        ->orWhere(fn ($s) => $s->where('holder_type', ShareAccount::HOLDER_AGENT)->whereNull('branch_id'));
+                });
+            })
+                ->whereIn('status', [ShareTransaction::STATUS_PENDING_VERIFICATION, ShareTransaction::STATUS_VERIFIED])
+                ->count()
+            : 0;
+
         return view('staff.dashboard', compact(
             'user',
             'staff',
@@ -93,6 +111,7 @@ class DashboardController extends Controller
             'canLeads',
             'canStaff',
             'canReports',
+            'canShares',
             'pendingDepositsCount',
             'pendingCommissionsCount',
             'pendingCommissionsAmount',
@@ -101,7 +120,8 @@ class DashboardController extends Controller
             'todayProcessedCount',
             'pendingDepositsList',
             'pendingCommissionsList',
-            'recentActivities'
+            'recentActivities',
+            'pendingSharesCount'
         ));
     }
 }

@@ -31,10 +31,27 @@ class CommissionController extends BaseAgentApiController
         $paid = $byStatus(Commission::STATUS_PAID);
         $rejected = $byStatus(Commission::STATUS_REJECTED);
 
+        $active = $all->filter(fn ($c) => strtoupper((string) $c->status) !== Commission::STATUS_REJECTED);
+        $direct = $active->filter(fn ($c) => $c->isDirect());
+        $override = $active->filter(fn ($c) => $c->isOccupiedOverride());
+        $gap = $active->filter(fn ($c) => $c->isGap());
+        $earnedTotal = (float) $approved->sum('commission_amount')
+            + (float) $payable->sum('commission_amount')
+            + (float) $paid->sum('commission_amount');
+
         return response()->json([
             'period' => (string) $period,
             'total_count' => (int) $all->count(),
             'total_amount' => (float) $all->sum('commission_amount'),
+            'total_earnings' => (float) round($earnedTotal, 2),
+            'direct_count' => (int) $direct->count(),
+            'direct_amount' => (float) round((float) $direct->sum('commission_amount'), 2),
+            'direct_commission_amount' => (float) round((float) $direct->sum('commission_amount'), 2),
+            'override_count' => (int) $override->count(),
+            'override_amount' => (float) round((float) $override->sum('commission_amount'), 2),
+            'gap_count' => (int) $gap->count(),
+            'gap_amount' => (float) round((float) $gap->sum('commission_amount'), 2),
+            'gap_commission_amount' => (float) round((float) $gap->sum('commission_amount'), 2),
             'pending_count' => (int) $pending->count(),
             'pending_amount' => (float) $pending->sum('commission_amount'),
             'approved_count' => (int) $approved->count(),
@@ -55,8 +72,16 @@ class CommissionController extends BaseAgentApiController
     {
         $agent = $this->getAuthenticatedAgent();
 
-        $query = Commission::with(['deposit.scheme', 'deposit.customer', 'scheme', 'customer'])
-            ->where('agent_id', $agent->id);
+        $query = Commission::with([
+            'deposit.scheme',
+            'deposit.customer',
+            'deposit.lead',
+            'scheme',
+            'customer',
+            'lead',
+            'sourceAgent.rank',
+            'originalRank',
+        ])->where('agent_id', $agent->id);
 
         if ($request->filled('period')) {
             $query->where('period', $request->input('period'));
@@ -64,6 +89,18 @@ class CommissionController extends BaseAgentApiController
 
         if ($request->filled('status')) {
             $query->where('status', strtoupper($request->input('status')));
+        }
+
+        if ($request->filled('commission_type')) {
+            $query->byCommissionType($request->input('commission_type'));
+        }
+
+        if ($request->filled('allocation_type')) {
+            $query->byAllocationType($request->input('allocation_type'));
+        }
+
+        if ($request->filled('is_gap')) {
+            $request->boolean('is_gap') ? $query->gapOnly() : $query->nonGapOnly();
         }
 
         if ($request->filled('search')) {
@@ -92,16 +129,28 @@ class CommissionController extends BaseAgentApiController
     }
 
     /**
-     * Show single commission details.
+     * Show single commission details including individual rank & gap allocation breakdown.
      */
     public function show($id): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
 
-        $commission = Commission::where('id', $id)
+        $commission = Commission::with([
+            'deposit.scheme',
+            'deposit.customer',
+            'deposit.lead',
+            'scheme',
+            'customer',
+            'lead',
+            'sourceAgent.rank',
+            'originalRank',
+            'rankAllocations.originalRank',
+            'rankAllocations.recipientAgent.rank',
+        ])
+            ->where('id', $id)
             ->where('agent_id', $agent->id)
             ->firstOrFail();
 
-        return response()->json($this->formatCommission($commission));
+        return response()->json($this->formatCommission($commission, includeBreakdown: true));
     }
 }

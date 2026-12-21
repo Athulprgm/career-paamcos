@@ -563,6 +563,60 @@ class Deposit extends Model
         };
     }
 
+    public function getTenureInMonths(): int
+    {
+        if (! empty($this->start_date) && ! empty($this->maturity_date)) {
+            try {
+                $months = Carbon::parse($this->start_date)->diffInMonths(Carbon::parse($this->maturity_date));
+                if ($months > 0) {
+                    return (int) $months;
+                }
+            } catch (\Exception $e) {
+            }
+        }
+
+        $unit = strtoupper(trim((string) ($this->tenure_unit ?? $this->scheme?->tenure_unit ?? 'MONTHS')));
+        $tenure = (int) ($this->tenure ?? $this->scheme?->tenure ?? 0);
+
+        return match ($unit) {
+            'DAYS', 'DAY' => (int) round($tenure / 30),
+            'WEEKS', 'WEEK' => (int) round(($tenure * 7) / 30),
+            'YEARS', 'YEAR' => $tenure * 12,
+            default => max(1, $tenure), // MONTHS
+        };
+    }
+
+    /**
+     * Format tenure cleanly with its actual unit (avoiding "0 Yr(s)" for sub-year deposits).
+     */
+    public function getFormattedTenure(): string
+    {
+        $tenure = max(0, (int) ($this->tenure ?? $this->scheme?->tenure ?? 0));
+        $unit = strtoupper(trim((string) ($this->tenure_unit ?? $this->scheme?->tenure_unit ?? 'MONTHS')));
+
+        $label = match ($unit) {
+            'YEARS', 'YEAR' => $tenure === 1 ? 'Year' : 'Years',
+            'DAYS', 'DAY' => $tenure === 1 ? 'Day' : 'Days',
+            'WEEKS', 'WEEK' => $tenure === 1 ? 'Week' : 'Weeks',
+            default => $tenure === 1 ? 'Month' : 'Months',
+        };
+
+        return "{$tenure} {$label}";
+    }
+
+    /**
+     * Format tenure as Yr(s) when >= 1 year, otherwise exact unit (avoiding "0 Yr(s)").
+     */
+    public function getShortTenureDisplay(): string
+    {
+        $years = $this->getTenureInYears();
+        if ($years >= 1) {
+            return "{$years} Yr(s)";
+        }
+
+        return $this->getFormattedTenure();
+    }
+
     /**
      * Get the percentage of this deposit that credits towards promotion targets.
      *
@@ -668,7 +722,8 @@ class Deposit extends Model
             ];
         }
 
-        $rawMonthlyInterest = $r > 0 ? (($P * ($r / 100.0)) / 12.0) : 0.00;
+        $monthlyRate = $r > 0 ? (($r / 100.0) / 12.0) : 0.00;
+        $rawMonthlyInterest = $P * $monthlyRate;
 
         $monthlyInterest = $truncate_monthly_interest
             ? floor(($rawMonthlyInterest * 100.0) + 1e-9) / 100.0
@@ -679,13 +734,15 @@ class Deposit extends Model
         $totalInterest = round($monthlyInterest * $sumOfMonths, 2);
         $maturityValue = round($totalPrincipal + $totalInterest, 2);
 
+        $cumulativeInterest = 0.00;
         $schedule = [];
+
         for ($month = 1; $month <= $n; $month++) {
             $cumulativePrincipal = round($P * $month, 2);
             $monthsInvested = $n - $month + 1;
             $monthlyInterestAccrued = round($monthlyInterest * $month, 2);
             $installmentInterest = round($monthlyInterest * $monthsInvested, 2);
-            $cumulativeInterest = round($monthlyInterest * (($month * ($month + 1)) / 2), 2);
+            $cumulativeInterest += $monthlyInterestAccrued;
 
             $schedule[] = [
                 'month' => $month,
@@ -694,7 +751,7 @@ class Deposit extends Model
                 'months_invested' => $monthsInvested,
                 'monthly_interest_accrued' => $monthlyInterestAccrued,
                 'installment_interest' => $installmentInterest,
-                'cumulative_interest' => $cumulativeInterest,
+                'cumulative_interest' => round($cumulativeInterest, 2),
                 'closing_balance' => round($cumulativePrincipal + $cumulativeInterest, 2),
             ];
         }
@@ -713,7 +770,106 @@ class Deposit extends Model
     }
 
     /**
-     * Get the RD Simple Interest Product Method breakdown and month-by-month schedule for this deposit.
+     * Calculate Recurring Deposit (RD) maturity breakdown using Half-Yearly Compounding (Cumulative),
+     * with maturity value rounded to the nearest 5 (ending in 0 or 5).
+     *
+     * Formulas:
+     * - half_yearly_rate = r / 200
+     * - raw_maturity = sum_{m=1}^{n} P * (1 + r / 200)^(m / 6)
+     * - maturity_value = round(raw_maturity / 5) * 5 (when r > 0)
+     * - total_principal = P * n
+     * - total_interest = maturity_value - total_principal
+     *
+     * @return array{
+     *     monthly_installment: float,
+     *     tenure_months: int,
+     *     annual_rate: float,
+     *     half_yearly_rate: float,
+     *     total_principal: float,
+     *     total_interest: float,
+     *     maturity_value: float,
+     *     schedule: array<int, array{
+     *         month: int,
+     *         installment: float,
+     *         cumulative_principal: float,
+     *         months_invested: int,
+     *         installment_interest: float,
+     *         cumulative_interest: float,
+     *         closing_balance: float
+     *     }>
+     * }
+     */
+    public static function calculateRdHalfYearlyCompound(
+        float $P,
+        int $n,
+        float $r
+    ): array {
+        if ($P <= 0 || $n <= 0) {
+            return [
+                'monthly_installment' => 0.00,
+                'tenure_months' => max(0, $n),
+                'annual_rate' => max(0.00, $r),
+                'half_yearly_rate' => 0.00,
+                'total_principal' => 0.00,
+                'total_interest' => 0.00,
+                'maturity_value' => 0.00,
+                'schedule' => [],
+            ];
+        }
+
+        $halfYearlyRate = $r > 0 ? ($r / 200.0) : 0.00;
+        $totalPrincipal = round($P * $n, 2);
+
+        $runningMaturity = 0.00;
+        $schedule = [];
+
+        for ($month = 1; $month <= $n; $month++) {
+            $cumulativePrincipal = round($P * $month, 2);
+            $monthsInvested = $n - $month + 1;
+
+            $installmentMaturity = $halfYearlyRate > 0
+                ? $P * pow(1.0 + $halfYearlyRate, $monthsInvested / 6.0)
+                : $P;
+            $installmentInterest = round($installmentMaturity - $P, 2);
+
+            $runningMaturity += $halfYearlyRate > 0
+                ? $P * pow(1.0 + $halfYearlyRate, $month / 6.0)
+                : $P;
+            $closingBalance = ($month === $n && $halfYearlyRate > 0)
+                ? round(round($runningMaturity / 5.0) * 5.0, 2)
+                : round($runningMaturity, 2);
+            $cumulativeInterest = round($closingBalance - $cumulativePrincipal, 2);
+
+            $schedule[] = [
+                'month' => $month,
+                'installment' => round($P, 2),
+                'cumulative_principal' => $cumulativePrincipal,
+                'months_invested' => $monthsInvested,
+                'installment_interest' => $installmentInterest,
+                'cumulative_interest' => $cumulativeInterest,
+                'closing_balance' => $closingBalance,
+            ];
+        }
+
+        $maturityValue = $halfYearlyRate > 0
+            ? round(round($runningMaturity / 5.0) * 5.0, 2)
+            : $totalPrincipal;
+        $totalInterest = round($maturityValue - $totalPrincipal, 2);
+
+        return [
+            'monthly_installment' => round($P, 2),
+            'tenure_months' => $n,
+            'annual_rate' => round($r, 2),
+            'half_yearly_rate' => round($halfYearlyRate, 6),
+            'total_principal' => $totalPrincipal,
+            'total_interest' => $totalInterest,
+            'maturity_value' => $maturityValue,
+            'schedule' => $schedule,
+        ];
+    }
+
+    /**
+     * Get the RD Half-Yearly Compounding (Cumulative) breakdown and month-by-month schedule for this deposit.
      *
      * @return array<string, mixed>
      */
@@ -731,11 +887,10 @@ class Deposit extends Model
 
         $rate = (float) ($this->interest_rate ?? $this->scheme?->interest_rate ?? 0.00);
 
-        return static::calculateRdSimpleInterest(
+        return static::calculateRdHalfYearlyCompound(
             P: (float) ($this->amount ?? 0.00),
             n: $tenureInMonths,
-            r: $rate,
-            truncate_monthly_interest: $truncate_monthly_interest
+            r: $rate
         );
     }
 
@@ -808,9 +963,10 @@ class Deposit extends Model
 
         // Monthly Return Plan (MRP / MIS) or periodic non-cumulative payout:
         // Interest is paid periodically (not compounded annually), so total interest is simple interest.
-        $isPeriodicPayout = $type === 'MIS' || in_array($payout, [
+        $isPeriodicPayout = $type === 'MIS' || $calcType === SchemeType::CALC_SIMPLE || in_array($payout, [
             self::PAYOUT_MONTHLY,
             self::PAYOUT_QUARTERLY,
+            'HALF_YEARLY',
             self::PAYOUT_ANNUALLY,
         ], true);
 
@@ -826,19 +982,13 @@ class Deposit extends Model
         }
 
         if ($calcType === SchemeType::CALC_RECURRING) {
-            // Recurring Deposit: Simple Interest Product Method (month-by-month simple interest)
-            // monthly_interest = (P * (r / 100)) / 12
-            // total_interest = monthly_interest * (n * (n + 1) / 2)
-            // total_principal = P * n
-            // maturity_value = total_principal + total_interest
-            $n = max(1, (int) round($tenureInMonths));
-            $rdBreakdown = static::calculateRdSimpleInterest(
+            $months = max(1, (int) round((float) $tenureInMonths));
+            $breakdown = static::calculateRdHalfYearlyCompound(
                 P: $amount,
-                n: $n,
-                r: (float) $interestRate,
-                truncate_monthly_interest: $truncateMonthlyInterest
+                n: $months,
+                r: $interestRate
             );
-            $maturity = $rdBreakdown['maturity_value'];
+            $maturity = $breakdown['maturity_value'];
 
             return $roundToInteger ? round($maturity) : round($maturity, 2);
         }
@@ -846,8 +996,9 @@ class Deposit extends Model
         if ($calcType === SchemeType::CALC_DAILY) {
             // Daily Pigmy Collection formula
             $days = match ($unit) {
-                'MONTHS', 'MONTH' => $tenure * 30,
                 'YEARS', 'YEAR' => $tenure * 365,
+                'MONTHS', 'MONTH' => $tenure * 30,
+                'WEEKS', 'WEEK' => $tenure * 7,
                 default => (float) $tenure,
             };
             $totalPrincipal = $amount * $days;
@@ -929,10 +1080,13 @@ class Deposit extends Model
         };
 
         if ($calcType === SchemeType::CALC_RECURRING) {
-            $unit = strtoupper((string) ($this->tenure_unit ?? 'MONTHS'));
+            $unit = strtoupper(trim((string) ($this->tenure_unit ?? 'MONTHS')));
+            $tenureVal = (int) ($this->tenure ?? 0);
             $n = match ($unit) {
-                'YEARS', 'YEAR' => (int) $this->tenure * 12,
-                default => (int) $this->tenure,
+                'YEARS', 'YEAR' => $tenureVal * 12,
+                'WEEKS', 'WEEK' => (int) round(($tenureVal * 7) / 30.4167),
+                'DAYS', 'DAY' => (int) round($tenureVal / 30.4167),
+                default => $tenureVal,
             };
             $totalPrincipal = $principal * max(1, $n);
 
@@ -940,7 +1094,14 @@ class Deposit extends Model
         }
 
         if ($calcType === SchemeType::CALC_DAILY) {
-            $days = $this->tenure_unit === 'MONTHS' ? $this->tenure * 30 : $this->tenure;
+            $unit = strtoupper(trim((string) ($this->tenure_unit ?? 'DAYS')));
+            $tenureVal = (int) ($this->tenure ?? 0);
+            $days = match ($unit) {
+                'YEARS', 'YEAR' => $tenureVal * 365,
+                'MONTHS', 'MONTH' => $tenureVal * 30,
+                'WEEKS', 'WEEK' => $tenureVal * 7,
+                default => $tenureVal,
+            };
             $totalPrincipal = $principal * max(1, $days);
 
             return max(0.00, round($maturity - $totalPrincipal, 2));

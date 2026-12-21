@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Agent;
 
+use App\Models\AgentProfileChangeRequest;
 use App\Services\ProfileImageService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -11,56 +12,55 @@ use Illuminate\Validation\ValidationException;
 class ProfileController extends BaseAgentApiController
 {
     /**
-     * Return agent profile.
+     * Return agent profile including Share Card and approved Share Invoices.
      */
     public function show(Request $request): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
 
-        return response()->json($this->formatAgentUser($agent));
+        return response()->json(array_merge(
+            $this->formatAgentUser($agent),
+            ['share_invoices' => $this->buildShareInvoicesPayload($agent)]
+        ));
     }
 
     /**
-     * Update agent profile details and optional photo.
+     * Dedicated endpoint returning the agent's Share Card and approved Share Invoices.
+     */
+    public function shareCard(): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+
+        return response()->json([
+            'share_card' => $this->buildShareCardPayload($agent),
+            'invoices' => $this->buildShareInvoicesPayload($agent),
+        ]);
+    }
+
+    /**
+     * Update agent profile details: ONLY address is directly editable.
+     * Email, mobile number, name, id, profile photo, and operating locality require Superadmin approval.
      */
     public function update(Request $request): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
-        $user = auth()->user();
+
+        if ($request->hasAny(['phone', 'email', 'name', 'profile_image', 'agent_id', 'agent_code', 'member_code', 'place'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Directly editing operating locality, email, mobile number, name, ID, or profile photo is not allowed. Operating locality can only be changed by Superadmin. Please submit a profile change request.',
+            ], 422);
+        }
 
         $validated = $request->validate([
-            'phone' => ['sometimes', 'required', 'string', 'max:20'],
-            'email' => ['sometimes', 'required', 'email', 'max:255', "unique:users,email,{$user->id}", "unique:agents,email,{$agent->id}"],
-            'place' => ['nullable', 'string', 'max:255'],
             'address' => ['nullable', 'string', 'max:500'],
-            'profile_image' => ['nullable', 'image', 'max:5120'],
         ]);
 
-        if ($request->hasFile('profile_image')) {
-            $imagePath = app(ProfileImageService::class)->upload(
-                $request->file('profile_image'),
-                'agents'
-            );
-            $agent->profile_image = $imagePath;
-            $user->profile_image = $imagePath;
-        }
-
-        if (isset($validated['phone'])) {
-            $agent->phone = $validated['phone'];
-        }
-        if (isset($validated['email'])) {
-            $agent->email = $validated['email'];
-            $user->email = $validated['email'];
-        }
-        if (array_key_exists('place', $validated)) {
-            $agent->place = $validated['place'];
-        }
         if (array_key_exists('address', $validated)) {
             $agent->address = $validated['address'];
         }
 
         $agent->save();
-        $user->save();
 
         return response()->json($this->formatAgentUser($agent));
     }
@@ -72,6 +72,14 @@ class ProfileController extends BaseAgentApiController
     {
         $agent = $this->getAuthenticatedAgent();
         $user = auth()->user();
+
+        $newPassword = $request->input('new_password') ?? $request->input('password');
+        $newPasswordConfirmation = $request->input('new_password_confirmation') ?? $request->input('password_confirmation');
+
+        $request->merge([
+            'new_password' => $newPassword,
+            'new_password_confirmation' => $newPasswordConfirmation,
+        ]);
 
         $validated = $request->validate([
             'current_password' => ['required', 'string'],
@@ -90,10 +98,147 @@ class ProfileController extends BaseAgentApiController
 
         $agent->password = $newHashed;
         $agent->save();
+        $agent->saveViewablePassword((string) $validated['new_password']);
 
         return response()->json([
             'success' => true,
             'message' => 'Password updated successfully.',
         ]);
+    }
+
+    /**
+     * List all profile change requests submitted by this agent.
+     */
+    public function listRequests(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+
+        $requests = AgentProfileChangeRequest::where('agent_id', $agent->id)
+            ->latest()
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'data' => $requests,
+        ]);
+    }
+
+    /**
+     * Submit a profile change request to Super Admin for approval.
+     */
+    public function submitRequest(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+        $user = auth()->user();
+
+        if ($request->hasAny(['agent_code', 'agent_id', 'member_code'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Agent ID / Member Code is a permanent identifier and cannot be changed or requested for change.',
+            ], 422);
+        }
+
+        $validated = $request->validate([
+            'name' => ['nullable', 'string', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'email' => ['nullable', 'email', 'max:255'],
+            'email_action' => ['nullable', 'in:update,delete'],
+            'place' => ['nullable', 'string', 'max:255'],
+            'reason' => ['nullable', 'string', 'max:1000'],
+            'supporting_link' => ['nullable', 'string', 'max:1024'],
+            'is_urgent' => ['nullable', 'boolean'],
+            'profile_image' => ['nullable', 'image', 'max:5120'],
+        ]);
+
+        $requestedChanges = [];
+        $hasChange = false;
+
+        if (! empty($validated['name']) && $validated['name'] !== $agent->name) {
+            $requestedChanges['name'] = [
+                'field' => 'Full Name',
+                'old' => $agent->name,
+                'new' => $validated['name'],
+            ];
+            $hasChange = true;
+        }
+
+        if (! empty($validated['phone']) && $validated['phone'] !== $agent->phone) {
+            $requestedChanges['phone'] = [
+                'field' => 'Mobile Number',
+                'old' => $agent->phone,
+                'new' => $validated['phone'],
+            ];
+            $hasChange = true;
+        }
+
+        if (($validated['email_action'] ?? null) === 'delete') {
+            $requestedChanges['email'] = [
+                'field' => 'Email Address',
+                'old' => $agent->email,
+                'new' => '[Request Deletion/Removal]',
+                'action' => 'delete',
+            ];
+            $hasChange = true;
+        } elseif (! empty($validated['email']) && $validated['email'] !== $agent->email) {
+            $requestedChanges['email'] = [
+                'field' => 'Email Address',
+                'old' => $agent->email,
+                'new' => $validated['email'],
+                'action' => 'update',
+            ];
+            $hasChange = true;
+        }
+
+        if (! empty($validated['place']) && $validated['place'] !== $agent->place) {
+            $requestedChanges['place'] = [
+                'field' => 'Operating Locality',
+                'old' => $agent->place,
+                'new' => $validated['place'],
+            ];
+            $hasChange = true;
+        }
+
+        $imagePath = null;
+        if ($request->hasFile('profile_image')) {
+            $imagePath = app(ProfileImageService::class)->upload(
+                $request->file('profile_image'),
+                'agents/requests'
+            );
+            $requestedChanges['profile_image'] = [
+                'field' => 'Profile Photo',
+                'old' => $agent->profile_image,
+                'new' => $imagePath,
+            ];
+            $hasChange = true;
+        }
+
+        if (! $hasChange) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please provide at least one modified detail (name, phone, email, place, or profile_image) to submit a change request.',
+            ], 422);
+        }
+
+        $changeRequest = AgentProfileChangeRequest::create([
+            'agent_id' => $agent->id,
+            'user_id' => $user->id,
+            'name' => $validated['name'] ?? null,
+            'phone' => $validated['phone'] ?? null,
+            'place' => $validated['place'] ?? null,
+            'email' => ($validated['email_action'] ?? null) === 'delete' ? null : ($validated['email'] ?? null),
+            'email_action' => $validated['email_action'] ?? null,
+            'profile_image' => $imagePath,
+            'requested_changes' => $requestedChanges,
+            'reason' => $validated['reason'] ?? null,
+            'supporting_link' => $validated['supporting_link'] ?? null,
+            'is_urgent' => (bool) ($validated['is_urgent'] ?? false),
+            'status' => AgentProfileChangeRequest::STATUS_PENDING,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => "Change Request #{$changeRequest->request_number} has been submitted for Superadmin approval.",
+            'data' => $changeRequest,
+        ], 201);
     }
 }

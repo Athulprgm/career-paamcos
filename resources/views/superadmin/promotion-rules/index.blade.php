@@ -302,7 +302,7 @@
 
 <!-- 3. Search & Filter Console Toolbar -->
 <div class="bank-filter-toolbar mb-3">
-    <form id="promotion-rules-filter-form" method="GET" action="{{ route('superadmin.promotion-rules.index') }}">
+    <form id="promotion-rules-filter-form" method="GET" action="{{ route('superadmin.promotion-rules.index') }}" data-live-filter="false">
         <div class="row g-2 align-items-center">
             <!-- Search Input -->
             <div class="col-12 col-md-4 col-lg-3">
@@ -629,7 +629,7 @@
 document.addEventListener('DOMContentLoaded', function () {
     // ── Delete modal handler ─────────────────────────────────────────────
     const deleteModalEl = document.getElementById('deleteRuleModal');
-    const deleteModal = deleteModalEl ? new bootstrap.Modal(deleteModalEl) : null;
+    const deleteModal = (deleteModalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(deleteModalEl) : null;
     const deleteForm = document.getElementById('deleteRuleForm');
     const deleteName = document.getElementById('deleteModalRuleName');
 

@@ -116,11 +116,11 @@ class BranchAdminController extends Controller
                     accountType: 'Branch Admin',
                     loginEmail: $user->email,
                     rawPassword: $rawPasswordForMail,
-                    loginUrl: route('superadmin.login'),
+                    loginUrl: route('branch.login', ['code' => $branch?->code]),
                     identifier: $branch?->code,
                     branchName: $branch?->name,
                     roleOrRank: 'Branch Administrator',
-                    customMessage: "You have been assigned as the Branch Administrator for [{$branch?->name}] ({$branch?->code}). You can sign in using your email address and your branch's login password, or sign in directly using Branch Code [{$branch?->code}]."
+                    customMessage: "You have been assigned as the Branch Administrator for [{$branch?->name}] ({$branch?->code}). You can sign in using your dedicated branch portal at ".route('branch.login', ['code' => $branch?->code]).", or directly with Branch Code [{$branch?->code}]."
                 ));
                 $emailDispatched = true;
             } catch (\Throwable $e) {

@@ -7,8 +7,12 @@ use App\Http\Controllers\Admin\CommissionRuleController;
 use App\Http\Controllers\Admin\DashboardController as AdminDashboardController;
 use App\Http\Controllers\Admin\DepositController;
 use App\Http\Controllers\Admin\DepositSchemeController;
+use App\Http\Controllers\Admin\DepositTypeController;
 use App\Http\Controllers\Admin\LeadController as AdminLeadController;
+use App\Http\Controllers\Admin\PigmiController as AdminPigmiController;
+use App\Http\Controllers\Admin\PigmiOperationsController as AdminPigmiOperationsController;
 use App\Http\Controllers\Admin\ReportController;
+use App\Http\Controllers\Admin\ShareController as AdminShareController;
 use App\Http\Controllers\Admin\StaffController;
 use App\Http\Controllers\Admin\TargetManagementController;
 use App\Http\Controllers\Agent\DashboardController as AgentDashboardController;
@@ -16,10 +20,19 @@ use App\Http\Controllers\Agent\DownlineAgentController;
 use App\Http\Controllers\Agent\LeadController as AgentLeadController;
 use App\Http\Controllers\Agent\NotificationController as AgentNotificationController;
 use App\Http\Controllers\Agent\PerformanceController as AgentPerformanceController;
+use App\Http\Controllers\Agent\PigmiController as AgentPigmiController;
+use App\Http\Controllers\Agent\ShareController as AgentShareController;
+use App\Http\Controllers\Agent\SupportTicketController as AgentSupportTicketController;
 use App\Http\Controllers\Agent\TargetController as AgentTargetController;
+use App\Http\Controllers\AgentLoginController;
+use App\Http\Controllers\AgentMagicLoginController;
 use App\Http\Controllers\BranchAdmin\DashboardController as BranchAdminDashboardController;
 use App\Http\Controllers\BranchAdmin\NotificationController as BranchAdminNotificationController;
+use App\Http\Controllers\BranchLoginController;
+use App\Http\Controllers\PublicStorageController;
 use App\Http\Controllers\Staff\DashboardController as StaffDashboardController;
+use App\Http\Controllers\SuperAdmin\AgentPasswordController;
+use App\Http\Controllers\SuperAdmin\AgentProfileRequestController;
 use App\Http\Controllers\SuperAdmin\AgentRankController;
 use App\Http\Controllers\SuperAdmin\AuthController as SuperAdminAuthController;
 use App\Http\Controllers\SuperAdmin\BranchAdminController;
@@ -27,13 +40,20 @@ use App\Http\Controllers\SuperAdmin\BranchController;
 use App\Http\Controllers\SuperAdmin\DashboardController as SuperAdminDashboardController;
 use App\Http\Controllers\SuperAdmin\DepositCommissionSchemeController;
 use App\Http\Controllers\SuperAdmin\DepositInterestRateController;
+use App\Http\Controllers\SuperAdmin\MailInboxController;
 use App\Http\Controllers\SuperAdmin\PasswordResetController;
 use App\Http\Controllers\SuperAdmin\PermissionController;
 use App\Http\Controllers\SuperAdmin\ProfileController;
+use App\Http\Controllers\SuperAdmin\PromotionManagementController;
 use App\Http\Controllers\SuperAdmin\PromotionRuleController;
 use App\Http\Controllers\SuperAdmin\StaffPositionController;
+use App\Http\Controllers\SuperAdmin\StorageLinkController;
+use App\Http\Controllers\SuperAdmin\SupportTicketController as SuperAdminSupportTicketController;
+use App\Mail\AccountWelcomeMail;
+use App\Mail\AgentLoginLinkMail;
 use App\Mail\ResetPasswordMail;
 use App\Mail\TestEmail;
+use App\Models\Agent;
 use App\Models\User;
 use Illuminate\Support\Facades\Route;
 
@@ -66,13 +86,56 @@ Route::middleware('guest')->group(function () {
     Route::get('/login', fn () => redirect()->route('superadmin.login'))->name('login');
     Route::post('/login', [SuperAdminAuthController::class, 'login'])->middleware('throttle:10,1')->name('login.post');
 
-    Route::get('/forgot-password', fn () => redirect()->route('superadmin.password.request'))->name('password.request');
+    Route::get('/forgot-password', fn () => redirect()->route('superadmin.password.request', request()->only(['portal', 'branch'])))->name('password.request');
     Route::post('/forgot-password', [PasswordResetController::class, 'store'])->middleware('throttle:6,1')->name('password.email');
     Route::get('/reset-password/{token}', [PasswordResetController::class, 'edit'])->name('password.reset');
     Route::post('/reset-password', [PasswordResetController::class, 'update'])->middleware('throttle:6,1')->name('password.update');
 });
 
+// Dedicated Branch Login Routes
+Route::get('/branch/{code}', [BranchLoginController::class, 'redirectToLogin'])->name('branch.direct');
+Route::get('/branch/{code}/login', [BranchLoginController::class, 'showLogin'])->name('branch.login');
+Route::post('/branch/{code}/login', [BranchLoginController::class, 'login'])->middleware('throttle:10,1')->name('branch.login.post');
+
+// Dedicated Common Agent Login Routes (Free Field Agents)
+Route::get('/agent', [AgentLoginController::class, 'redirectToLogin'])->name('agent.direct');
+Route::get('/agent/login', [AgentLoginController::class, 'showLogin'])->name('agent.login');
+Route::post('/agent/login', [AgentLoginController::class, 'login'])->middleware('throttle:10,1')->name('agent.login.post');
+
+// Agent Direct Magic Login Route (Signed URL)
+Route::get('/agent/magic-login/{agent}', [AgentMagicLoginController::class, 'login'])->name('agent.magic-login');
+
 Route::post('/logout', [SuperAdminAuthController::class, 'logout'])->name('logout');
+
+// Public storage fallback route when public/storage symlink is missing or restricted on live hosting
+Route::get('/storage/{path}', PublicStorageController::class)
+    ->where('path', '.*')
+    ->name('storage.public');
+
+// Cryptographically signed printable Pigmi receipt & payment evidence for mobile app WebView/image access
+Route::get('/pigmi/documents/{pigmiCollection}/receipt', [AdminPigmiController::class, 'signedReceipt'])
+    ->name('pigmi.signed.receipt')
+    ->middleware('signed')
+    ->whereNumber('pigmiCollection');
+Route::get('/pigmi/documents/{type}/{id}/evidence', [AdminPigmiController::class, 'signedEvidence'])
+    ->name('pigmi.signed.evidence')
+    ->middleware('signed')
+    ->whereIn('type', ['pigmi', 'deposit'])
+    ->whereNumber('id');
+
+// Cryptographically signed Share documents for mobile app WebView/browser access
+Route::get('/shares/documents/{shareTransaction}/receipt', [AgentShareController::class, 'signedReceipt'])
+    ->name('shares.signed.receipt')
+    ->middleware('signed')
+    ->whereNumber('shareTransaction');
+Route::get('/shares/documents/{shareTransaction}/certificate', [AgentShareController::class, 'signedCertificate'])
+    ->name('shares.signed.certificate')
+    ->middleware('signed')
+    ->whereNumber('shareTransaction');
+Route::get('/shares/documents/agent/{agent}/card', [AgentShareController::class, 'signedCard'])
+    ->name('shares.signed.card')
+    ->middleware('signed')
+    ->whereNumber('agent');
 
 if (app()->environment('local', 'testing')) {
     Route::get('/mail-preview', function () {
@@ -87,6 +150,48 @@ if (app()->environment('local', 'testing')) {
 
         return new ResetPasswordMail($dummyUser, 'sample-token-123', url('/reset-password/sample-token-123?email=demo.user@example.com'));
     })->name('mail.preview.reset-password');
+
+    Route::get('/mail-preview/agent-welcome', function () {
+        return new AccountWelcomeMail(
+            recipientName: 'Rahul Menon',
+            accountType: 'Agent',
+            loginEmail: 'rahul.menon@example.com',
+            rawPassword: 'Mc#4821xQ',
+            loginUrl: route('agent.login'),
+            identifier: 'AGT 2026 00147',
+            branchName: null,
+            roleOrRank: 'Associate'
+        );
+    })->name('mail.preview.agent-welcome');
+
+    Route::get('/mail-preview/agent-login-link', function () {
+        $demoAgent = new Agent([
+            'name' => 'Rahul Menon',
+            'email' => 'rahul.menon@example.com',
+            'member_code' => 'AGT 2026 00147',
+            'agent_id' => 'AGT 2026 00147',
+        ]);
+
+        return new AgentLoginLinkMail(
+            agent: $demoAgent,
+            loginLink: route('agent.login'),
+            expiresAt: null
+        );
+    })->name('mail.preview.agent-login-link');
+
+    Route::get('/mail-preview/welcome-credentials', function () {
+        return new AccountWelcomeMail(
+            recipientName: 'Kavita Nair',
+            accountType: 'Branch Admin',
+            loginEmail: 'kavita.nair@example.com',
+            rawPassword: 'Br#7291mK',
+            loginUrl: url('/superadmin/login'),
+            identifier: 'BR001',
+            branchName: 'Kanhangad Main Branch',
+            roleOrRank: 'Branch Administrator',
+            customMessage: 'Your Branch Admin workspace has been provisioned for daily operations.'
+        );
+    })->name('mail.preview.welcome-credentials');
 }
 
 /*
@@ -106,6 +211,10 @@ Route::prefix('admin')->name('admin.')->middleware('admin')->group(function () {
     // Agent Module
     Route::get('agents/next-id', [AgentController::class, 'nextId'])
         ->name('agents.next-id');
+    Route::post('agents/{agent}/send-login-link', [AgentController::class, 'sendLoginLink'])
+        ->name('agents.send-login-link');
+    Route::get('agents/{agent}/login-link', [AgentController::class, 'loginLink'])
+        ->name('agents.login-link');
     Route::resource('agents', AgentController::class);
     Route::post('agents/{agent}/toggle-status', [AgentController::class, 'toggleStatus'])
         ->name('agents.toggle-status');
@@ -122,7 +231,20 @@ Route::prefix('admin')->name('admin.')->middleware('admin')->group(function () {
     Route::patch('leads/{lead}/status', [AdminLeadController::class, 'updateStatus'])->name('leads.update-status');
     Route::delete('leads/{lead}', [AdminLeadController::class, 'destroy'])->name('leads.destroy');
 
+    // Deposit Types Module (Master configuration synchronized with Deposit Schemes)
+    Route::get('deposit-types/preview-code', [DepositTypeController::class, 'previewCode'])
+        ->name('deposit-types.preview-code');
+    Route::get('deposit-types/{depositType}/details', [DepositTypeController::class, 'details'])
+        ->name('deposit-types.details');
+    Route::post('deposit-types/{depositType}/toggle-status', [DepositTypeController::class, 'toggleStatus'])
+        ->name('deposit-types.toggle-status');
+    Route::post('deposit-types/{depositType}/sync-schemes', [DepositTypeController::class, 'syncSchemes'])
+        ->name('deposit-types.sync-schemes');
+    Route::resource('deposit-types', DepositTypeController::class)->except(['show']);
+
     // Deposit Schemes Module
+    Route::post('deposit-schemes/sync-types', [DepositSchemeController::class, 'syncFromTypes'])
+        ->name('deposit-schemes.sync-types');
     Route::get('deposit-schemes/preview-code', [DepositSchemeController::class, 'previewCode'])
         ->name('deposit-schemes.preview-code');
     Route::get('deposit-schemes/{depositScheme}/rate-for-tenure', [DepositSchemeController::class, 'getRateForTenure'])
@@ -247,12 +369,88 @@ Route::prefix('admin')->name('admin.')->middleware('admin')->group(function () {
         Route::get('career/export', [ReportController::class, 'exportCareer'])->name('career.export');
         Route::get('audit', [ReportController::class, 'audit'])->name('audit');
         Route::get('audit/export', [ReportController::class, 'exportAudit'])->name('audit.export');
+        Route::get('shares', [ReportController::class, 'shares'])->name('shares');
+        Route::get('shares/export', [ReportController::class, 'exportShares'])->name('shares.export');
+    });
+
+    // Shareholding & Certificates Module
+    Route::prefix('shares')->name('shares.')->group(function () {
+        Route::get('/', [AdminShareController::class, 'index'])->name('index');
+        Route::get('transactions', [AdminShareController::class, 'transactions'])->name('transactions');
+        Route::get('create', [AdminShareController::class, 'create'])->name('create');
+        Route::get('holder-summary', [AdminShareController::class, 'holderSummary'])->name('holder-summary');
+        Route::post('/', [AdminShareController::class, 'store'])->name('store');
+        Route::get('accounts/{shareAccount}', [AdminShareController::class, 'show'])->name('show')->whereNumber('shareAccount');
+        Route::get('transactions/{shareTransaction}', [AdminShareController::class, 'showTransaction'])->name('transactions.show')->whereNumber('shareTransaction');
+        Route::post('transactions/{shareTransaction}/verify', [AdminShareController::class, 'verify'])->name('transactions.verify')->whereNumber('shareTransaction');
+        Route::post('transactions/{shareTransaction}/approve', [AdminShareController::class, 'approve'])->name('transactions.approve')->whereNumber('shareTransaction');
+        Route::post('transactions/{shareTransaction}/reject', [AdminShareController::class, 'reject'])->name('transactions.reject')->whereNumber('shareTransaction');
+        Route::get('transactions/{shareTransaction}/receipt', [AdminShareController::class, 'receipt'])->name('transactions.receipt')->whereNumber('shareTransaction');
+        Route::get('transactions/{shareTransaction}/certificate', [AdminShareController::class, 'certificate'])->name('transactions.certificate')->whereNumber('shareTransaction');
     });
 
     // Settings Module — Exclusively Profile Settings
     Route::get('settings', function () {
         return redirect()->route('superadmin.profile');
     })->name('settings.index');
+
+    // Pigmi Collection Module
+    Route::prefix('pigmi')->name('pigmi.')->group(function () {
+        Route::get('/', [AdminPigmiController::class, 'dashboard'])->name('dashboard');
+        Route::get('customers', [AdminPigmiController::class, 'customers'])->name('customers');
+        Route::post('customers', [AdminPigmiController::class, 'storeCustomer'])->name('customers.store');
+        Route::get('customers/{customer}', [AdminPigmiController::class, 'showCustomer'])->name('customers.show')->whereNumber('customer');
+        Route::put('customers/{pigmiCustomerAccount}', [AdminPigmiController::class, 'updateCustomer'])->name('customers.update')->whereNumber('pigmiCustomerAccount');
+
+        Route::get('agents', [AdminPigmiController::class, 'agents'])->name('agents');
+        Route::get('agents/activate-existing', [AdminPigmiController::class, 'activateExistingForm'])->name('agents.activate-existing');
+        Route::post('agents/activate-existing', [AdminPigmiController::class, 'activateExistingStore'])->name('agents.activate-existing.store');
+        Route::get('agents/create-collection-agent', [AdminPigmiController::class, 'createCollectionAgentForm'])->name('agents.create-collection-agent');
+        Route::post('agents/create-collection-agent', [AdminPigmiController::class, 'createCollectionAgentStore'])->name('agents.create-collection-agent.store');
+        Route::get('agents/{agent}', [AdminPigmiController::class, 'showAgent'])->name('agents.show')->whereNumber('agent');
+        Route::put('agents/{agent}', [AdminPigmiController::class, 'updateAgent'])->name('agents.update')->whereNumber('agent');
+        Route::post('agents/{agent}/toggle-status', [AdminPigmiController::class, 'toggleAgentStatus'])->name('agents.toggle-status')->whereNumber('agent');
+
+        Route::get('limits', [AdminPigmiController::class, 'limits'])->name('limits');
+        Route::post('limits/{agent}', [AdminPigmiController::class, 'updateLimits'])->name('limits.update')->whereNumber('agent');
+
+        Route::get('interest-rates', [AdminPigmiController::class, 'interestRates'])->name('interest-rates');
+        Route::post('interest-rates/default', [AdminPigmiController::class, 'updateDefaultInterestRate'])->name('interest-rates.default');
+        Route::put('interest-rates/{pigmiCustomerAccount}', [AdminPigmiController::class, 'updateCustomerInterestRate'])->name('interest-rates.customer')->whereNumber('pigmiCustomerAccount');
+
+        Route::get('bank-qr', [AdminPigmiController::class, 'bankQr'])->name('bank-qr');
+        Route::post('bank-qr', [AdminPigmiController::class, 'updateBankQr'])->name('bank-qr.update');
+        Route::get('bank-qr/preview', [AdminPigmiController::class, 'previewDynamicQr'])->name('bank-qr.preview');
+
+        Route::get('verifications', [AdminPigmiController::class, 'verifications'])->name('verifications');
+        Route::post('collections/{pigmiCollection}/verify', [AdminPigmiController::class, 'verify'])->name('collections.verify')->whereNumber('pigmiCollection');
+        Route::post('collections/{pigmiCollection}/reject', [AdminPigmiController::class, 'reject'])->name('collections.reject')->whereNumber('pigmiCollection');
+        Route::post('collections/{pigmiCollection}/send-email', [AdminPigmiController::class, 'sendReceiptEmail'])->name('collections.send-email')->whereNumber('pigmiCollection');
+        Route::get('collections/{pigmiCollection}/receipt', [AdminPigmiController::class, 'receipt'])->name('collections.receipt')->whereNumber('pigmiCollection');
+        Route::get('collections/{pigmiCollection}/evidence', [AdminPigmiController::class, 'collectionEvidence'])->name('collections.evidence')->whereNumber('pigmiCollection');
+        Route::get('deposit-submissions/{submission}/evidence', [AdminPigmiController::class, 'depositSubmissionEvidence'])->name('deposit-submissions.evidence')->whereNumber('submission');
+
+        Route::get('ledger', [AdminPigmiController::class, 'ledgerIndex'])->name('ledger');
+        Route::get('ledger/{pigmiCustomerAccount}', [AdminPigmiController::class, 'ledgerShow'])->name('ledger.show')->whereNumber('pigmiCustomerAccount');
+
+        Route::get('reports', [AdminPigmiController::class, 'reports'])->name('reports');
+        Route::get('reports/export', [AdminPigmiController::class, 'exportReport'])->name('reports.export');
+
+        // Unified Collection Operations: Assignments (Super Admin), Settlements, Reversals & Audit Logs
+        Route::get('assignments', [AdminPigmiOperationsController::class, 'assignments'])->name('assignments');
+        Route::post('assignments/assign', [AdminPigmiOperationsController::class, 'assignCustomer'])->name('assignments.assign');
+        Route::post('assignments/bulk', [AdminPigmiOperationsController::class, 'bulkAssignCustomers'])->name('assignments.bulk');
+        Route::post('assignments/remove', [AdminPigmiOperationsController::class, 'removeAssignment'])->name('assignments.remove');
+
+        Route::post('collections/{pigmiCollection}/reverse', [AdminPigmiOperationsController::class, 'reversePigmiCollection'])->name('collections.reverse')->whereNumber('pigmiCollection');
+        Route::post('deposit-submissions/{submission}/verify', [AdminPigmiOperationsController::class, 'verifyDepositSubmission'])->name('deposit-submissions.verify')->whereNumber('submission');
+        Route::post('deposit-submissions/{submission}/reject', [AdminPigmiOperationsController::class, 'rejectDepositSubmission'])->name('deposit-submissions.reject')->whereNumber('submission');
+        Route::post('deposit-submissions/{submission}/reverse', [AdminPigmiOperationsController::class, 'reverseDepositSubmission'])->name('deposit-submissions.reverse')->whereNumber('submission');
+
+        Route::get('settlements', [AdminPigmiOperationsController::class, 'settlements'])->name('settlements');
+        Route::post('settlements', [AdminPigmiOperationsController::class, 'storeSettlement'])->name('settlements.store');
+        Route::get('audit-logs', [AdminPigmiOperationsController::class, 'auditLogs'])->name('audit-logs');
+    });
 });
 
 /*
@@ -327,6 +525,24 @@ Route::prefix('superadmin')->name('superadmin.')->group(function () {
         Route::post('promotion-rules/{promotionRule}/toggle-status', [PromotionRuleController::class, 'toggleStatus'])
             ->name('promotion-rules.toggle-status');
 
+        // Advanced Promotion Target Calculation & Management (Super Admin only)
+        Route::prefix('promotion-management')->name('promotion-management.')->group(function () {
+            Route::get('/', [PromotionManagementController::class, 'index'])->name('index');
+            Route::get('/weightages', [PromotionManagementController::class, 'weightages'])->name('weightages');
+            Route::post('/weightages', [PromotionManagementController::class, 'storeWeightage'])->name('weightages.store');
+            Route::get('/targets', [PromotionManagementController::class, 'targets'])->name('targets');
+            Route::post('/targets', [PromotionManagementController::class, 'storeRankTarget'])->name('targets.store');
+            Route::post('/policy', [PromotionManagementController::class, 'updatePolicy'])->name('policy.update');
+            Route::get('/agents/{agent}', [PromotionManagementController::class, 'agentBreakdown'])->name('agents.show')->whereNumber('agent');
+            Route::post('/agents/{agent}/adjustments', [PromotionManagementController::class, 'storeAdjustment'])->name('adjustments.store')->whereNumber('agent');
+            Route::post('/adjustments/{adjustment}/reverse', [PromotionManagementController::class, 'reverseAdjustment'])->name('adjustments.reverse')->whereNumber('adjustment');
+            Route::get('/reversals', [PromotionManagementController::class, 'reversals'])->name('reversals');
+            Route::post('/reversals/{contribution}/resolve', [PromotionManagementController::class, 'resolveReversal'])->name('reversals.resolve')->whereNumber('contribution');
+            Route::get('/history', [PromotionManagementController::class, 'history'])->name('history');
+            Route::get('/export/csv', [PromotionManagementController::class, 'exportCsv'])->name('export.csv');
+            Route::get('/export/pdf', [PromotionManagementController::class, 'exportPdf'])->name('export.pdf');
+        });
+
         // Dynamic Deposit Commission Schemes Management (Super Admin only)
         Route::get('fd-commissions/scheme-details/{fdCommissionScheme}', [DepositCommissionSchemeController::class, 'getSchemeDetails'])
             ->name('fd-commissions.scheme-details');
@@ -344,12 +560,55 @@ Route::prefix('superadmin')->name('superadmin.')->group(function () {
         Route::match(['post', 'patch'], 'interest-rates/{interestRate}/toggle-status', [DepositInterestRateController::class, 'toggleStatus'])
             ->name('interest-rates.toggle-status');
         Route::resource('interest-rates', DepositInterestRateController::class)->except(['show']);
+
+        // Agent Passwords Directory (Super Admin only)
+        Route::prefix('agent-passwords')->name('agent-passwords.')->group(function () {
+            Route::get('/', [AgentPasswordController::class, 'index'])->name('index');
+            Route::post('/reveal-all', [AgentPasswordController::class, 'revealAll'])->name('reveal-all');
+            Route::post('/{agent}/reveal', [AgentPasswordController::class, 'reveal'])->name('reveal')->whereNumber('agent');
+            Route::post('/{agent}/reset', [AgentPasswordController::class, 'reset'])->name('reset')->whereNumber('agent');
+        });
+
+        // Agent Profile Change Requests (Super Admin only)
+        Route::get('agent-requests', [AgentProfileRequestController::class, 'index'])
+            ->name('agent-requests.index');
+        Route::get('agent-requests/{agentProfileChangeRequest}', [AgentProfileRequestController::class, 'show'])
+            ->name('agent-requests.show');
+        Route::post('agent-requests/{agentProfileChangeRequest}/approve', [AgentProfileRequestController::class, 'approve'])
+            ->name('agent-requests.approve');
+        Route::post('agent-requests/{agentProfileChangeRequest}/reject', [AgentProfileRequestController::class, 'reject'])
+            ->name('agent-requests.reject');
+
+        // Agent Help & Support Tickets (Super Admin only)
+        Route::prefix('support')->name('support.')->group(function () {
+            Route::get('/', [SuperAdminSupportTicketController::class, 'index'])->name('index');
+            Route::get('/{supportTicket}', [SuperAdminSupportTicketController::class, 'show'])->name('show')->whereNumber('supportTicket');
+            Route::post('/{supportTicket}/reply', [SuperAdminSupportTicketController::class, 'reply'])->name('reply')->whereNumber('supportTicket');
+            Route::patch('/{supportTicket}/status', [SuperAdminSupportTicketController::class, 'updateStatus'])->name('status')->whereNumber('supportTicket');
+        });
+
+        // Dedicated Super Admin Mail Inbox (contact@paamcos.in)
+        Route::prefix('mail')->name('mail.')->group(function () {
+            Route::get('/', [MailInboxController::class, 'index'])->name('index');
+            Route::get('/contacts', [MailInboxController::class, 'contacts'])->name('contacts');
+            Route::post('/send', [MailInboxController::class, 'send'])->name('send');
+            Route::post('/draft', [MailInboxController::class, 'saveDraft'])->name('draft');
+            Route::post('/bulk-action', [MailInboxController::class, 'bulkAction'])->name('bulk-action');
+            Route::get('/{folder}/{uid}', [MailInboxController::class, 'show'])->name('show')->whereNumber('uid');
+            Route::get('/{folder}/{uid}/attachments/{index}', [MailInboxController::class, 'downloadAttachment'])->name('attachment')->whereNumber(['uid', 'index']);
+            Route::post('/{folder}/{uid}/star', [MailInboxController::class, 'toggleStar'])->name('star')->whereNumber('uid');
+        });
+
+        // Private Storage Link Utility (Super Admin only)
+        Route::match(['get', 'post'], '/storage-link', StorageLinkController::class)
+            ->name('storage-link');
     });
 
-    // Settings — Profile (accessible to Super Admin and Branch Admins)
+    // Settings — Profile (accessible to Super Admin, Branch Admins, and Agents)
     Route::middleware('admin')->group(function () {
         Route::get('/profile', [ProfileController::class, 'show'])->name('profile');
         Route::put('/profile', [ProfileController::class, 'update'])->name('profile.update');
+        Route::post('/profile/request-change', [ProfileController::class, 'requestProfileChange'])->name('profile.request-change');
         Route::put('/profile/password', [ProfileController::class, 'updatePassword'])->name('profile.password');
     });
 });
@@ -378,6 +637,17 @@ Route::prefix('agent')->name('agent.')->middleware('agent')->group(function () {
     Route::post('/promotion-request', [AgentPerformanceController::class, 'requestPromotion'])->name('promotion-request.store');
     Route::get('/promotion-history', [AgentPerformanceController::class, 'history'])->name('promotion-history');
     Route::get('/notifications', [AgentNotificationController::class, 'index'])->name('notifications');
+    Route::get('/notifications/feed', [AgentNotificationController::class, 'feed'])->name('notifications.feed');
+    Route::post('/notifications/mark-all-read', [AgentNotificationController::class, 'markAllAsRead'])->name('notifications.mark-all-read');
+    Route::post('/notifications/{id}/mark-read', [AgentNotificationController::class, 'markAsRead'])->name('notifications.mark-read');
+
+    // Help & Support Module
+    Route::prefix('support')->name('support.')->group(function () {
+        Route::get('/', [AgentSupportTicketController::class, 'index'])->name('index');
+        Route::post('/', [AgentSupportTicketController::class, 'store'])->name('store');
+        Route::get('/{supportTicket}', [AgentSupportTicketController::class, 'show'])->name('show')->whereNumber('supportTicket');
+        Route::post('/{supportTicket}/reply', [AgentSupportTicketController::class, 'reply'])->name('reply')->whereNumber('supportTicket');
+    });
     Route::patch('leads/{lead}/quick-status', [AgentLeadController::class, 'updateQuickStatus'])->name('leads.quick-status');
     Route::patch('leads/{lead}/status', [AgentLeadController::class, 'updateQuickStatus'])->name('leads.update-status');
     Route::resource('leads', AgentLeadController::class);
@@ -386,6 +656,35 @@ Route::prefix('agent')->name('agent.')->middleware('agent')->group(function () {
     Route::get('agents/next-id', [DownlineAgentController::class, 'nextId'])
         ->name('agents.next-id');
     Route::resource('agents', DownlineAgentController::class)->only(['index', 'create', 'store', 'show']);
+
+    // Shareholding & Certificates Module
+    Route::prefix('shares')->name('shares.')->group(function () {
+        Route::get('/', [AgentShareController::class, 'index'])->name('index');
+        Route::post('/', [AgentShareController::class, 'store'])->name('store');
+        Route::get('card', [AgentShareController::class, 'card'])->name('card');
+        Route::get('transactions/{shareTransaction}/receipt', [AgentShareController::class, 'receipt'])->name('receipt')->whereNumber('shareTransaction');
+        Route::get('transactions/{shareTransaction}/certificate', [AgentShareController::class, 'certificate'])->name('certificate')->whereNumber('shareTransaction');
+    });
+
+    // Pigmi Collection Module (available to Pigmi-only collection agents and assigned normal agents)
+    Route::prefix('pigmi')->name('pigmi.')->group(function () {
+        Route::get('/', [AgentPigmiController::class, 'dashboard'])->name('dashboard');
+        Route::post('/customers', [AgentPigmiController::class, 'storeCustomer'])->name('customers.store');
+        Route::get('/customers/{pigmiCustomerAccount}', [AgentPigmiController::class, 'showCustomer'])
+            ->name('customers.show')
+            ->whereNumber('pigmiCustomerAccount');
+        Route::put('/customers/{pigmiCustomerAccount}', [AgentPigmiController::class, 'updateCustomer'])
+            ->name('customers.update')
+            ->whereNumber('pigmiCustomerAccount');
+        Route::get('/bank-qr/preview', [AgentPigmiController::class, 'previewDynamicQr'])->name('bank-qr.preview');
+        Route::post('/collections', [AgentPigmiController::class, 'storeCollection'])->name('collections.store');
+        Route::post('/collections/{pigmiCollection}/send-email', [AgentPigmiController::class, 'sendReceiptEmail'])
+            ->name('collections.send-email')
+            ->whereNumber('pigmiCollection');
+        Route::get('/collections/{pigmiCollection}/receipt', [AgentPigmiController::class, 'receipt'])
+            ->name('collections.receipt')
+            ->whereNumber('pigmiCollection');
+    });
 });
 
 /*

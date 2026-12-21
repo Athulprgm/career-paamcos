@@ -199,6 +199,14 @@
         <div class="page-breadcrumb">People & Network / Agents Directory</div>
     </div>
     <div class="d-flex gap-2 flex-wrap align-items-center">
+        @if(auth()->user()->isSuperAdmin())
+        <a href="{{ route('superadmin.agent-passwords.index') }}" class="btn btn-outline-success btn-sm" title="View All Agents Passwords">
+            <i class="bi bi-key-fill me-1"></i> Agent Passwords
+        </a>
+        @endif
+        <a href="{{ route('admin.pigmi.agents') }}" class="btn btn-outline-secondary btn-sm" title="View Pigmi Collection Agents">
+            <i class="bi bi-person-badge me-1"></i> Collection Agents
+        </a>
         <!-- View Mode Switcher -->
         <div class="btn-group btn-group-sm" role="group" aria-label="View mode">
             <a href="{{ request()->fullUrlWithQuery(['view' => 'table']) }}"
@@ -534,6 +542,17 @@
                                             </button>
                                         </form>
                                     @endif
+                                    <button type="button"
+                                            class="btn btn-action text-success"
+                                            @if(auth()->user()->isSuperAdmin() && ! $agent->isSuperAdmin())
+                                                data-agent-id="{{ $agent->id }}"
+                                                data-has-password="{{ $agent->hasViewablePassword() ? '1' : '0' }}"
+                                                data-reveal-url="{{ route('superadmin.agent-passwords.reveal', $agent) }}"
+                                            @endif
+                                            onclick="openAgentLoginLinkModal('{{ addslashes($agent->name) }}', '{{ $agent->member_code ?? $agent->agent_id }}', '{{ $agent->email }}', '{{ route('agent.login') }}', '{{ route('admin.agents.send-login-link', $agent) }}', this)"
+                                            title="Agent Portal Login Link">
+                                        <i class="bi bi-key-fill"></i>
+                                    </button>
                                     <a href="{{ route('admin.agents.show', $agent) }}"
                                        class="btn btn-action" title="View Details">
                                         <i class="bi bi-eye"></i>
@@ -613,6 +632,103 @@
     @endif
 </div>
 @endif
+
+<!-- Agent Direct Login Link Modal -->
+<div class="modal fade" id="agentLoginLinkIndexModal" tabindex="-1" aria-labelledby="agentLoginLinkIndexModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border shadow-sm">
+            <div class="modal-header bg-light py-3">
+                <div class="d-flex align-items-center gap-2">
+                    <div class="rounded-circle d-flex align-items-center justify-content-center bg-success text-white shadow-sm" style="width:30px;height:30px;font-size:0.85rem;">
+                        <i class="bi bi-key-fill"></i>
+                    </div>
+                    <div>
+                        <h6 class="modal-title fw-bold text-dark mb-0" id="agentLoginLinkIndexModalLabel">Agent Portal Login Link</h6>
+                        <div class="text-muted small" id="modalAgentSubTitle" style="font-size:0.75rem;">Common Free Field Agent Portal</div>
+                    </div>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-4">
+                <div class="alert alert-success-subtle border border-success-subtle small text-dark py-2 px-3 mb-3">
+                    <i class="bi bi-shield-check text-success me-1"></i>
+                    Share this common <strong>Agent Portal</strong> login URL. Agents sign in securely using their Agent ID, Member Code, or registered email and password.
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label fw-semibold small text-muted text-uppercase" style="font-size:0.7rem;">Common Agent Portal URL</label>
+                    <div class="input-group">
+                        <span class="input-group-text bg-white border-end-0 text-muted" style="font-size:0.85rem;">
+                            <i class="bi bi-link-45deg"></i>
+                        </span>
+                        <input type="text" readonly id="modalAgentLoginLinkInput"
+                               class="form-control font-monospace border-start-0"
+                               style="font-size:0.82rem; background:var(--surface-subtle); color:var(--text-heading);"
+                               onclick="this.select();">
+                        <button type="button" class="btn btn-dark fw-semibold d-flex align-items-center gap-1 px-3" id="modalCopyLoginLinkBtn" onclick="copyIndexAgentLoginLink()">
+                            <i class="bi bi-clipboard" id="modalCopyLoginLinkIcon"></i>
+                            <span id="modalCopyLoginLinkText">Copy</span>
+                        </button>
+                    </div>
+                    <div id="modalCopySuccessFeedback" class="small text-success fw-semibold mt-1 d-none align-items-center gap-1" style="font-size:0.8rem;">
+                        <i class="bi bi-check-circle-fill"></i> Link copied to clipboard successfully!
+                    </div>
+                </div>
+
+                <div class="p-2 bg-light rounded border mb-1 small">
+                    <div class="d-flex justify-content-between py-1 border-bottom">
+                        <span class="text-muted">Agent Name:</span>
+                        <strong class="text-dark" id="modalAgentNameDisplay">—</strong>
+                    </div>
+                    <div class="d-flex justify-content-between py-1 border-bottom">
+                        <span class="text-muted">Member Code:</span>
+                        <span class="font-monospace fw-semibold text-dark" id="modalAgentCodeDisplay">—</span>
+                    </div>
+                    <div class="d-flex justify-content-between py-1">
+                        <span class="text-muted">Registered Email:</span>
+                        <span class="text-dark" id="modalAgentEmailDisplay">—</span>
+                    </div>
+                    @if(auth()->user()->isSuperAdmin())
+                    <div class="d-flex justify-content-between align-items-center py-2 border-top mt-1 d-none" id="modalAgentPasswordRow">
+                        <span class="text-muted">Password:</span>
+                        <div class="d-flex align-items-center gap-1">
+                            <code class="px-2 py-0 rounded border bg-white text-dark font-monospace user-select-all d-none"
+                                  id="modalAgentPasswordDisplay"
+                                  data-revealed="0">••••••••••••</code>
+                            <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2 d-none" id="modalToggleAgentPwdBtn" onclick="toggleIndexModalAgentPassword()">
+                                <i class="bi bi-eye" id="modalToggleAgentPwdIcon"></i>
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" id="modalCopyAgentPwdBtn" onclick="copyIndexModalAgentPassword()">
+                                <i class="bi bi-clipboard" id="modalCopyAgentPwdIcon"></i>
+                            </button>
+                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-none" id="modalAgentPasswordMissingBadge">Not captured yet</span>
+                        </div>
+                    </div>
+                    @endif
+                </div>
+            </div>
+            <div class="modal-footer bg-light py-2 d-flex justify-content-between">
+                <form id="modalSendEmailForm" method="POST" action=""
+                      data-confirm="Send the direct login link to this agent via email?"
+                      data-confirm-title="Email Login Link"
+                      data-confirm-type="success"
+                      data-confirm-btn="Send Email">
+                    @csrf
+                    <button type="submit" class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" id="modalSendEmailBtn">
+                        <i class="bi bi-envelope-arrow-up"></i> Send via Email
+                    </button>
+                </form>
+
+                <div class="d-flex gap-2">
+                    <a href="#" target="_blank" class="btn btn-sm btn-outline-dark d-inline-flex align-items-center gap-1" id="modalOpenPortalBtn">
+                        <i class="bi bi-box-arrow-up-right"></i> Open Portal
+                    </a>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
 @endsection
 
 @push('scripts')
@@ -648,6 +764,205 @@
         document.querySelectorAll('.agent-tree-toggle').forEach(function(btn) {
             btn.classList.add('is-collapsed');
         });
+    }
+
+    var currentModalRevealUrl = '';
+    var currentModalCachedPwd = null;
+
+    function openAgentLoginLinkModal(name, code, email, loginLink, sendEmailUrl, btnEl) {
+        document.getElementById('modalAgentNameDisplay').textContent = name;
+        document.getElementById('modalAgentCodeDisplay').textContent = code;
+        document.getElementById('modalAgentEmailDisplay').textContent = email || 'No email configured';
+        document.getElementById('modalAgentSubTitle').textContent = name + ' (' + code + ')';
+        document.getElementById('modalAgentLoginLinkInput').value = loginLink;
+        document.getElementById('modalOpenPortalBtn').href = loginLink;
+
+        var emailForm = document.getElementById('modalSendEmailForm');
+        var emailBtn = document.getElementById('modalSendEmailBtn');
+        if (emailForm && sendEmailUrl) {
+            emailForm.action = sendEmailUrl;
+            emailForm.setAttribute('data-confirm', 'Send Agent Portal login link to ' + (email || 'this agent') + '?');
+        }
+        if (emailBtn) {
+            emailBtn.disabled = !email;
+            if (!email) {
+                emailBtn.title = 'No email configured for this agent';
+            } else {
+                emailBtn.title = 'Email login link to ' + email;
+            }
+        }
+
+        var pwdRow = document.getElementById('modalAgentPasswordRow');
+        if (pwdRow) {
+            currentModalRevealUrl = (btnEl && btnEl.dataset && btnEl.dataset.revealUrl) ? btnEl.dataset.revealUrl : '';
+            currentModalCachedPwd = null;
+            var hasPwd = btnEl && btnEl.dataset && btnEl.dataset.hasPassword === '1';
+            var display = document.getElementById('modalAgentPasswordDisplay');
+            var toggleBtn = document.getElementById('modalToggleAgentPwdBtn');
+            var toggleIcon = document.getElementById('modalToggleAgentPwdIcon');
+            var copyBtn = document.getElementById('modalCopyAgentPwdBtn');
+            var copyIcon = document.getElementById('modalCopyAgentPwdIcon');
+            var missingBadge = document.getElementById('modalAgentPasswordMissingBadge');
+
+            if (currentModalRevealUrl) {
+                pwdRow.classList.remove('d-none');
+                if (hasPwd) {
+                    display.textContent = '••••••••••••';
+                    display.dataset.revealed = '0';
+                    display.classList.remove('d-none');
+                    toggleBtn.classList.remove('d-none');
+                    copyBtn.classList.remove('d-none');
+                    if (toggleIcon) toggleIcon.className = 'bi bi-eye';
+                    if (copyIcon) copyIcon.className = 'bi bi-clipboard';
+                    missingBadge.classList.add('d-none');
+                } else {
+                    display.classList.add('d-none');
+                    toggleBtn.classList.add('d-none');
+                    copyBtn.classList.add('d-none');
+                    missingBadge.classList.remove('d-none');
+                }
+            } else {
+                pwdRow.classList.add('d-none');
+            }
+        }
+
+        var modalEl = document.getElementById('agentLoginLinkIndexModal');
+        if (modalEl) {
+            var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+            modal.show();
+        }
+    }
+
+    async function fetchIndexModalAgentPassword() {
+        if (currentModalCachedPwd !== null) {
+            return currentModalCachedPwd;
+        }
+        if (!currentModalRevealUrl) return null;
+
+        var csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        var res = await fetch(currentModalRevealUrl, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': csrf,
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify({})
+        });
+        if (!res.ok) return null;
+        var data = await res.json();
+        if (data && data.has_password && typeof data.password === 'string') {
+            currentModalCachedPwd = data.password;
+            return data.password;
+        }
+        return null;
+    }
+
+    async function toggleIndexModalAgentPassword() {
+        var display = document.getElementById('modalAgentPasswordDisplay');
+        var icon = document.getElementById('modalToggleAgentPwdIcon');
+        var btn = document.getElementById('modalToggleAgentPwdBtn');
+        if (!display) return;
+
+        if (display.dataset.revealed === '1') {
+            display.textContent = '••••••••••••';
+            display.dataset.revealed = '0';
+            if (icon) icon.className = 'bi bi-eye';
+            return;
+        }
+
+        if (btn) btn.disabled = true;
+        try {
+            var pwd = await fetchIndexModalAgentPassword();
+            if (pwd !== null) {
+                display.textContent = pwd;
+                display.dataset.revealed = '1';
+                if (icon) icon.className = 'bi bi-eye-slash';
+            }
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function copyIndexModalAgentPassword() {
+        var icon = document.getElementById('modalCopyAgentPwdIcon');
+        var btn = document.getElementById('modalCopyAgentPwdBtn');
+        if (btn) btn.disabled = true;
+        try {
+            var pwd = await fetchIndexModalAgentPassword();
+            if (pwd === null) return;
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(pwd);
+            } else {
+                var ta = document.createElement('textarea');
+                ta.value = pwd;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+            }
+            if (icon) icon.className = 'bi bi-check-lg text-success';
+            setTimeout(function() {
+                if (icon) icon.className = 'bi bi-clipboard';
+            }, 1800);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function copyIndexAgentLoginLink() {
+        var input = document.getElementById('modalAgentLoginLinkInput');
+        var btn = document.getElementById('modalCopyLoginLinkBtn');
+        var icon = document.getElementById('modalCopyLoginLinkIcon');
+        var text = document.getElementById('modalCopyLoginLinkText');
+        var feedback = document.getElementById('modalCopySuccessFeedback');
+
+        if (!input) return;
+
+        input.select();
+        input.setSelectionRange(0, 99999);
+        var textToCopy = input.value;
+
+        function applySuccessFeedback() {
+            if (icon) icon.className = 'bi bi-check-lg text-white';
+            if (text) text.textContent = 'Copied!';
+            if (btn) {
+                btn.classList.remove('btn-dark');
+                btn.classList.add('btn-success');
+            }
+            if (feedback) {
+                feedback.classList.remove('d-none');
+                feedback.classList.add('d-flex');
+            }
+
+            setTimeout(function() {
+                if (icon) icon.className = 'bi bi-clipboard';
+                if (text) text.textContent = 'Copy';
+                if (btn) {
+                    btn.classList.remove('btn-success');
+                    btn.classList.add('btn-dark');
+                }
+                if (feedback) {
+                    feedback.classList.add('d-none');
+                    feedback.classList.remove('d-flex');
+                }
+            }, 3000);
+        }
+
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(textToCopy)
+                .then(applySuccessFeedback)
+                .catch(function() {
+                    document.execCommand('copy');
+                    applySuccessFeedback();
+                });
+        } else {
+            document.execCommand('copy');
+            applySuccessFeedback();
+        }
     }
 </script>
 @endpush

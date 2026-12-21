@@ -3,13 +3,18 @@
 namespace App\Services;
 
 use App\Models\Agent;
+use App\Models\AgentProfileChangeRequest;
 use App\Models\CollectionPayment;
 use App\Models\Commission;
 use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
+use App\Models\PigmiCollection;
+use App\Models\PigmiCustomerAccount;
 use App\Models\PromotionRequest;
 use App\Models\Setting;
+use App\Models\ShareAccount;
+use App\Models\ShareTransaction;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -64,6 +69,54 @@ class NumberingService
             'default_prefix' => 'PAY',
             'default_digits' => 6,
         ],
+        'profile_request' => [
+            'model' => AgentProfileChangeRequest::class,
+            'columns' => ['request_number'],
+            'default_prefix' => 'APR',
+            'default_digits' => 6,
+        ],
+        'share_account' => [
+            'model' => ShareAccount::class,
+            'columns' => ['share_account_number'],
+            'default_prefix' => 'SHR',
+            'default_digits' => 6,
+        ],
+        'share_purchase' => [
+            'model' => ShareTransaction::class,
+            'columns' => ['transaction_number'],
+            'default_prefix' => 'SHP',
+            'default_digits' => 6,
+        ],
+        'share_certificate' => [
+            'model' => ShareTransaction::class,
+            'columns' => ['certificate_number'],
+            'default_prefix' => 'SHC',
+            'default_digits' => 6,
+        ],
+        'share_receipt' => [
+            'model' => ShareTransaction::class,
+            'columns' => ['receipt_number'],
+            'default_prefix' => 'SHRCPT',
+            'default_digits' => 6,
+        ],
+        'pigmi_account' => [
+            'model' => PigmiCustomerAccount::class,
+            'columns' => ['pigmi_account_number'],
+            'default_prefix' => 'PGM',
+            'default_digits' => 6,
+        ],
+        'pigmi_collection' => [
+            'model' => PigmiCollection::class,
+            'columns' => ['collection_number'],
+            'default_prefix' => 'PGMC',
+            'default_digits' => 6,
+        ],
+        'pigmi_receipt' => [
+            'model' => PigmiCollection::class,
+            'columns' => ['receipt_number'],
+            'default_prefix' => 'PGRCPT',
+            'default_digits' => 6,
+        ],
     ];
 
     /**
@@ -81,6 +134,14 @@ class NumberingService
             'commission' => 'Commission Voucher Number',
             'promotion' => 'Promotion Request Number',
             'payment' => 'Collection Payment Number',
+            'profile_request' => 'Agent Profile Change Request Number',
+            'share_account' => 'Shareholder Account Number',
+            'share_purchase' => 'Share Purchase Transaction Number',
+            'share_certificate' => 'Digital Share Certificate Number',
+            'share_receipt' => 'Share Payment Receipt Number',
+            'pigmi_account' => 'Pigmi Customer Account Number',
+            'pigmi_collection' => 'Pigmi Collection Submission Number',
+            'pigmi_receipt' => 'Pigmi Verified Payment Receipt Number',
         ];
     }
 
@@ -193,28 +254,31 @@ class NumberingService
      * 2 A - Convert To Single A -> PAG
      * MM  - join month (2 digits, e.g. 11)
      * YY  - join year (2 digits, e.g. 26)
-     * Seq - normal number count (1, 2, 3...)
+     * Seq - 1 is reserved for Super Admin; regular agents start from 2 (2, 3, 4...)
      *
-     * Example: PAG11261
+     * Example: PAG11261 (Super Admin), PAG11262 (First regular agent)
      */
-    public function generateAgentId(?string $name = null, CarbonInterface|string|null $joiningDate = null): string
+    public function generateAgentId(?string $name = null, CarbonInterface|string|null $joiningDate = null, bool $isSuperAdmin = false): string
     {
         $prefix = $this->buildAgentPrefix($name, $joiningDate);
+        $startSeq = $isSuperAdmin ? 1 : 2;
 
-        return DB::transaction(function () use ($prefix) {
-            $seq = 1;
+        return DB::transaction(function () use ($prefix, $startSeq) {
+            $seq = $startSeq;
             $found = false;
             $candidate = '';
 
             while (! $found) {
                 $candidate = $prefix.$seq;
-                $exists = $this->candidateExistsInDatabase(Agent::class, ['agent_id', 'member_code'], $candidate);
+                $exists = $this->candidateExistsInDatabase(Agent::class, ['agent_id', 'member_code'], $candidate, false);
                 if (! $exists) {
                     $found = true;
                 } else {
                     $seq++;
                 }
             }
+
+            Agent::releaseTrashedUniqueConflicts($candidate);
 
             return $candidate;
         });
@@ -223,12 +287,12 @@ class NumberingService
     /**
      * Preview formatted unique Agent ID: PAG + MM + YY + sequence
      */
-    public function previewAgentId(?string $name = null, CarbonInterface|string|null $joiningDate = null): string
+    public function previewAgentId(?string $name = null, CarbonInterface|string|null $joiningDate = null, bool $isSuperAdmin = false): string
     {
         $prefix = $this->buildAgentPrefix($name, $joiningDate);
-        $seq = 1;
+        $seq = $isSuperAdmin ? 1 : 2;
 
-        while ($this->candidateExistsInDatabase(Agent::class, ['agent_id', 'member_code'], $prefix.$seq)) {
+        while ($this->candidateExistsInDatabase(Agent::class, ['agent_id', 'member_code'], $prefix.$seq, false)) {
             $seq++;
         }
 
@@ -265,7 +329,7 @@ class NumberingService
     public function recordUsage(string $type, string $number): void
     {
         $type = strtolower(trim($type));
-        if (! array_key_exists($type, self::ENTITY_MAP)) {
+        if ($type === 'agent' || ! array_key_exists($type, self::ENTITY_MAP)) {
             return;
         }
 
@@ -310,12 +374,12 @@ class NumberingService
      * @param  class-string  $modelClass
      * @param  string[]  $columns
      */
-    protected function candidateExistsInDatabase(string $modelClass, array $columns, string $candidate): bool
+    protected function candidateExistsInDatabase(string $modelClass, array $columns, string $candidate, bool $includeTrashed = true): bool
     {
         $query = $modelClass::query();
 
-        // Include soft-deleted records if supported by model
-        if (in_array(SoftDeletes::class, class_uses_recursive($modelClass))) {
+        // Include soft-deleted records if supported by model and requested
+        if ($includeTrashed && in_array(SoftDeletes::class, class_uses_recursive($modelClass), true)) {
             $query->withTrashed();
         }
 

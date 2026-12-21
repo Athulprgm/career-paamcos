@@ -75,8 +75,16 @@ class BranchAuthAndCreationTest extends TestCase
         ]);
         $admin->roles()->attach($adminRole->id);
 
-        // Attempt login using Branch Code (uppercase)
-        $response = $this->post(route('superadmin.login.post'), [
+        // Super admin portal rejects branch login using Branch Code
+        $rejectedResponse = $this->post(route('superadmin.login.post'), [
+            'login' => $uniqueCode,
+            'password' => 'BranchSecret123',
+        ]);
+        $rejectedResponse->assertSessionHasErrors(['login']);
+        $this->assertGuest();
+
+        // Attempt login using Branch Code on dedicated branch portal
+        $response = $this->post(route('branch.login.post', ['code' => $uniqueCode]), [
             'login' => $uniqueCode,
             'password' => 'BranchSecret123',
         ]);
@@ -114,8 +122,16 @@ class BranchAuthAndCreationTest extends TestCase
         ]);
         $admin->roles()->attach($adminRole->id);
 
-        // Attempt login using lowercase branch code
-        $response = $this->post(route('superadmin.login.post'), [
+        // Super admin portal rejects lowercase branch code
+        $rejectedResponse = $this->post(route('superadmin.login.post'), [
+            'login' => strtolower($uniqueCode),
+            'password' => 'LowerSecret123',
+        ]);
+        $rejectedResponse->assertSessionHasErrors(['login']);
+        $this->assertGuest();
+
+        // Attempt login using lowercase branch code on dedicated branch portal
+        $response = $this->post(route('branch.login.post', ['code' => $uniqueCode]), [
             'login' => strtolower($uniqueCode),
             'password' => 'LowerSecret123',
         ]);
@@ -147,7 +163,16 @@ class BranchAuthAndCreationTest extends TestCase
         ]);
         $admin->roles()->attach($adminRole->id);
 
-        $response = $this->post(route('superadmin.login.post'), [
+        // Super admin portal rejects branch admin email
+        $rejectedResponse = $this->post(route('superadmin.login.post'), [
+            'login' => $uniqueEmail,
+            'password' => 'EmailSecret123',
+        ]);
+        $rejectedResponse->assertSessionHasErrors(['login']);
+        $this->assertGuest();
+
+        // Dedicated branch portal accepts branch admin email
+        $response = $this->post(route('branch.login.post', ['code' => $uniqueCode]), [
             'login' => $uniqueEmail,
             'password' => 'EmailSecret123',
         ]);
@@ -193,8 +218,8 @@ class BranchAuthAndCreationTest extends TestCase
         // Log out super admin
         $this->post(route('superadmin.logout'));
 
-        // Attempt login using Branch Code and NEW password
-        $loginResponse = $this->post(route('superadmin.login.post'), [
+        // Attempt login using Branch Code and NEW password on dedicated branch portal
+        $loginResponse = $this->post(route('branch.login.post', ['code' => $uniqueCode]), [
             'login' => $uniqueCode,
             'password' => 'NewSecret456!',
         ]);
@@ -226,7 +251,7 @@ class BranchAuthAndCreationTest extends TestCase
         ]);
         $admin->roles()->attach($adminRole->id);
 
-        $response = $this->post(route('superadmin.login.post'), [
+        $response = $this->post(route('branch.login.post', ['code' => $uniqueCode]), [
             'login' => $uniqueCode,
             'password' => 'IncorrectPassword',
         ]);
@@ -258,7 +283,7 @@ class BranchAuthAndCreationTest extends TestCase
         ]);
         $admin->roles()->attach($adminRole->id);
 
-        $response = $this->post(route('superadmin.login.post'), [
+        $response = $this->post(route('branch.login.post', ['code' => $uniqueCode]), [
             'login' => $uniqueCode,
             'password' => 'ValidSecret123',
         ]);

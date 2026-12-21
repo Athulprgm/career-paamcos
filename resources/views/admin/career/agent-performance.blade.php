@@ -58,7 +58,7 @@
         </div>
         <form method="GET" action="{{ route('admin.career.agent-performance', $agent) }}" class="d-flex gap-2 align-items-center">
             <label class="form-label text-muted small mb-0">Period:</label>
-            <input type="month" name="period" class="form-control form-control-sm" value="{{ $period }}" onchange="this.form.submit()">
+            <input type="month" name="period" class="form-control form-control-sm" value="{{ $period }}">
         </form>
     </div>
 </div>

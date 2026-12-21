@@ -2,6 +2,7 @@
 
 namespace App\Mail;
 
+use App\Mail\Concerns\HasTransactionalHeaders;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Attachment;
@@ -11,7 +12,7 @@ use Illuminate\Queue\SerializesModels;
 
 class TestEmail extends Mailable
 {
-    use Queueable, SerializesModels;
+    use HasTransactionalHeaders, Queueable, SerializesModels;
 
     /**
      * Create a new message instance.
@@ -24,6 +25,7 @@ class TestEmail extends Mailable
     public function envelope(): Envelope
     {
         return new Envelope(
+            replyTo: $this->resolveReplyToAddresses(),
             subject: 'Test Email - '.config('app.name', 'Pristine Agro').' Mail Delivery System',
         );
     }
@@ -35,6 +37,7 @@ class TestEmail extends Mailable
     {
         return new Content(
             view: 'emails.test',
+            text: 'emails.test_text',
             with: [
                 'note' => $this->customNote,
             ],

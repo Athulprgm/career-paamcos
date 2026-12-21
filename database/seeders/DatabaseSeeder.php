@@ -101,6 +101,8 @@ class DatabaseSeeder extends Seeder
         $this->call([
             PermissionSeeder::class,
             AgentRankSeeder::class,
+            DailyDepositSchemeSeeder::class,
+            PromotionWeightageSeeder::class,
         ]);
 
         $superAdmin->ensureSuperAdminAgentProfile();

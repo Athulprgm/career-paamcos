@@ -233,6 +233,48 @@ class AutoGeneratePasswordAndWelcomeMailTest extends TestCase
         $this->assertStringContainsString('Sign In to Portal', $html);
     }
 
+    public function test_agent_welcome_email_renders_with_mockup_design_successfully(): void
+    {
+        $mailable = new AccountWelcomeMail(
+            recipientName: 'Rahul Menon',
+            accountType: 'Agent',
+            loginEmail: 'rahul.menon@example.com',
+            rawPassword: 'Mc#4821xQ',
+            loginUrl: 'http://localhost:8000/superadmin/login',
+            identifier: 'AGT 2026 00147',
+            branchName: 'Kanhangad',
+            roleOrRank: 'Associate'
+        );
+
+        $html = $mailable->render();
+
+        $this->assertStringContainsString('Welcome,', $html);
+        $this->assertStringContainsString('Rahul Menon', $html);
+        $this->assertStringContainsString('ACCOUNT ACTIVATED', $html);
+        $this->assertStringContainsString('AGENT ACCOUNT', $html);
+        $this->assertStringContainsString('AGT 2026 00147', $html);
+        $this->assertStringContainsString('ASSOCIATE', $html);
+        $this->assertStringContainsString('FREE FIELD', $html);
+        $this->assertStringNotContainsString('KANHANGAD', $html);
+        $this->assertStringContainsString('Pristine Agro', $html);
+        $this->assertStringContainsString('rahul.menon@example.com', $html);
+        $this->assertStringContainsString('Mc#4821xQ', $html);
+        $this->assertStringContainsString('CHANGE ON LOGIN', $html);
+        $this->assertStringContainsString('Sign in to Agent Portal', $html);
+        $this->assertStringContainsString('Security guidelines', $html);
+        $this->assertStringContainsString('Get the Agent App', $html);
+    }
+
+    public function test_agent_welcome_mail_preview_route_is_accessible_in_testing(): void
+    {
+        $response = $this->get(route('mail.preview.agent-welcome'));
+
+        $response->assertOk();
+        $response->assertSee('Welcome,');
+        $response->assertSee('Rahul Menon');
+        $response->assertSee('Sign in to Agent Portal');
+    }
+
     public function test_create_views_contain_temporary_password_input_field(): void
     {
         // 1. Staff create view
@@ -242,6 +284,7 @@ class AutoGeneratePasswordAndWelcomeMailTest extends TestCase
         $responseStaff->assertSee('Temporary Login Password');
         $responseStaff->assertSee('name="send_welcome_email"', false);
         $responseStaff->assertDontSee('System Access Role');
+        $responseStaff->assertDontSee('_toggle_btn', false);
 
         // 2. Agent create view
         $responseAgent = $this->actingAs($this->superAdmin)->get(route('admin.agents.create'));
@@ -249,6 +292,10 @@ class AutoGeneratePasswordAndWelcomeMailTest extends TestCase
         $responseAgent->assertSee('name="password"', false);
         $responseAgent->assertSee('Temporary Login Password');
         $responseAgent->assertSee('name="send_welcome_email"', false);
+        $responseAgent->assertSee('id="agent_password_toggle_btn"', false);
+        $responseAgent->assertSee('aria-label="Show password"', false);
+        $responseAgent->assertDontSee('_copy_btn', false);
+        $responseAgent->assertDontSee('_feedback_text', false);
 
         // 3. Branch create view
         $responseBranch = $this->actingAs($this->superAdmin)->get(route('superadmin.branches.create'));
@@ -256,6 +303,7 @@ class AutoGeneratePasswordAndWelcomeMailTest extends TestCase
         $responseBranch->assertSee('name="password"', false);
         $responseBranch->assertSee('Temporary Login Password');
         $responseBranch->assertSee('name="send_welcome_email"', false);
+        $responseBranch->assertDontSee('_toggle_btn', false);
 
         // 4. Branch admin create view inherits branch login password
         $responseBranchAdmin = $this->actingAs($this->superAdmin)->get(route('superadmin.branch-admins.create'));
@@ -293,6 +341,8 @@ class AutoGeneratePasswordAndWelcomeMailTest extends TestCase
         $responseAgentDownline->assertSee('name="password"', false);
         $responseAgentDownline->assertSee('Login Password');
         $responseAgentDownline->assertSee('name="send_welcome_email"', false);
+        $responseAgentDownline->assertSee('id="agent_password_toggle_btn"', false);
+        $responseAgentDownline->assertSee('aria-label="Show password"', false);
     }
 
     public function test_custom_temporary_password_can_be_set_and_emailed(): void

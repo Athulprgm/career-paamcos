@@ -96,7 +96,32 @@
     </div>
 
     <!-- Info Panel -->
-    <div class="col-lg-3">
+    <div class="col-lg-5">
+        <!-- Dedicated Branch Login Portal Card -->
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Branch Login Portal</span>
+                <span class="badge bg-success-subtle text-success">Dedicated Link</span>
+            </div>
+            <div class="card-body p-3">
+                <p class="text-muted small mb-2">
+                    Share this dedicated portal link with staff, agents, and administrators of <strong>{{ $branch->name }}</strong>.
+                </p>
+                <div class="mb-3">
+                    <label class="form-label small fw-semibold text-muted">Portal Login URL</label>
+                    <div class="input-group input-group-sm">
+                        <input type="text" readonly class="form-control font-monospace" id="branchLoginUrlInput" value="{{ route('branch.login', ['code' => $branch->code]) }}">
+                        <button type="button" class="btn btn-outline-dark" onclick="navigator.clipboard.writeText('{{ route('branch.login', ['code' => $branch->code]) }}'); this.innerHTML='<i class=\'bi bi-check2\'></i> Copied!'; setTimeout(() => this.innerHTML='<i class=\'bi bi-clipboard\'></i> Copy', 2000);">
+                            <i class="bi bi-clipboard"></i> Copy
+                        </button>
+                    </div>
+                </div>
+                <a href="{{ route('branch.login', ['code' => $branch->code]) }}" target="_blank" class="btn btn-dark btn-sm w-100 d-inline-flex align-items-center justify-content-center gap-1.5">
+                    <i class="bi bi-box-arrow-up-right"></i> Open Branch Login Portal
+                </a>
+            </div>
+        </div>
+
         <div class="card">
             <div class="card-header">Branch Info</div>
             <div class="card-body p-3">

@@ -4,12 +4,20 @@
     'label' => 'Login Password',
     'required' => false,
     'placeholder' => 'Leave blank to auto-generate & email',
-    'hint' => 'If left blank, a secure password will be automatically generated and emailed.',
+    'hint' => 'If left blank, a secure password will be automatically generated and emailed directly to the user.',
     'showSendEmailCheckbox' => true,
     'checkboxName' => 'send_welcome_email',
     'checkboxLabel' => 'Send Welcome Email with login credentials',
+    'showPasswordToggle' => null,
     'value' => '',
 ])
+
+@php
+    $hasPasswordToggle = filter_var(
+        $showPasswordToggle ?? in_array($id, ['agent_password', 'agent_edit_password'], true),
+        FILTER_VALIDATE_BOOLEAN
+    );
+@endphp
 
 <div class="password-generator-wrapper">
     <div class="d-flex justify-content-between align-items-center mb-1">
@@ -22,7 +30,7 @@
             @endif
         </label>
         <span class="text-muted small" style="font-size: 0.725rem;">
-            <i class="bi bi-shield-lock me-1 text-primary"></i>Min 6 characters
+            <i class="bi bi-shield-lock me-1 text-primary"></i>{{ $hasPasswordToggle ? 'Min 6 characters' : 'Hidden for privacy • Min 6 characters' }}
         </span>
     </div>
 
@@ -30,31 +38,29 @@
         <input type="password"
                id="{{ $id }}"
                name="{{ $name }}"
-               value="{{ old($name, $value) }}"
+               value=""
                class="form-control font-monospace @error($name) is-invalid @enderror"
                placeholder="{{ $placeholder }}"
                autocomplete="new-password"
                {{ $required ? 'required' : '' }}>
 
+        @if($hasPasswordToggle)
+            <button type="button"
+                    class="btn btn-outline-secondary"
+                    id="{{ $id }}_toggle_btn"
+                    aria-label="Show password"
+                    aria-pressed="false"
+                    aria-controls="{{ $id }}"
+                    title="Show password">
+                <i class="bi bi-eye" aria-hidden="true"></i><span class="d-none d-sm-inline" data-toggle-label>Show</span>
+            </button>
+        @endif
+
         <button type="button"
                 class="btn btn-outline-dark"
                 id="{{ $id }}_generate_btn"
-                title="Automatically generate a secure password">
+                title="{{ $hasPasswordToggle ? 'Generate a secure password' : 'Generate a secure hidden password' }}">
             <i class="bi bi-magic me-1"></i><span class="d-none d-sm-inline">Auto-</span>Generate
-        </button>
-
-        <button type="button"
-                class="btn btn-outline-secondary"
-                id="{{ $id }}_toggle_btn"
-                title="Toggle password visibility">
-            <i class="bi bi-eye" id="{{ $id }}_toggle_icon"></i>
-        </button>
-
-        <button type="button"
-                class="btn btn-outline-secondary"
-                id="{{ $id }}_copy_btn"
-                title="Copy password to clipboard">
-            <i class="bi bi-clipboard" id="{{ $id }}_copy_icon"></i>
         </button>
     </div>
 
@@ -62,14 +68,13 @@
         <div class="invalid-feedback d-block">{{ $message }}</div>
     @enderror
 
-    <!-- Dynamic feedback banner when generated -->
+    <!-- Privacy-safe feedback banner when generated (never reveals plaintext) -->
     <div id="{{ $id }}_feedback" class="mt-1 d-none">
         <div class="d-flex align-items-center justify-content-between py-1 px-2 rounded border bg-light small">
             <span class="text-success fw-medium">
-                <i class="bi bi-check-circle-fill me-1 text-success"></i> Generated:
-                <code class="fw-bold px-1 py-0.5 rounded bg-white border text-dark" id="{{ $id }}_feedback_text"></code>
+                <i class="bi bi-shield-check me-1 text-success"></i> {{ $hasPasswordToggle ? 'Secure password generated' : 'Secure password generated (hidden for privacy)' }}
             </span>
-            <span class="text-muted" style="font-size: 0.7rem;">Ready to be dispatched</span>
+            <span class="text-muted" style="font-size: 0.7rem;">Will be emailed directly</span>
         </div>
     </div>
 
@@ -100,23 +105,56 @@
 <script>
 (function() {
     const input = document.getElementById('{{ $id }}');
+    const toggleBtn = document.getElementById('{{ $id }}_toggle_btn');
     const genBtn = document.getElementById('{{ $id }}_generate_btn');
-    const toggleBtn = document.getElementById('{{ $id }}_toggle_btn') || document.getElementById('togglePasswordBtn');
-    const toggleIcon = document.getElementById('{{ $id }}_toggle_icon') || document.getElementById('togglePasswordIcon');
-    const copyBtn = document.getElementById('{{ $id }}_copy_btn');
-    const copyIcon = document.getElementById('{{ $id }}_copy_icon');
     const feedbackBox = document.getElementById('{{ $id }}_feedback');
-    const feedbackText = document.getElementById('{{ $id }}_feedback_text');
 
     if (!input) return;
 
-    function generateSecurePassword(length = 10) {
+    function setPasswordVisibility(visible) {
+        input.type = visible ? 'text' : 'password';
+
+        if (!toggleBtn) return;
+
+        toggleBtn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+        toggleBtn.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+        toggleBtn.setAttribute('title', visible ? 'Hide password' : 'Show password');
+
+        const icon = toggleBtn.querySelector('i');
+        if (icon) {
+            icon.classList.toggle('bi-eye', !visible);
+            icon.classList.toggle('bi-eye-slash', visible);
+        }
+
+        const label = toggleBtn.querySelector('[data-toggle-label]');
+        if (label) {
+            label.textContent = visible ? 'Hide' : 'Show';
+        }
+    }
+
+    if (toggleBtn) {
+        toggleBtn.addEventListener('click', function() {
+            setPasswordVisibility(input.type === 'password');
+            input.focus();
+        });
+    }
+
+    function randomIndex(max) {
+        if (window.crypto && window.crypto.getRandomValues) {
+            const arr = new Uint32Array(1);
+            window.crypto.getRandomValues(arr);
+            return arr[0] % max;
+        }
+        return Math.floor(Math.random() * max);
+    }
+
+    function generateSecurePassword(length = 12) {
         const uppercase = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
         const lowercase = 'abcdefghijkmnopqrstuvwxyz';
         const numbers = '23456789';
         const special = '@#$%&*!';
 
-        const getRandom = (str) => str.charAt(Math.floor(Math.random() * str.length));
+        const getRandom = (str) => str.charAt(randomIndex(str.length));
 
         let pwd = [
             getRandom(uppercase),
@@ -130,9 +168,8 @@
             pwd.push(getRandom(allChars));
         }
 
-        // Fisher-Yates shuffle
         for (let i = pwd.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
+            const j = randomIndex(i + 1);
             [pwd[i], pwd[j]] = [pwd[j], pwd[i]];
         }
 
@@ -141,68 +178,13 @@
 
     if (genBtn) {
         genBtn.addEventListener('click', function() {
-            const newPassword = generateSecurePassword(10);
-            input.value = newPassword;
-            input.type = 'text'; // Reveal generated password immediately for admin awareness
-
-            if (toggleIcon) {
-                toggleIcon.classList.remove('bi-eye');
-                toggleIcon.classList.add('bi-eye-slash');
+            if (!toggleBtn) {
+                setPasswordVisibility(false);
             }
+            input.value = generateSecurePassword(12);
 
-            if (feedbackBox && feedbackText) {
-                feedbackText.textContent = newPassword;
+            if (feedbackBox) {
                 feedbackBox.classList.remove('d-none');
-            }
-
-            // Also copy to clipboard for convenience
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(newPassword).then(function() {
-                    if (copyIcon) {
-                        copyIcon.classList.remove('bi-clipboard');
-                        copyIcon.classList.add('bi-clipboard-check', 'text-success');
-                        setTimeout(function() {
-                            copyIcon.classList.remove('bi-clipboard-check', 'text-success');
-                            copyIcon.classList.add('bi-clipboard');
-                        }, 2500);
-                    }
-                }).catch(function() {});
-            }
-        });
-    }
-
-    if (toggleBtn) {
-        toggleBtn.addEventListener('click', function() {
-            if (input.type === 'password') {
-                input.type = 'text';
-                toggleIcon.classList.remove('bi-eye');
-                toggleIcon.classList.add('bi-eye-slash');
-            } else {
-                input.type = 'password';
-                toggleIcon.classList.remove('bi-eye-slash');
-                toggleIcon.classList.add('bi-eye');
-            }
-        });
-    }
-
-    if (copyBtn) {
-        copyBtn.addEventListener('click', function() {
-            if (!input.value) {
-                alert('No password entered or generated yet.');
-                return;
-            }
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(input.value).then(function() {
-                    copyIcon.classList.remove('bi-clipboard');
-                    copyIcon.classList.add('bi-clipboard-check', 'text-success');
-                    setTimeout(function() {
-                        copyIcon.classList.remove('bi-clipboard-check', 'text-success');
-                        copyIcon.classList.add('bi-clipboard');
-                    }, 2500);
-                });
-            } else {
-                input.select();
-                document.execCommand('copy');
             }
         });
     }

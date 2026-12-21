@@ -24,6 +24,8 @@ class Customer extends Model
 
     public const STATUS_SUSPENDED = 'SUSPENDED';
 
+    public const TYPE_PIGMI = 'pigmi';
+
     protected $fillable = [
         'customer_number',
         'name',
@@ -83,6 +85,31 @@ class Customer extends Model
     public function leads()
     {
         return $this->hasMany(Lead::class, 'converted_customer_id');
+    }
+
+    public function shareAccount()
+    {
+        return $this->hasOne(ShareAccount::class, 'customer_id');
+    }
+
+    public function shareTransactions()
+    {
+        return $this->hasMany(ShareTransaction::class, 'customer_id')->latest('id');
+    }
+
+    public function pigmiAccount()
+    {
+        return $this->hasOne(PigmiCustomerAccount::class, 'customer_id');
+    }
+
+    public function pigmiCollections()
+    {
+        return $this->hasMany(PigmiCollection::class, 'customer_id')->latest('id');
+    }
+
+    public function pigmiLedgers()
+    {
+        return $this->hasMany(PigmiCustomerLedger::class, 'customer_id')->latest('id');
     }
 
     public function auditLogs()

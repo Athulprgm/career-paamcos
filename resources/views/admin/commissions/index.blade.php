@@ -7,7 +7,7 @@
     /* ─── Enterprise Swiss Design System: Commissions ───────── */
     .comm-kpi-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
         gap: 14px;
         margin-bottom: 20px;
     }
@@ -280,6 +280,17 @@
     .child-commission-row.is-collapsed {
         display: none !important;
     }
+    .year-subtotal-row {
+        background-color: #f8fafc !important;
+        border-top: 1px solid #e2e8f0;
+        border-bottom: 1px solid #e2e8f0;
+        border-left: 3px solid #64748b !important;
+    }
+    .year-subtotal-row td {
+        padding-top: 6px !important;
+        padding-bottom: 6px !important;
+        font-size: 0.78rem !important;
+    }
 
     /* Minimal CSS Tree Angle Connector */
     .schedule-indent-marker {
@@ -385,24 +396,24 @@
     <div>
         <div class="d-flex align-items-center gap-2">
             <h1 class="page-title mb-0">Commissions</h1>
-            <span class="badge bg-white text-secondary border px-2.5 py-1 num-tabular" style="font-size: 0.74rem; font-weight: 600;">
+            <span class="badge bg-white text-secondary border px-2 py-1 num-tabular" style="font-size: 0.74rem; font-weight: 600;">
                 <i class="bi bi-collection me-1 text-primary"></i>{{ number_format($commissions->total()) }} Records
             </span>
         </div>
         <div class="page-breadcrumb text-muted mt-1">Commission / Ledger & Multi-Year Payout Schedules</div>
     </div>
     <div class="d-flex gap-2 align-items-center">
-        <a href="{{ route('admin.commissions.overview') }}" class="btn btn-outline-dark btn-sm d-inline-flex align-items-center gap-1.5">
+        <a href="{{ route('admin.commissions.overview') }}" class="btn btn-outline-dark btn-sm d-inline-flex align-items-center gap-1">
             <i class="bi bi-speedometer2"></i>
             <span>Overview</span>
         </a>
         @if(auth()->check() && auth()->user()->isSuperAdmin())
-        <a href="{{ route('superadmin.fd-commissions.index') }}" class="btn btn-outline-dark btn-sm d-inline-flex align-items-center gap-1.5">
+        <a href="{{ route('superadmin.fd-commissions.index') }}" class="btn btn-outline-dark btn-sm d-inline-flex align-items-center gap-1">
             <i class="bi bi-percent"></i>
             <span>Deposit Commissions</span>
         </a>
         @endif
-        <a href="{{ route('admin.commissions.history') }}" class="btn btn-outline-dark btn-sm d-inline-flex align-items-center gap-1.5">
+        <a href="{{ route('admin.commissions.history') }}" class="btn btn-outline-dark btn-sm d-inline-flex align-items-center gap-1">
             <i class="bi bi-clock-history"></i>
             <span>Audit History</span>
         </a>
@@ -477,6 +488,27 @@
         </div>
     </a>
 
+    <!-- Approved (Awaiting Payable) -->
+    <a href="{{ route('admin.commissions.index', array_merge(request()->except(['page', 'status']), ['status' => 'APPROVED'])) }}"
+       class="comm-kpi-card {{ $currentStatus === 'APPROVED' ? 'is-active' : '' }}" title="View approved commissions awaiting payable status">
+        <div class="comm-kpi-header">
+            <span class="comm-kpi-label">
+                <span class="comm-kpi-dot dot-approved"></span>
+                <span>Approved</span>
+            </span>
+            <span class="comm-kpi-icon-pill bg-primary-subtle text-primary border-primary-subtle">
+                <i class="bi bi-check-circle"></i>
+            </span>
+        </div>
+        <div class="comm-kpi-amount">
+            <span class="currency-symbol">₹</span>{{ number_format($kpis['approved_amount'] ?? 0, 2) }}
+        </div>
+        <div class="comm-kpi-footer">
+            <span class="kpi-sub-text">{{ number_format($kpis['approved_count'] ?? 0) }} approved for payable queue</span>
+            <i class="bi bi-arrow-right comm-kpi-arrow"></i>
+        </div>
+    </a>
+
     <!-- Ready for Payout (Payable) -->
     <a href="{{ route('admin.commissions.index', array_merge(request()->except(['page', 'status']), ['status' => 'PAYABLE'])) }}"
        class="comm-kpi-card {{ $currentStatus === 'PAYABLE' ? 'is-active' : '' }}" title="View payable commissions">
@@ -518,6 +550,134 @@
             <i class="bi bi-arrow-right comm-kpi-arrow"></i>
         </div>
     </a>
+</div>
+
+<!-- Spot vs Regular Commission Separation Summary Bar -->
+@php
+    $currentCommType = strtolower((string) request('commission_type', ''));
+    $currentAllocType = strtolower((string) request('allocation_type', ''));
+@endphp
+<div class="row g-2 mb-2">
+    <div class="col-md-4">
+        <a href="{{ route('admin.commissions.index', array_merge(request()->except(['page', 'allocation_type']), $currentAllocType === 'direct' ? [] : ['allocation_type' => 'direct'])) }}"
+           class="d-flex align-items-center justify-content-between p-2 px-3 text-decoration-none"
+           style="border-radius: 12px; background: {{ $currentAllocType === 'direct' ? 'var(--bs-success-bg-subtle, #ecfdf5)' : 'var(--card-bg, #ffffff)' }}; border: 1px solid {{ $currentAllocType === 'direct' ? '#10b981' : 'var(--border-color, #e2e8f0)' }};">
+            <div class="d-flex align-items-center gap-2">
+                <span class="d-inline-flex align-items-center justify-content-center badge pill-direct" style="width: 34px; height: 34px; border-radius: 8px; padding: 0;">
+                    <i class="bi bi-person-check-fill"></i>
+                </span>
+                <div>
+                    <div class="fw-bold text-dark" style="font-size: 0.82rem;">Direct Commission</div>
+                    <div class="text-muted" style="font-size: 0.72rem;">{{ number_format($kpis['direct_count'] ?? 0) }} record(s) &bull; Originating member</div>
+                </div>
+            </div>
+            <div class="text-end">
+                <div class="fw-bold font-monospace num-tabular text-success" style="font-size: 0.98rem;">
+                    ₹{{ number_format($kpis['direct_amount'] ?? 0, 2) }}
+                </div>
+                <span class="text-muted" style="font-size: 0.67rem;">{{ $currentAllocType === 'direct' ? 'Active (Clear)' : 'Filter Direct' }}</span>
+            </div>
+        </a>
+    </div>
+    <div class="col-md-4">
+        <a href="{{ route('admin.commissions.index', array_merge(request()->except(['page', 'allocation_type']), $currentAllocType === 'override' ? [] : ['allocation_type' => 'override'])) }}"
+           class="d-flex align-items-center justify-content-between p-2 px-3 text-decoration-none"
+           style="border-radius: 12px; background: {{ $currentAllocType === 'override' ? 'var(--bs-primary-bg-subtle, #eff6ff)' : 'var(--card-bg, #ffffff)' }}; border: 1px solid {{ $currentAllocType === 'override' ? '#3b82f6' : 'var(--border-color, #e2e8f0)' }};">
+            <div class="d-flex align-items-center gap-2">
+                <span class="d-inline-flex align-items-center justify-content-center badge pill-override" style="width: 34px; height: 34px; border-radius: 8px; padding: 0;">
+                    <i class="bi bi-diagram-3-fill"></i>
+                </span>
+                <div>
+                    <div class="fw-bold text-dark" style="font-size: 0.82rem;">Hierarchy Override</div>
+                    <div class="text-muted" style="font-size: 0.72rem;">{{ number_format($kpis['override_count'] ?? 0) }} record(s) &bull; Occupied upline ranks</div>
+                </div>
+            </div>
+            <div class="text-end">
+                <div class="fw-bold font-monospace num-tabular text-primary" style="font-size: 0.98rem;">
+                    ₹{{ number_format($kpis['override_amount'] ?? 0, 2) }}
+                </div>
+                <span class="text-muted" style="font-size: 0.67rem;">{{ $currentAllocType === 'override' ? 'Active (Clear)' : 'Filter Override' }}</span>
+            </div>
+        </a>
+    </div>
+    <div class="col-md-4">
+        <a href="{{ route('admin.commissions.index', array_merge(request()->except(['page', 'allocation_type']), $currentAllocType === 'gap' ? [] : ['allocation_type' => 'gap'])) }}"
+           class="d-flex align-items-center justify-content-between p-2 px-3 text-decoration-none"
+           style="border-radius: 12px; background: {{ $currentAllocType === 'gap' ? 'var(--bs-warning-bg-subtle, #fffbeb)' : 'var(--card-bg, #ffffff)' }}; border: 1px solid {{ $currentAllocType === 'gap' ? '#f59e0b' : 'var(--border-color, #e2e8f0)' }};">
+            <div class="d-flex align-items-center gap-2">
+                <span class="d-inline-flex align-items-center justify-content-center bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="width: 34px; height: 34px; border-radius: 8px;">
+                    <i class="bi bi-layers-half"></i>
+                </span>
+                <div>
+                    <div class="d-flex align-items-center gap-1">
+                        <span class="fw-bold text-dark" style="font-size: 0.82rem;">Gap Commission</span>
+                        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="font-size: 0.62rem;">GAP</span>
+                    </div>
+                    <div class="text-muted" style="font-size: 0.72rem;">{{ number_format($kpis['gap_count'] ?? 0) }} record(s) &bull; Vacant rank collection</div>
+                </div>
+            </div>
+            <div class="text-end">
+                <div class="fw-bold font-monospace num-tabular text-warning-emphasis" style="font-size: 0.98rem;">
+                    ₹{{ number_format($kpis['gap_amount'] ?? 0, 2) }}
+                </div>
+                <span class="text-muted" style="font-size: 0.67rem;">{{ $currentAllocType === 'gap' ? 'Active (Clear)' : 'Filter Gap' }}</span>
+            </div>
+        </a>
+    </div>
+</div>
+<div class="row g-2 mb-3">
+    <div class="col-md-6">
+        <a href="{{ route('admin.commissions.index', array_merge(request()->except(['page', 'commission_type']), $currentCommType === 'spot' ? [] : ['commission_type' => 'spot'])) }}"
+           class="d-flex align-items-center justify-content-between p-2 px-3 text-decoration-none"
+           style="border-radius: 12px; background: {{ $currentCommType === 'spot' ? 'var(--status-pending-bg)' : 'var(--card-bg, #ffffff)' }}; border: 1px solid {{ $currentCommType === 'spot' ? 'var(--status-pending-border)' : 'var(--border-color, #e2e8f0)' }};">
+            <div class="d-flex align-items-center gap-2">
+                <span class="d-inline-flex align-items-center justify-content-center pill-spot" style="width: 34px; height: 34px; border-radius: 8px;">
+                    <i class="bi bi-lightning-charge-fill"></i>
+                </span>
+                <div>
+                    <div class="d-flex align-items-center gap-1">
+                        <span class="fw-bold text-dark" style="font-size: 0.82rem;">First-Year Spot Commission</span>
+                        <span class="badge pill-spot" style="font-size: 0.65rem;">Spot (Year 1)</span>
+                    </div>
+                    <div class="text-muted" style="font-size: 0.72rem;">
+                        {{ number_format($kpis['spot_count'] ?? 0) }} record(s) &bull; Year 1 opening / 12-month RD spot payouts
+                    </div>
+                </div>
+            </div>
+            <div class="text-end">
+                <div class="fw-bold font-monospace num-tabular" style="font-size: 1rem; color: var(--status-pending-text);">
+                    ₹{{ number_format($kpis['spot_amount'] ?? 0, 2) }}
+                </div>
+                <span class="text-muted" style="font-size: 0.68rem;">{{ $currentCommType === 'spot' ? 'Active Filter (Click to clear)' : 'Click to filter Spot' }}</span>
+            </div>
+        </a>
+    </div>
+    <div class="col-md-6">
+        <a href="{{ route('admin.commissions.index', array_merge(request()->except(['page', 'commission_type']), $currentCommType === 'regular' ? [] : ['commission_type' => 'regular'])) }}"
+           class="d-flex align-items-center justify-content-between p-2 px-3 text-decoration-none"
+           style="border-radius: 12px; background: {{ $currentCommType === 'regular' ? 'var(--status-info-bg)' : 'var(--card-bg, #ffffff)' }}; border: 1px solid {{ $currentCommType === 'regular' ? 'var(--status-info-border)' : 'var(--border-color, #e2e8f0)' }};">
+            <div class="d-flex align-items-center gap-2">
+                <span class="d-inline-flex align-items-center justify-content-center pill-regular" style="width: 34px; height: 34px; border-radius: 8px;">
+                    <i class="bi bi-arrow-repeat"></i>
+                </span>
+                <div>
+                    <div class="d-flex align-items-center gap-1">
+                        <span class="fw-bold text-dark" style="font-size: 0.82rem;">Regular Commission</span>
+                        <span class="badge pill-regular" style="font-size: 0.65rem;">Regular (Year 2+)</span>
+                    </div>
+                    <div class="text-muted" style="font-size: 0.72rem;">
+                        {{ number_format($kpis['regular_count'] ?? 0) }} record(s) &bull; Frequency-matched renewal &amp; multi-year payouts
+                    </div>
+                </div>
+            </div>
+            <div class="text-end">
+                <div class="fw-bold font-monospace num-tabular" style="font-size: 1rem; color: var(--status-info-text);">
+                    ₹{{ number_format($kpis['regular_amount'] ?? 0, 2) }}
+                </div>
+                <span class="text-muted" style="font-size: 0.68rem;">{{ $currentCommType === 'regular' ? 'Active Filter (Click to clear)' : 'Click to filter Regular' }}</span>
+            </div>
+        </a>
+    </div>
 </div>
 
 <!-- Status Segmented Navigation Tabs & Quick Collapse -->
@@ -562,7 +722,7 @@
 
     <!-- Toggle All Details -->
     <div>
-        <button type="button" id="toggleAllSchedulesBtn" class="btn btn-outline-secondary btn-sm py-1 px-2.5 d-inline-flex align-items-center gap-1.5" style="font-size: 0.76rem; border-radius: 20px;">
+        <button type="button" id="toggleAllSchedulesBtn" class="btn btn-outline-secondary btn-sm py-1 px-2 d-inline-flex align-items-center gap-1" style="font-size: 0.76rem; border-radius: 20px;">
             <i class="bi bi-arrows-collapse" id="toggleAllIcon"></i> <span id="toggleAllText">Collapse All</span>
         </button>
     </div>
@@ -629,12 +789,29 @@
                 </select>
             </div>
 
-            <div class="d-flex gap-1.5 align-items-center">
+            <div style="min-width: 130px;">
+                <select name="commission_type" class="form-select form-select-sm filter-select">
+                    <option value="">All Types</option>
+                    <option value="spot" {{ request('commission_type') === 'spot' ? 'selected' : '' }}>Spot Commission</option>
+                    <option value="regular" {{ request('commission_type') === 'regular' ? 'selected' : '' }}>Regular Commission</option>
+                </select>
+            </div>
+
+            <div style="min-width: 145px;">
+                <select name="allocation_type" class="form-select form-select-sm filter-select">
+                    <option value="">All Allocations</option>
+                    <option value="direct" {{ request('allocation_type') === 'direct' ? 'selected' : '' }}>Direct Commission</option>
+                    <option value="override" {{ request('allocation_type') === 'override' ? 'selected' : '' }}>Hierarchy Override</option>
+                    <option value="gap" {{ request('allocation_type') === 'gap' ? 'selected' : '' }}>Gap Commission</option>
+                </select>
+            </div>
+
+            <div class="d-flex gap-1 align-items-center">
                 <button type="submit" class="btn btn-dark btn-sm d-inline-flex align-items-center gap-1">
                     <i class="bi bi-funnel"></i>
                     <span>Filter</span>
                 </button>
-                @if(request()->hasAny(['search', 'branch_id', 'agent_id', 'scheme_id', 'status', 'period']))
+                @if(request()->hasAny(['search', 'branch_id', 'agent_id', 'scheme_id', 'status', 'period', 'commission_type', 'allocation_type']))
                     <a href="{{ route('admin.commissions.index') }}" class="btn btn-sm btn-outline-secondary" title="Clear All Filters">
                         <i class="bi bi-x-lg"></i>
                     </a>
@@ -659,7 +836,7 @@
                     <th class="text-center" style="min-width: 65px;">Rate</th>
                     <th class="text-end" style="min-width: 110px;">Commission (₹)</th>
                     <th class="text-center" style="min-width: 90px;">Status</th>
-                    <th class="text-end pe-3" style="min-width: 75px;">Action</th>
+                    <th class="text-end pe-3" style="min-width: 120px;">Action</th>
                 </tr>
             </thead>
             <tbody>
@@ -674,20 +851,41 @@
                         $firstComm = $groupItems->first();
                         $deposit = $firstComm->deposit;
                         $customer = $firstComm->customer ?? $deposit?->customer;
+                        // Deposit sourcing agent (direct agent who registered the lead / deposit)
+                        $depositSourcingAgent = $deposit?->agent ?? $firstComm->agent;
+                        $directAgentId = $deposit?->agent_id;
                         $agent = $firstComm->agent ?? $deposit?->agent;
                         $branch = $firstComm->branch ?? $deposit?->branch;
                         $scheme = $deposit?->scheme ?? $firstComm->scheme;
-                        $tenureYears = $deposit ? $deposit->getTenureInYears() : ($groupItems->max('payout_year') ?: 1);
+                        $tenureDisplay = $deposit ? $deposit->getShortTenureDisplay() : (($groupItems->max('payout_year') ?: 1).' Yr(s)');
                         $depositAmount = $deposit ? $deposit->amount : $firstComm->base_amount;
                         $activeCommissions = $groupItems->filter(fn($c) => strtoupper((string) $c->status) !== 'REJECTED');
-                        $totalCommission = $activeCommissions->isNotEmpty() ? $activeCommissions->sum('calculated_amount') : $groupItems->sum('calculated_amount');
+                        $sliceCommission = (float) $activeCommissions->sum('calculated_amount');
+                        $depositSummaryRow = ($deposit && isset($depositTotalsMap)) ? $depositTotalsMap->get($deposit->id) : null;
+                        $isUnfilteredLedger = ! request()->hasAny(['search', 'branch_id', 'agent_id', 'scheme_id', 'status', 'period', 'commission_type', 'allocation_type', 'is_gap']);
+                        $totalCommission = ($isUnfilteredLedger && $depositSummaryRow)
+                            ? (float) $depositSummaryRow->valid_sum
+                            : $sliceCommission;
+                        $grandRateSum = (float) $activeCommissions->sum('rate');
                     @endphp
 
                     @if($deposit && $groupItems->count() > 1)
+                        @php
+                            $sortedGroupItems = $groupItems->sortBy([
+                                ['payout_year', 'asc'],
+                                ['period', 'asc'],
+                                [fn($c) => $c->isDirect() ? 0 : 1, 'asc'],
+                                [fn($c) => $c->recipient_rank_level ?? $c->agent?->careerLevel?->level ?? ($c->isGap() ? 99 : 50), 'asc'],
+                                ['is_gap', 'asc'],
+                                ['id', 'asc'],
+                            ]);
+                            $itemsByYear = $sortedGroupItems->groupBy(fn($c) => (int) ($c->payout_year ?? 1));
+                            $hasMultipleYears = $itemsByYear->count() > 1;
+                        @endphp
                         {{-- Multi-Year Deposit Group: Master Summary Row + Annual Payout Breakdown Rows --}}
                         <tr class="deposit-parent-row" id="parent-row-dep-{{ $deposit->id }}">
                             <td class="ps-3">
-                                <div class="d-flex align-items-center gap-1.5">
+                                <div class="d-flex align-items-center gap-1">
                                     <button type="button" class="toggle-schedule-btn me-1"
                                             data-target="dep-schedule-{{ $deposit->id }}" title="Toggle Annual Breakdown">
                                         <i class="bi bi-chevron-up toggle-icon"></i>
@@ -713,29 +911,43 @@
                             </td>
                             <td>
                                 <div>
-                                    <span class="fw-medium text-dark d-block text-truncate" style="max-width: 140px;">{{ $agent->name ?? 'N/A' }}</span>
-                                    @if($agent && $agent->member_code)
-                                        <span class="text-muted font-monospace d-block" style="font-size: 0.7rem;">{{ $agent->member_code }}</span>
+                                    <div class="d-flex align-items-center gap-1 mb-1">
+                                        <span class="badge pill-direct" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Sourcing Agent</span>
+                                    </div>
+                                    <span class="fw-medium text-dark d-block text-truncate" style="max-width: 140px;">{{ $depositSourcingAgent->name ?? 'N/A' }}</span>
+                                    @if($depositSourcingAgent && $depositSourcingAgent->member_code)
+                                        <span class="text-muted font-monospace d-block" style="font-size: 0.7rem;">{{ $depositSourcingAgent->member_code }}</span>
                                     @endif
                                 </div>
                             </td>
                             <td>
                                 <div>
                                     <span class="fw-medium text-dark">{{ $scheme->name ?? 'Deposit' }}</span>
-                                    <span class="text-muted small d-block" style="font-size: 0.72rem;">{{ $tenureYears }} Yr(s) Tenure</span>
+                                    <span class="text-muted small d-block" style="font-size: 0.72rem;">
+                                        {{ $tenureDisplay }} Tenure
+                                        @if($scheme)
+                                            &bull; {{ $scheme->getCommissionPayoutFrequency()->label() }}
+                                        @endif
+                                    </span>
                                 </div>
                             </td>
                             <td class="text-end fw-semibold text-dark font-monospace">
                                 ₹{{ number_format($depositAmount, 2) }}
                             </td>
                             <td class="text-center text-muted small">
-                                <span class="badge bg-white text-secondary border font-monospace" style="font-size: 0.7rem;">{{ $groupItems->count() }} Year(s)</span>
+                                <span class="badge bg-white text-secondary border font-monospace" style="font-size: 0.7rem;">
+                                    {{ $groupItems->count() }} Commission(s)
+                                    @if($hasMultipleYears) &bull; {{ $itemsByYear->count() }} Yrs @endif
+                                </span>
+                                @if($grandRateSum > 0)
+                                    <div class="text-muted font-monospace mt-1" style="font-size: 0.67rem;">{{ number_format($grandRateSum, 2) }}% Total Rate</div>
+                                @endif
                             </td>
                             <td class="text-end fw-bold font-monospace" style="font-size: 0.9rem; color: var(--color-primary-green);">
                                 ₹{{ number_format($totalCommission, 2) }}
                             </td>
                             <td class="text-center">
-                                <span class="badge bg-white text-secondary border" style="font-size: 0.7rem; font-weight: 500;">Tenure Total</span>
+                                <span class="badge bg-white text-secondary border" style="font-size: 0.7rem; font-weight: 500;">Full Total</span>
                             </td>
                             <td class="text-end pe-3">
                                 <a href="{{ route('admin.deposits.show', $deposit) }}" class="btn-action-icon" title="View Deposit Details">
@@ -745,36 +957,145 @@
                         </tr>
 
                         {{-- Separate Commission per Year Rows Underneath the Main Deposit Row --}}
-                        @foreach($groupItems->sortBy('payout_year') as $comm)
+                        @foreach($itemsByYear as $yearNum => $yearItems)
+                        @php
+                            $yearActiveItems = $yearItems->filter(fn($c) => strtoupper((string) $c->status) !== 'REJECTED');
+                            $yearActiveSum = (float) $yearActiveItems->sum('calculated_amount');
+                            $yearRateSum = (float) $yearActiveItems->sum('rate');
+                            $yearHasSpot = $yearItems->contains(fn($c) => $c->isSpot());
+                            $yearHasRegular = $yearItems->contains(fn($c) => ! $c->isSpot());
+                        @endphp
+                        @if($hasMultipleYears)
+                        <tr class="child-commission-row year-subtotal-row dep-schedule-{{ $deposit->id }}">
+                            <td colspan="6" class="ps-4">
+                                <div class="d-flex align-items-center flex-wrap gap-2">
+                                    <span class="year-badge">Year {{ $yearNum }}</span>
+                                    @if($yearHasSpot && ! $yearHasRegular)
+                                        <span class="badge pill-spot" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 6px;">Spot</span>
+                                    @elseif($yearHasRegular && ! $yearHasSpot)
+                                        <span class="badge pill-regular" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 6px;">Regular</span>
+                                    @else
+                                        <span class="badge bg-secondary-subtle text-secondary-emphasis border" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 6px;">Spot &amp; Regular</span>
+                                    @endif
+                                    <span class="fw-semibold text-dark">Year {{ $yearNum }} Commission Total</span>
+                                    <span class="text-muted">({{ $yearItems->count() }} {{ \Illuminate\Support\Str::plural('entry', $yearItems->count()) }})</span>
+                                </div>
+                            </td>
+                            <td class="text-center font-monospace fw-semibold text-dark">
+                                {{ number_format($yearRateSum, 2) }}%
+                            </td>
+                            <td class="text-end font-monospace fw-bold text-success">
+                                ₹{{ number_format($yearActiveSum, 2) }}
+                            </td>
+                            <td colspan="2" class="text-muted small ps-3">
+                                Year {{ $yearNum }} Subtotal
+                            </td>
+                        </tr>
+                        @endif
+                        @foreach($yearItems as $comm)
+                        @php
+                            $commAgent = $comm->agent;
+                            $commAgentLevel = $comm->recipient_rank_level ?? $commAgent?->careerLevel?->level ?? $commAgent?->rank?->level ?? 0;
+                            $isDirect = $comm->isDirect();
+                            $isDd = $commAgentLevel >= 12;
+                            $hasCombinedSuperAdminGap = $comm->hasCombinedSuperAdminOwnRank();
+                            $gapSummary = $hasCombinedSuperAdminGap ? $comm->getGapComponentSummary() : null;
+                            $sched = \App\Services\CommissionService::describeScheduleEntry($comm, $deposit);
+                        @endphp
                         <tr class="child-commission-row dep-schedule-{{ $deposit->id }}">
                             <td class="ps-3 font-monospace">
-                                <div class="d-flex align-items-center">
+                                <div class="d-flex align-items-center flex-wrap gap-1">
                                     <span class="schedule-indent-marker"></span>
-                                    <span class="year-badge me-1.5">
+                                    <span class="year-badge">
                                         Year {{ $comm->payout_year ?? 1 }}
                                     </span>
+                                    @if($sched['month_number'] !== null)
+                                        <span class="badge bg-dark text-white" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Month {{ $sched['month_number'] }}</span>
+                                    @endif
+                                    @if($comm->isSpot())
+                                        <span class="badge pill-spot" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Spot</span>
+                                    @else
+                                        <span class="badge pill-regular" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Regular</span>
+                                    @endif
                                     <a href="{{ route('admin.commissions.show', $comm) }}" class="comm-code-link small">
                                         {{ $comm->commission_number }}
                                     </a>
                                 </div>
                             </td>
                             <td>
-                                <span class="text-muted font-monospace small"><i class="bi bi-calendar3 me-1 text-secondary opacity-75" style="font-size: 0.72rem;"></i>{{ $comm->period }}</span>
+                                <span class="text-muted font-monospace small">
+                                    <i class="bi bi-calendar3 me-1 text-secondary opacity-75" style="font-size: 0.72rem;"></i>{{ $sched['period_label'] !== 'N/A' ? $sched['period_label'] : $comm->period }}
+                                </span>
+                                @if($sched['month_number'] !== null)
+                                    <div class="text-muted" style="font-size: 0.68rem;">Month {{ $sched['month_number'] }}</div>
+                                @endif
                             </td>
                             <td>
-                                <span class="text-muted small text-truncate d-block" style="max-width: 130px;">&bull; {{ $customer->name ?? 'N/A' }}</span>
+                                <span class="text-muted small text-truncate d-block" style="max-width: 130px;">&bull; {{ ($comm->customer ?? $customer)->name ?? 'N/A' }}</span>
                             </td>
                             <td>
-                                <span class="text-muted small text-truncate d-block" style="max-width: 130px;">&bull; {{ $agent->name ?? 'N/A' }}</span>
+                                <div>
+                                    <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
+                                        @if($hasCombinedSuperAdminGap)
+                                            <span class="badge pill-dd" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;" title="{{ $comm->allocation_reason }}">Super Admin + Gap</span>
+                                        @else
+                                            @if($comm->isGap())
+                                                <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;" title="{{ $comm->allocation_reason }}">Gap</span>
+                                            @endif
+                                            @if($isDirect)
+                                                <span class="badge pill-direct" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Direct</span>
+                                            @elseif($isDd)
+                                                <span class="badge pill-dd" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">DD</span>
+                                            @elseif(!$comm->isGap())
+                                                <span class="badge pill-override" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Override</span>
+                                            @endif
+                                        @endif
+                                        <span class="fw-medium text-dark small text-truncate" style="max-width: 110px;" title="{{ $commAgent->name ?? 'N/A' }}">
+                                            {{ $commAgent->name ?? 'N/A' }}
+                                        </span>
+                                    </div>
+                                    <span class="text-muted font-monospace d-block" style="font-size: 0.68rem; padding-left: 2px;">
+                                        {{ $commAgent->member_code ?? '' }}
+                                        @if($comm->recipient_rank_level)
+                                            &bull; R{{ $comm->recipient_rank_level }}
+                                        @endif
+                                    </span>
+                                    @if($hasCombinedSuperAdminGap && $gapSummary)
+                                        <span class="text-warning-emphasis d-block" style="font-size: 0.67rem; padding-left: 2px;" title="{{ $comm->allocation_reason }}">
+                                            R{{ $gapSummary['own_rank_level'] }} ({{ number_format($gapSummary['own_rate'], 2) }}%: ₹{{ number_format($gapSummary['own_amount'], 2) }}) + Gap {{ $comm->getMissingRanksSummary() }} ({{ number_format($gapSummary['gap_rate'], 2) }}%: ₹{{ number_format($gapSummary['gap_amount'], 2) }})
+                                        </span>
+                                    @elseif($comm->isGap())
+                                        <span class="text-warning-emphasis d-block" style="font-size: 0.67rem; padding-left: 2px;" title="{{ $comm->allocation_reason }}">
+                                            Missing: {{ $comm->getMissingRanksSummary() }}
+                                        </span>
+                                    @endif
+                                    @if($comm->sourceAgent && (int) $comm->source_agent_id !== (int) $comm->agent_id)
+                                        <span class="text-muted d-block" style="font-size: 0.66rem; padding-left: 2px;">
+                                            From: {{ $comm->sourceAgent->name }}
+                                        </span>
+                                    @endif
+                                </div>
                             </td>
                             <td>
-                                <span class="text-muted small text-truncate d-block" style="max-width: 140px;">{{ $comm->rule->name ?? 'Scheme Rate' }}</span>
+                                <span class="text-muted small text-truncate d-block" style="max-width: 140px;">
+                                    {{ $comm->isGap() ? $comm->getOriginalRankDisplay() : ($comm->rule->name ?? 'Scheme Rate') }}
+                                </span>
+                                @if($comm->lead_id || $deposit?->lead_id)
+                                    <span class="text-muted d-block" style="font-size: 0.66rem;">Lead #{{ $comm->lead_id ?? $deposit?->lead_id }}</span>
+                                @endif
+                                @if($comm->transaction_date)
+                                    <span class="text-muted d-block" style="font-size: 0.65rem;">Tx: {{ $comm->transaction_date->format('d M Y') }}</span>
+                                @endif
                             </td>
                             <td class="text-end text-muted small font-monospace">
                                 ₹{{ number_format($comm->base_amount, 2) }}
                             </td>
                             <td class="text-center font-monospace small text-muted">
-                                {{ number_format((float)$comm->rate, 2) }}%
+                                @if($comm->rule && strtoupper((string) $comm->rule->commission_type) === 'FIXED')
+                                    Flat ₹{{ number_format((float) $comm->rate, 2) }}
+                                @else
+                                    {{ number_format((float) $comm->rate, 2) }}%
+                                @endif
                             </td>
                             <td class="text-end fw-semibold font-monospace {{ strtoupper((string) $comm->status) === 'REJECTED' ? 'text-decoration-line-through text-muted' : '' }}" style="{{ strtoupper((string) $comm->status) !== 'REJECTED' ? 'color: var(--color-primary-green);' : '' }}">
                                 ₹{{ number_format($comm->calculated_amount, 2) }}
@@ -796,30 +1117,27 @@
                                 @endif
                             </td>
                             <td class="text-end pe-3">
-                                <div class="d-flex gap-1 justify-content-end">
-                                    <a href="{{ route('admin.commissions.show', $comm) }}" class="btn-action-icon" title="View Commission Details">
-                                        <i class="bi bi-eye"></i>
-                                    </a>
-                                    @if($comm->isPayable() && !auth()->user()->isAgent())
-                                        <a href="{{ route('admin.commissions.pay', $comm) }}" class="btn-action-icon btn-action-pay" title="Disburse Commission">
-                                            <i class="bi bi-credit-card"></i>
-                                        </a>
-                                    @endif
-                                </div>
+                                @include('partials.commission-action-buttons', ['commission' => $comm])
                             </td>
                         </tr>
+                        @endforeach
                         @endforeach
                     @elseif($deposit)
                         {{-- Single Payout Deposit Commission: Single Clean Row (No Duplicate Parent Row!) --}}
                         <tr class="child-commission-row" style="background-color: var(--card-bg);">
                             <td class="ps-3 font-monospace">
-                                <div class="d-flex align-items-center gap-1.5 flex-wrap">
+                                <div class="d-flex align-items-center gap-1 flex-wrap">
                                     <span class="year-badge">Year {{ $firstComm->payout_year ?? 1 }}</span>
+                                    @if($firstComm->isSpot())
+                                        <span class="badge pill-spot" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Spot</span>
+                                    @else
+                                        <span class="badge pill-regular" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Regular</span>
+                                    @endif
                                     <a href="{{ route('admin.commissions.show', $firstComm) }}" class="comm-code-link fw-semibold small">
                                         {{ $firstComm->commission_number }}
                                     </a>
-                                    <a href="{{ route('admin.deposits.show', $deposit) }}" class="text-muted text-decoration-none font-monospace small ms-0.5" title="Deposit: {{ $deposit->deposit_number }}">
-                                        <i class="bi bi-shield-check text-success me-0.5"></i>{{ $deposit->deposit_number }}
+                                    <a href="{{ route('admin.deposits.show', $deposit) }}" class="text-muted text-decoration-none font-monospace small ms-1" title="Deposit: {{ $deposit->deposit_number }}">
+                                        <i class="bi bi-shield-check text-success me-1"></i>{{ $deposit->deposit_number }}
                                     </a>
                                 </div>
                             </td>
@@ -838,26 +1156,59 @@
                                 </div>
                             </td>
                             <td>
+                                @php
+                                    $singleAgent = $firstComm->agent ?? $depositSourcingAgent;
+                                    $singleAgentLevel = $singleAgent?->careerLevel?->level ?? $singleAgent?->rank?->level ?? 0;
+                                    $isSingleDirect = $singleAgent && $directAgentId && (int) $singleAgent->id === (int) $directAgentId;
+                                    $isSingleDd = $singleAgentLevel >= 12;
+                                @endphp
                                 <div>
-                                    <span class="fw-medium text-dark d-block text-truncate" style="max-width: 140px;">{{ $agent->name ?? 'N/A' }}</span>
-                                    @if($agent && $agent->member_code)
-                                        <span class="text-muted font-monospace d-block" style="font-size: 0.7rem;">{{ $agent->member_code }}</span>
+                                    <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
+                                        @if($firstComm->isGap())
+                                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;" title="{{ $firstComm->allocation_reason }}">Gap</span>
+                                        @endif
+                                        @if($isSingleDirect)
+                                            <span class="badge pill-direct" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Direct</span>
+                                        @elseif($isSingleDd)
+                                            <span class="badge pill-dd" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">DD</span>
+                                        @elseif(!$firstComm->isGap())
+                                            <span class="badge pill-override" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Override</span>
+                                        @endif
+                                        <span class="fw-medium text-dark d-block text-truncate" style="max-width: 110px;" title="{{ $singleAgent->name ?? 'N/A' }}">
+                                            {{ $singleAgent->name ?? 'N/A' }}
+                                        </span>
+                                    </div>
+                                    @if($firstComm->isGap())
+                                        <span class="text-warning-emphasis d-block" style="font-size: 0.67rem;">Missing: {{ $firstComm->getMissingRanksSummary() }}</span>
+                                    @endif
+                                    @if($singleAgent && $singleAgent->member_code)
+                                        <span class="text-muted font-monospace d-block" style="font-size: 0.7rem;">{{ $singleAgent->member_code }}</span>
                                     @endif
                                 </div>
                             </td>
                             <td>
                                 <div>
                                     <span class="fw-medium text-dark">{{ $scheme->name ?? 'Deposit' }}</span>
-                                    <span class="text-muted small d-block" style="font-size: 0.72rem;">{{ $tenureYears }} Yr(s) Tenure</span>
+                                    <span class="text-muted small d-block" style="font-size: 0.72rem;">
+                                        {{ $tenureDisplay }} Tenure
+                                        @if($scheme)
+                                            &bull; {{ $scheme->getCommissionPayoutFrequency()->label() }}
+                                        @endif
+                                    </span>
                                 </div>
                             </td>
                             <td class="text-end fw-semibold text-dark font-monospace">
                                 ₹{{ number_format($depositAmount, 2) }}
                             </td>
                             <td class="text-center font-monospace small text-muted">
-                                {{ number_format((float)$firstComm->rate, 2) }}%
+                                @if($firstComm->rule && strtoupper((string) $firstComm->rule->commission_type) === 'FIXED')
+                                    Flat ₹{{ number_format((float) $firstComm->rate, 2) }}
+                                @else
+                                    {{ number_format((float) $firstComm->rate, 2) }}%
+                                @endif
                             </td>
-                            <td class="text-end fw-bold font-monospace" style="color: var(--color-primary-green);">
+                            @php $singleStatus = strtoupper((string) $firstComm->status); @endphp
+                            <td class="text-end fw-bold font-monospace {{ $singleStatus === 'REJECTED' ? 'text-decoration-line-through text-muted' : '' }}" style="{{ $singleStatus !== 'REJECTED' ? 'color: var(--color-primary-green);' : '' }}">
                                 ₹{{ number_format($firstComm->calculated_amount, 2) }}
                             </td>
                             <td class="text-center">
@@ -877,24 +1228,15 @@
                                 @endif
                             </td>
                             <td class="text-end pe-3">
-                                <div class="d-flex gap-1 justify-content-end">
-                                    <a href="{{ route('admin.commissions.show', $firstComm) }}" class="btn-action-icon" title="View Commission Details">
-                                        <i class="bi bi-eye"></i>
-                                    </a>
-                                    @if($firstComm->isPayable() && !auth()->user()->isAgent())
-                                        <a href="{{ route('admin.commissions.pay', $firstComm) }}" class="btn-action-icon btn-action-pay" title="Disburse Commission">
-                                            <i class="bi bi-credit-card"></i>
-                                        </a>
-                                    @endif
-                                </div>
+                                @include('partials.commission-action-buttons', ['commission' => $firstComm])
                             </td>
                         </tr>
                     @else
                         {{-- Standalone Commission (No Deposit) --}}
                         <tr class="child-commission-row">
                             <td class="ps-3 font-monospace">
-                                <div class="d-flex align-items-center gap-1.5">
-                                    <span class="badge bg-light text-secondary border py-0.5 px-1.5" style="font-size: 0.68rem; border-radius: 4px;">DIRECT</span>
+                                <div class="d-flex align-items-center gap-1">
+                                    <span class="badge bg-light text-secondary border py-1 px-2" style="font-size: 0.68rem; border-radius: 4px;">DIRECT</span>
                                     <a href="{{ route('admin.commissions.show', $firstComm) }}" class="comm-code-link">
                                         {{ $firstComm->commission_number }}
                                     </a>
@@ -922,9 +1264,14 @@
                                 ₹{{ number_format($firstComm->base_amount, 2) }}
                             </td>
                             <td class="text-center font-monospace small text-muted">
-                                {{ number_format((float)$firstComm->rate, 2) }}%
+                                @if($firstComm->rule && strtoupper((string) $firstComm->rule->commission_type) === 'FIXED')
+                                    Flat ₹{{ number_format((float) $firstComm->rate, 2) }}
+                                @else
+                                    {{ number_format((float) $firstComm->rate, 2) }}%
+                                @endif
                             </td>
-                            <td class="text-end fw-bold font-monospace" style="color: var(--color-primary-green);">
+                            @php $standaloneStatus = strtoupper((string) $firstComm->status); @endphp
+                            <td class="text-end fw-bold font-monospace {{ $standaloneStatus === 'REJECTED' ? 'text-decoration-line-through text-muted' : '' }}" style="{{ $standaloneStatus !== 'REJECTED' ? 'color: var(--color-primary-green);' : '' }}">
                                 ₹{{ number_format($firstComm->calculated_amount, 2) }}
                             </td>
                             <td class="text-center">
@@ -944,16 +1291,7 @@
                                 @endif
                             </td>
                             <td class="text-end pe-3">
-                                <div class="d-flex gap-1 justify-content-end">
-                                    <a href="{{ route('admin.commissions.show', $firstComm) }}" class="btn-action-icon" title="View Commission Details">
-                                        <i class="bi bi-eye"></i>
-                                    </a>
-                                    @if($firstComm->isPayable() && !auth()->user()->isAgent())
-                                        <a href="{{ route('admin.commissions.pay', $firstComm) }}" class="btn-action-icon btn-action-pay" title="Disburse Commission">
-                                            <i class="bi bi-credit-card"></i>
-                                        </a>
-                                    @endif
-                                </div>
+                                @include('partials.commission-action-buttons', ['commission' => $firstComm])
                             </td>
                         </tr>
                     @endif
@@ -966,7 +1304,7 @@
                                 </div>
                                 <h6 class="text-dark fw-semibold mb-1" style="font-size: 0.9rem;">No commission records found</h6>
                                 <p class="text-muted small mb-3">No commission transactions match your current filter criteria.</p>
-                                @if(request()->hasAny(['search', 'branch_id', 'agent_id', 'scheme_id', 'status', 'period']))
+                                @if(request()->hasAny(['search', 'branch_id', 'agent_id', 'scheme_id', 'status', 'period', 'commission_type', 'allocation_type', 'is_gap']))
                                     <a href="{{ route('admin.commissions.index') }}" class="btn btn-sm btn-dark">
                                         <i class="bi bi-x-circle me-1"></i> Clear All Filters
                                     </a>
@@ -979,13 +1317,19 @@
         </table>
     </div>
 
-    @if($commissions->hasPages())
-    <div class="card-footer py-2.5 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2 bg-white border-top">
+    @php
+        $pager = $depositPaginator ?? $commissions;
+    @endphp
+    @if($pager->hasPages())
+    <div class="card-footer py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2 bg-white border-top">
         <span class="small text-muted" style="font-size: 0.78rem;">
-            Showing <strong class="text-dark">{{ $commissions->firstItem() }}</strong> to <strong class="text-dark">{{ $commissions->lastItem() }}</strong> of <strong class="text-dark">{{ $commissions->total() }}</strong> records
+            Showing <strong class="text-dark">{{ $pager->firstItem() }}</strong> to <strong class="text-dark">{{ $pager->lastItem() }}</strong> of <strong class="text-dark">{{ $pager->total() }}</strong> {{ isset($depositPaginator) ? 'deposits' : 'records' }}
+            @if(isset($depositPaginator))
+                &bull; <strong class="text-dark">{{ number_format($commissions->total()) }}</strong> total ledger entries
+            @endif
         </span>
         <div>
-            {{ $commissions->links() }}
+            {{ $pager->links() }}
         </div>
     </div>
     @endif
@@ -1052,4 +1396,6 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 });
 </script>
+
+@include('partials.commission-reject-modal')
 @endsection

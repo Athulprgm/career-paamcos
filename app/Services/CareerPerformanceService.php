@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Agent;
+use App\Models\AgentPromotionHistory;
 use App\Models\AuditLog;
 use App\Models\CareerHistory;
 use App\Models\CareerLevel;
@@ -14,6 +15,7 @@ use App\Models\PromotionRequest;
 use App\Models\PromotionRule;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class CareerPerformanceService
@@ -645,13 +647,19 @@ class CareerPerformanceService
                 ]);
             }
 
+            // Capture pre-promotion snapshot before updating agent rank
+            $promoTargetService = app(PromotionTargetService::class);
+            $prePromoTarget = $promoTargetService->resolveRankTarget($lockedAgent, $newLevel);
+            $prePromoPeriod = $promoTargetService->resolvePeriodKey($prePromoTarget);
+            $prePromoProgress = $promoTargetService->recalculateAgentProgress($lockedAgent, $prePromoPeriod, false, false);
+
             // 1. Update Agent's Rank
             $lockedAgent->update([
                 'rank_id' => $newLevel->id,
             ]);
 
             // 2. Create permanent Career History record
-            CareerHistory::create([
+            $careerHistory = CareerHistory::create([
                 'agent_id' => $lockedAgent->id,
                 'promotion_request_id' => $promotionRequest->id,
                 'previous_level_id' => $oldLevelId,
@@ -662,6 +670,25 @@ class CareerPerformanceService
                 'action' => CareerHistory::ACTION_PROMOTION,
                 'remarks' => $promotionReason,
             ]);
+
+            // 2b. Finalize promotion target contributions & record versioned history snapshot
+            try {
+                $approvalMode = ($rule && ! $rule->requires_approval)
+                    ? AgentPromotionHistory::APPROVAL_AUTOMATIC
+                    : AgentPromotionHistory::APPROVAL_MANUAL;
+                $promoTargetService->finalizePromotion(
+                    agent: $lockedAgent,
+                    request: $promotionRequest,
+                    careerHistory: $careerHistory,
+                    reviewer: $reviewer,
+                    approvalMode: $approvalMode,
+                    reason: $promotionReason,
+                    preUpdateProgress: $prePromoProgress,
+                    preUpdateTarget: $prePromoTarget
+                );
+            } catch (\Throwable $e) {
+                Log::warning("Promotion target finalization error: {$e->getMessage()}");
+            }
 
             // 3. Audit Log
             AuditLog::record(
@@ -675,6 +702,12 @@ class CareerPerformanceService
                     'promoted_at' => now()->toDateTimeString(),
                 ]
             );
+
+            try {
+                app(AgentNotificationService::class)->notifyPromotionEvent($promotionRequest, 'approved', performedBy: $authorizerId);
+            } catch (\Throwable $e) {
+                Log::warning("Promotion notification error: {$e->getMessage()}");
+            }
 
             return $promotionRequest;
         });
@@ -784,6 +817,33 @@ class CareerPerformanceService
                     'rejection_reason' => $reason,
                 ]
             );
+
+            try {
+                AgentPromotionHistory::create([
+                    'agent_id' => $locked->agent_id,
+                    'branch_id' => $locked->branch_id,
+                    'promotion_request_id' => $locked->id,
+                    'from_rank_id' => $locked->current_level_id,
+                    'to_rank_id' => $locked->proposed_level_id,
+                    'promotion_rule_id' => $locked->promotion_rule_id,
+                    'rule_version' => (int) ($locked->rule?->rule_version ?? 1),
+                    'period_key' => 'ALL',
+                    'action' => AgentPromotionHistory::ACTION_REJECTED,
+                    'approval_mode' => AgentPromotionHistory::APPROVAL_MANUAL,
+                    'approved_by' => $reviewer->id,
+                    'reviewed_at' => now(),
+                    'reason' => $reason,
+                    'rule_snapshot' => $locked->rule_snapshot,
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning("Promotion rejection history error: {$e->getMessage()}");
+            }
+
+            try {
+                app(AgentNotificationService::class)->notifyPromotionEvent($locked, 'rejected', $reason, performedBy: $reviewer);
+            } catch (\Throwable $e) {
+                Log::warning("Promotion rejection notification error: {$e->getMessage()}");
+            }
 
             return $locked;
         });

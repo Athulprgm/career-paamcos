@@ -187,7 +187,7 @@
                             </div>
                             <div class="mx-metric-val">{{ number_format($stats['active_agents']) }}</div>
                             <div class="d-flex align-items-center justify-content-between gap-2">
-                                <span class="mx-trend-pill up">{{ number_format($stats['total_branches']) }} {{ Str::plural('Operating Branch', $stats['total_branches']) }} &bull; {{ number_format($stats['total_agents']) }} Total Advisors</span>
+                                <span class="mx-trend-pill up">{{ number_format($stats['total_branches']) }} {{ Str::plural('Operating Branch', $stats['total_branches']) }} &bull; {{ number_format($stats['total_customers']) }} Total Customers</span>
                             </div>
                         </div>
                     </a>
@@ -508,6 +508,9 @@
                     @endif
                 </div>
             </div>
+
+            <!-- Row 5: Share Capital & Shareholder Management -->
+            @include('partials.share-dashboard-widget')
         </div>
 
         <!-- ═══ RIGHT RAIL (4 COLS): Vault Card, Advisors, Horizons, Activity ═══ -->

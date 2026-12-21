@@ -87,49 +87,7 @@
         </button>
     </div>
 
-    @if(auth()->check() && auth()->user()->isAgent() && !auth()->user()->isAdmin())
-        @php
-            $agentHeaderProfile = auth()->user()->agentProfile;
-        @endphp
-        @if($agentHeaderProfile)
-            @php
-                $agentName = $agentHeaderProfile->name ?? 'Agent';
-                $words = preg_split('/\s+/', trim($agentName));
-                $initials = '';
-                foreach(array_slice($words, 0, 2) as $w) {
-                    if (!empty($w)) {
-                        $initials .= strtoupper(substr($w, 0, 1));
-                    }
-                }
-                $initials = $initials ?: 'AG';
-                $agentCode = $agentHeaderProfile->member_code ?? $agentHeaderProfile->agent_id ?? '';
-                $branchName = $agentHeaderProfile->branch?->name;
-            @endphp
-            <a href="{{ route('superadmin.profile') }}"
-               class="sidebar-context-widget"
-               title="{{ $agentName }}@if($agentCode) ({{ $agentCode }})@endif @if($branchName) &bull; {{ $branchName }}@endif">
-                <div class="sidebar-context-avatar overflow-hidden">
-                    @if($agentHeaderProfile->profile_image_url)
-                        <img src="{{ $agentHeaderProfile->profile_image_url }}" alt="{{ $agentName }}" class="w-100 h-100 object-fit-cover">
-                    @else
-                        {{ $initials }}
-                    @endif
-                </div>
-                <div class="sidebar-context-body">
-                    <span class="sidebar-context-name">{{ $agentName }}</span>
-                    <span class="sidebar-context-subtitle">
-                        @if($agentCode && $branchName)
-                            {{ $agentCode }} <span class="sidebar-context-sep">&middot;</span> {{ $branchName }}
-                        @elseif($agentCode)
-                            {{ $agentCode }}
-                        @elseif($branchName)
-                            {{ $branchName }}
-                        @endif
-                    </span>
-                </div>
-            </a>
-        @endif
-    @elseif(auth()->check() && (auth()->user()->isBranchAdmin() || auth()->user()->isStaff()) && (auth()->user()->branch ?? auth()->user()->staffProfile?->branch))
+    @if(auth()->check() && (auth()->user()->isBranchAdmin() || auth()->user()->isStaff()) && (auth()->user()->branch ?? auth()->user()->staffProfile?->branch))
         @php
             $userBranch = auth()->user()->branch ?? auth()->user()->staffProfile?->branch;
             $userBranchName = $userBranch->name ?? 'Branch';
@@ -231,7 +189,7 @@
 
         <!-- People -->
         @php
-            $isPeopleActive = request()->routeIs('admin.staff.*', 'admin.agents.*', 'admin.leads.*');
+            $isPeopleActive = request()->routeIs('admin.staff.*', 'admin.agents.*', 'admin.leads.*', 'superadmin.agent-requests.*', 'superadmin.agent-passwords.*');
         @endphp
         <div class="tree-diagram-wrap">
             <div class="tree-root-item {{ $isPeopleActive ? 'open active' : '' }}"
@@ -259,6 +217,46 @@
                     </a>
                 </div>
                 <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.agents') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.agents', 'admin.pigmi.agents.show') ? 'active' : '' }}">
+                        <i class="bi bi-person-badge"></i>
+                        <span>Collection Agents</span>
+                    </a>
+                </div>
+                @if(auth()->user()->isSuperAdmin())
+                <div class="tree-branch-item">
+                    <a href="{{ route('superadmin.agent-passwords.index') }}"
+                       class="tree-link-node {{ request()->routeIs('superadmin.agent-passwords.*') ? 'active' : '' }}">
+                        <i class="bi bi-key"></i>
+                        <span>Agent Passwords</span>
+                    </a>
+                </div>
+                @endif
+                @if(auth()->user()->isSuperAdmin())
+                @php
+                    $pendingProfileRequestsCount = 0;
+                    try {
+                        if (\Illuminate\Support\Facades\Schema::hasTable('agent_profile_change_requests')) {
+                            $pendingProfileRequestsCount = \App\Models\AgentProfileChangeRequest::where('status', 'pending')->count();
+                        }
+                    } catch (\Throwable $e) {
+                        $pendingProfileRequestsCount = 0;
+                    }
+                @endphp
+                <div class="tree-branch-item">
+                    <a href="{{ route('superadmin.agent-requests.index') }}"
+                       class="tree-link-node d-flex justify-content-between align-items-center {{ request()->routeIs('superadmin.agent-requests.*') ? 'active' : '' }}">
+                        <span class="d-flex align-items-center gap-2">
+                            <i class="bi bi-person-lines-fill"></i>
+                            <span>Agent Change Requests</span>
+                        </span>
+                        @if($pendingProfileRequestsCount > 0)
+                            <span class="badge bg-warning text-dark rounded-pill font-monospace" style="font-size: 0.7rem;">{{ $pendingProfileRequestsCount }}</span>
+                        @endif
+                    </a>
+                </div>
+                @endif
+                <div class="tree-branch-item">
                     <a href="{{ route('admin.leads.index') }}"
                        class="tree-link-node {{ request()->routeIs('admin.leads.*') ? 'active' : '' }}">
                         <i class="bi bi-briefcase"></i>
@@ -273,7 +271,7 @@
 
         <!-- Deposits -->
         @php
-            $isDepositsActive = request()->routeIs('admin.deposits.*', 'admin.deposit-schemes.*');
+            $isDepositsActive = request()->routeIs('admin.deposits.*', 'admin.deposit-types.*', 'admin.deposit-schemes.*');
         @endphp
         <div class="tree-diagram-wrap">
             <div class="tree-root-item {{ $isDepositsActive ? 'open active' : '' }}"
@@ -297,8 +295,16 @@
                     </a>
                 </div>
 
-                <!-- Branch 2: Deposit Schemes (Super Admin Only) -->
+                <!-- Branch 2: Deposit Types & Deposit Schemes (Super Admin Only) -->
                 @if(auth()->check() && auth()->user()->isSuperAdmin())
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.deposit-types.index') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.deposit-types.*') ? 'active' : '' }}">
+                        <i class="bi bi-tags"></i>
+                        <span>Deposit Types</span>
+                    </a>
+                </div>
+
                 <div class="tree-branch-item">
                     <a href="{{ route('admin.deposit-schemes.index') }}"
                        class="tree-link-node {{ request()->routeIs('admin.deposit-schemes.*') ? 'active' : '' }}">
@@ -307,6 +313,160 @@
                     </a>
                 </div>
                 @endif
+            </div>
+        </div>
+
+        <!-- Share Management -->
+        @php
+            $isSharesActive = request()->routeIs('admin.shares.*');
+        @endphp
+        <div class="tree-diagram-wrap">
+            <div class="tree-root-item {{ $isSharesActive ? 'open active' : '' }}"
+                 onclick="toggleNavGroup(this)"
+                 data-tooltip="Share Management">
+                <span class="d-flex align-items-center gap-2">
+                    <i class="bi bi-pie-chart"></i>
+                    <span>Share Management</span>
+                </span>
+                <i class="bi bi-chevron-down nav-group-caret"></i>
+            </div>
+            <div class="tree-main-trunk {{ $isSharesActive ? 'show' : '' }}">
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.shares.index') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.shares.index', 'admin.shares.show') ? 'active' : '' }}">
+                        <i class="bi bi-people"></i>
+                        <span>Shareholders Registry</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.shares.transactions') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.shares.transactions*') ? 'active' : '' }}">
+                        <i class="bi bi-receipt-cutoff"></i>
+                        <span>Share Transactions</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.shares.create') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.shares.create') ? 'active' : '' }}">
+                        <i class="bi bi-plus-circle"></i>
+                        <span>Purchase / Allocate Shares</span>
+                    </a>
+                </div>
+            </div>
+        </div>
+
+        <!-- Pigmi Collection -->
+        @php
+            $isPigmiActive = request()->routeIs('admin.pigmi.*');
+            $pendingPigmiCount = 0;
+            try {
+                if (\Illuminate\Support\Facades\Schema::hasTable('pigmi_collections')) {
+                    $pendingPigmiCount = \App\Models\PigmiCollection::where('status', \App\Models\PigmiCollection::STATUS_PENDING)->count();
+                }
+            } catch (\Throwable $e) {
+                $pendingPigmiCount = 0;
+            }
+        @endphp
+        <div class="tree-diagram-wrap">
+            <div class="tree-root-item {{ $isPigmiActive ? 'open active' : '' }}"
+                 onclick="toggleNavGroup(this)"
+                 data-tooltip="Pigmi Collection">
+                <span class="d-flex align-items-center gap-2">
+                    <i class="bi bi-wallet2"></i>
+                    <span>Pigmi Collection</span>
+                    @if($pendingPigmiCount > 0)
+                        <span class="badge bg-warning text-dark rounded-pill font-monospace" style="font-size: 0.68rem;">{{ $pendingPigmiCount }}</span>
+                    @endif
+                </span>
+                <i class="bi bi-chevron-down nav-group-caret"></i>
+            </div>
+            <div class="tree-main-trunk {{ $isPigmiActive ? 'show' : '' }}">
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.dashboard') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.dashboard') ? 'active' : '' }}">
+                        <i class="bi bi-speedometer2"></i>
+                        <span>Pigmi Dashboard</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.customers') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.customers*') ? 'active' : '' }}">
+                        <i class="bi bi-people"></i>
+                        <span>Customer Management</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.agents') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.agents', 'admin.pigmi.agents.show') ? 'active' : '' }}">
+                        <i class="bi bi-person-badge"></i>
+                        <span>Collection Agents</span>
+                    </a>
+                </div>
+                @if(auth()->user()->isSuperAdmin())
+                <div class="tree-branch-item">
+                    <a href="{{ route('superadmin.agent-passwords.index') }}"
+                       class="tree-link-node {{ request()->routeIs('superadmin.agent-passwords.*') ? 'active' : '' }}">
+                        <i class="bi bi-key"></i>
+                        <span>Agent Passwords</span>
+                    </a>
+                </div>
+                @endif
+                @if(auth()->check() && auth()->user()->isSuperAdmin())
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.agents.activate-existing') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.agents.activate-existing*') ? 'active' : '' }}">
+                        <i class="bi bi-person-check"></i>
+                        <span>Existing Agent Activation</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.agents.create-collection-agent') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.agents.create-collection-agent*') ? 'active' : '' }}">
+                        <i class="bi bi-person-plus"></i>
+                        <span>New Collection Agent</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.limits') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.limits*') ? 'active' : '' }}">
+                        <i class="bi bi-sliders"></i>
+                        <span>Agent Collection Limits</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.bank-qr') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.bank-qr*') ? 'active' : '' }}">
+                        <i class="bi bi-qr-code"></i>
+                        <span>Bank QR Management</span>
+                    </a>
+                </div>
+                @endif
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.verifications') }}"
+                       class="tree-link-node d-flex justify-content-between align-items-center {{ request()->routeIs('admin.pigmi.verifications*') ? 'active' : '' }}">
+                        <span class="d-flex align-items-center gap-2">
+                            <i class="bi bi-shield-check"></i>
+                            <span>Payment Verification</span>
+                        </span>
+                        @if($pendingPigmiCount > 0)
+                            <span class="badge bg-warning text-dark rounded-pill font-monospace" style="font-size: 0.68rem;">{{ $pendingPigmiCount }}</span>
+                        @endif
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.ledger') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.ledger*') ? 'active' : '' }}">
+                        <i class="bi bi-journal-text"></i>
+                        <span>Customer Ledger</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
+                    <a href="{{ route('admin.pigmi.reports') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.pigmi.reports*') ? 'active' : '' }}">
+                        <i class="bi bi-file-earmark-spreadsheet"></i>
+                        <span>Collection Reports</span>
+                    </a>
+                </div>
             </div>
         </div>
 
@@ -361,7 +521,7 @@
 
         <!-- Career & Progression -->
         @php
-            $isCareerActive = request()->routeIs('admin.career.*', 'superadmin.promotion-rules*');
+            $isCareerActive = request()->routeIs('admin.career.*', 'superadmin.promotion-rules*', 'superadmin.promotion-management*');
         @endphp
         <div class="tree-diagram-wrap">
             <div class="tree-root-item {{ $isCareerActive ? 'open active' : '' }}"
@@ -416,6 +576,13 @@
                 </div>
 
                 @if(auth()->check() && auth()->user()->isSuperAdmin())
+                <div class="tree-branch-item">
+                    <a href="{{ route('superadmin.promotion-management.index') }}"
+                       class="tree-link-node {{ request()->routeIs('superadmin.promotion-management*') ? 'active' : '' }}">
+                        <i class="bi bi-bullseye"></i>
+                        <span>Promotion Management</span>
+                    </a>
+                </div>
                 <div class="tree-branch-item">
                     <a href="{{ route('superadmin.promotion-rules.index') }}"
                        class="tree-link-node {{ request()->routeIs('superadmin.promotion-rules*') ? 'active' : '' }}">
@@ -485,6 +652,13 @@
                     </a>
                 </div>
                 <div class="tree-branch-item">
+                    <a href="{{ route('admin.reports.shares') }}"
+                       class="tree-link-node {{ request()->routeIs('admin.reports.shares*') ? 'active' : '' }}">
+                        <i class="bi bi-pie-chart"></i>
+                        <span>Share Capital Report</span>
+                    </a>
+                </div>
+                <div class="tree-branch-item">
                     <a href="{{ route('admin.reports.audit') }}"
                        class="tree-link-node {{ request()->routeIs('admin.reports.audit') ? 'active' : '' }}">
                         <i class="bi bi-shield-check"></i>
@@ -493,6 +667,76 @@
                 </div>
             </div>
         </div>
+
+        @if(auth()->check() && auth()->user()->isSuperAdmin())
+        @php
+            $superAdminOpenSupportCount = 0;
+            $superAdminUnreadSupportCount = 0;
+            $superAdminRecentSupportTickets = collect();
+            try {
+                if (\Illuminate\Support\Facades\Schema::hasTable('support_tickets')) {
+                    $superAdminOpenSupportCount = \App\Models\SupportTicket::needsAttention()->count();
+                    $superAdminUnreadSupportCount = (int) \App\Models\SupportTicket::sum('admin_unread_count');
+                    $superAdminRecentSupportTickets = \App\Models\SupportTicket::with(['agent:id,name,agent_id,member_code'])
+                        ->where(function ($q) {
+                            $q->where('admin_unread_count', '>', 0)
+                              ->orWhereIn('status', [\App\Models\SupportTicket::STATUS_OPEN, \App\Models\SupportTicket::STATUS_IN_PROGRESS]);
+                        })
+                        ->orderByDesc('admin_unread_count')
+                        ->orderByDesc('last_reply_at')
+                        ->limit(5)
+                        ->get();
+                }
+            } catch (\Throwable $e) {
+                $superAdminOpenSupportCount = 0;
+                $superAdminUnreadSupportCount = 0;
+                $superAdminRecentSupportTickets = collect();
+            }
+        @endphp
+        <div class="nav-section-title">Help &amp; Support</div>
+
+        <!-- Separate Help & Support Menu Item -->
+        <div class="tree-diagram-wrap">
+            <a href="{{ route('superadmin.support.index') }}"
+               class="tree-root-item d-flex align-items-center justify-content-between {{ request()->routeIs('superadmin.support.*') ? 'active' : '' }}"
+               data-tooltip="Help & Support">
+                <span class="d-flex align-items-center gap-2">
+                    <i class="bi bi-headset"></i>
+                    <span>Help &amp; Support</span>
+                </span>
+                @if($superAdminUnreadSupportCount > 0)
+                    <span class="badge bg-danger text-white rounded-pill font-monospace" style="font-size: 0.68rem; padding: 2px 7px;" title="{{ $superAdminUnreadSupportCount }} unread agent message(s)">
+                        {{ $superAdminUnreadSupportCount > 99 ? '99+' : $superAdminUnreadSupportCount }}
+                    </span>
+                @elseif($superAdminOpenSupportCount > 0)
+                    <span class="badge bg-warning text-dark rounded-pill font-monospace" style="font-size: 0.68rem; padding: 2px 7px;" title="{{ $superAdminOpenSupportCount }} active ticket(s)">
+                        {{ $superAdminOpenSupportCount > 99 ? '99+' : $superAdminOpenSupportCount }}
+                    </span>
+                @endif
+            </a>
+        </div>
+
+        @php
+            $superAdminUnreadMailCount = (int) \Illuminate\Support\Facades\Cache::get('superadmin_mail.inbox_unread_count', 0);
+        @endphp
+        <!-- Dedicated Super Admin Mail Inbox (contact@paamcos.in) -->
+        <div class="tree-diagram-wrap">
+            <a href="{{ route('superadmin.mail.index') }}"
+               class="tree-root-item d-flex align-items-center justify-content-between {{ request()->routeIs('superadmin.mail.*') ? 'active' : '' }}"
+               data-tooltip="Mail Inbox">
+                <span class="d-flex align-items-center gap-2">
+                    <i class="bi bi-envelope"></i>
+                    <span>Mail Inbox</span>
+                </span>
+                <span id="sidebarMailUnreadBadge"
+                      class="badge bg-primary text-white rounded-pill font-monospace {{ $superAdminUnreadMailCount > 0 ? '' : 'd-none' }}"
+                      style="font-size: 0.68rem; padding: 2px 7px;"
+                      title="{{ $superAdminUnreadMailCount }} unread email(s)">
+                    {{ $superAdminUnreadMailCount > 99 ? '99+' : $superAdminUnreadMailCount }}
+                </span>
+            </a>
+        </div>
+        @endif
 
         @if(auth()->check() && auth()->user()->isAdmin())
         <!-- Profile Settings (All Admins) -->
@@ -592,10 +836,86 @@
                 <i class="bi bi-moon-fill theme-icon-dark"></i>
             </button>
 
-            @if($isAgentUserContext)
-                <a href="{{ route('agent.notifications') }}" class="topbar-icon-btn position-relative" title="Notifications">
-                    <i class="bi bi-bell"></i>
+            @if(auth()->check() && auth()->user()->isSuperAdmin() && !$isAgentUserContext)
+                <a href="{{ route('superadmin.mail.index') }}"
+                   class="theme-toggle-btn position-relative text-decoration-none"
+                   style="{{ request()->routeIs('superadmin.mail.*') ? 'background: var(--color-primary-light); color: var(--color-primary); border-color: var(--color-primary-border);' : '' }}"
+                   title="Mail Inbox ({{ config('superadmin_mail.username') }})"
+                   aria-label="Mail Inbox">
+                    <i class="bi bi-envelope"></i>
+                    <span id="topbarMailUnreadBadge"
+                          class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-primary {{ ($superAdminUnreadMailCount ?? 0) > 0 ? '' : 'd-none' }}"
+                          style="font-size: 0.62rem; padding: 2px 5px;">
+                        {{ ($superAdminUnreadMailCount ?? 0) > 99 ? '99+' : ($superAdminUnreadMailCount ?? 0) }}
+                    </span>
                 </a>
+                <!-- Separate Super Admin Help & Support Notice Dropdown -->
+                <div class="dropdown">
+                    <button type="button"
+                            class="theme-toggle-btn position-relative"
+                            data-bs-toggle="dropdown"
+                            aria-expanded="false"
+                            title="Agent Help & Support Notices"
+                            aria-label="Agent Help & Support Notices">
+                        <i class="bi bi-headset"></i>
+                        @if(($superAdminUnreadSupportCount ?? 0) > 0)
+                            <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger"
+                                  style="font-size: 0.62rem; padding: 2px 5px;">
+                                {{ ($superAdminUnreadSupportCount ?? 0) > 99 ? '99+' : $superAdminUnreadSupportCount }}
+                            </span>
+                        @elseif(($superAdminOpenSupportCount ?? 0) > 0)
+                            <span class="position-absolute top-0 start-100 translate-middle p-1 bg-warning border border-light rounded-circle"></span>
+                        @endif
+                    </button>
+                    <div class="dropdown-menu dropdown-menu-end border shadow-sm mt-1 p-0 overflow-hidden" style="width: 330px; max-width: 92vw; z-index: 1060;">
+                        <div class="px-3 py-2.5 border-bottom d-flex justify-content-between align-items-center" style="background: var(--surface-subtle); border-color: var(--border-color) !important;">
+                            <div class="fw-bold small d-flex align-items-center gap-1.5" style="color: var(--text-heading);">
+                                <i class="bi bi-headset text-danger"></i>
+                                <span>Support Notices</span>
+                            </div>
+                            <span class="badge {{ ($superAdminUnreadSupportCount ?? 0) > 0 ? 'bg-danger' : 'bg-secondary' }} rounded-pill" style="font-size: 0.68rem;">
+                                {{ $superAdminUnreadSupportCount ?? 0 }} Unread
+                            </span>
+                        </div>
+                        <div style="max-height: 280px; overflow-y: auto;">
+                            @forelse(($superAdminRecentSupportTickets ?? collect()) as $noticeTicket)
+                                <a href="{{ route('superadmin.support.show', $noticeTicket) }}"
+                                   class="dropdown-item py-2.5 px-3 border-bottom text-wrap {{ $noticeTicket->admin_unread_count > 0 ? 'bg-warning-subtle bg-opacity-25' : '' }}"
+                                   style="border-color: var(--border-color) !important;">
+                                    <div class="d-flex justify-content-between align-items-center gap-2 mb-0.5">
+                                        <span class="fw-semibold small text-truncate" style="color: var(--text-heading);">{{ $noticeTicket->agent?->name ?? 'Agent' }}</span>
+                                        <span class="font-monospace text-muted" style="font-size: 0.68rem;">{{ $noticeTicket->ticket_number }}</span>
+                                    </div>
+                                    <div class="small text-secondary text-truncate">{{ $noticeTicket->subject }}</div>
+                                    <div class="d-flex justify-content-between align-items-center mt-1">
+                                        <span class="text-muted" style="font-size: 0.7rem;">
+                                            {{ $noticeTicket->last_reply_at?->diffForHumans() ?? $noticeTicket->created_at?->diffForHumans() }}
+                                        </span>
+                                        @if($noticeTicket->admin_unread_count > 0)
+                                            <span class="badge bg-danger rounded-pill" style="font-size: 0.64rem;">{{ $noticeTicket->admin_unread_count }} new</span>
+                                        @else
+                                            <span class="badge border rounded-pill" style="font-size: 0.64rem; background: var(--surface-subtle); color: var(--text-heading); border-color: var(--border-color) !important;">{{ $noticeTicket->statusLabel() }}</span>
+                                        @endif
+                                    </div>
+                                </a>
+                            @empty
+                                <div class="text-center py-4 px-3 text-muted small">
+                                    <i class="bi bi-check2-circle fs-4 d-block mb-1 text-success"></i>
+                                    No pending agent support notices.
+                                </div>
+                            @endforelse
+                        </div>
+                        <div class="p-2 text-center border-top" style="background: var(--card-bg); border-color: var(--border-color) !important;">
+                            <a href="{{ route('superadmin.support.index') }}" class="btn btn-dark btn-sm w-100 rounded-pill">
+                                Open Help &amp; Support Center
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            @endif
+
+            @if($isAgentUserContext)
+                @include('agent.notifications.partials.popup')
 
                 <!-- Agent Profile Dropdown -->
                 <div class="dropdown">
@@ -718,6 +1038,29 @@
     <main class="content-wrapper">
         @include('partials.toasts')
 
+        @if(auth()->check() && auth()->user()->isSuperAdmin() && !$isAgentUserContext && !request()->routeIs('superadmin.support.*') && ($superAdminUnreadSupportCount ?? 0) > 0)
+            <div class="alert alert-warning alert-dismissible fade show d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 py-2.5 px-3 rounded-4 border shadow-sm"
+                 role="alert"
+                 style="border-left: 4px solid #dc3545 !important;">
+                <div class="d-flex align-items-center gap-2.5">
+                    <span class="rounded-circle bg-danger text-white d-inline-flex align-items-center justify-content-center flex-shrink-0" style="width: 30px; height: 30px;">
+                        <i class="bi bi-headset"></i>
+                    </span>
+                    <div class="small">
+                        <strong class="text-dark">Agent Help &amp; Support Notice:</strong>
+                        You have <strong>{{ $superAdminUnreadSupportCount }}</strong> unread {{ \Illuminate\Support\Str::plural('message', $superAdminUnreadSupportCount) }}
+                        across <strong>{{ $superAdminOpenSupportCount }}</strong> active {{ \Illuminate\Support\Str::plural('ticket', $superAdminOpenSupportCount) }}.
+                    </div>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <a href="{{ route('superadmin.support.index') }}" class="btn btn-dark btn-sm rounded-pill px-3">
+                        View &amp; Reply
+                    </a>
+                    <button type="button" class="btn-close btn-sm position-static m-0" data-bs-dismiss="alert" aria-label="Close"></button>
+                </div>
+            </div>
+        @endif
+
         @yield('content')
     </main>
 
@@ -759,6 +1102,7 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 @include('partials.confirm-modal')
 @include('partials.loading-overlay')
+@include('partials.live-search-filter')
 <script>
 function isMobile() {
     return window.innerWidth < 768;
@@ -966,6 +1310,37 @@ function toggleTheme() {
         }
     });
 })();
+
+// Global Card Fullscreen Handler
+function toggleCardFullscreen(cardId) {
+    const card = typeof cardId === 'string' ? document.getElementById(cardId) : cardId;
+    if (!card) return;
+
+    const btn = card.querySelector('.btn-card-fullscreen');
+    const isFull = card.classList.toggle('card-fullscreen');
+    document.body.classList.toggle('overflow-hidden', isFull);
+
+    if (btn) {
+        if (isFull) {
+            btn.innerHTML = '<i class="bi bi-fullscreen-exit me-1"></i> Exit Full Screen';
+            btn.classList.remove('btn-outline-dark');
+            btn.classList.add('btn-dark');
+        } else {
+            btn.innerHTML = '<i class="bi bi-arrows-fullscreen me-1"></i> Full Screen';
+            btn.classList.remove('btn-dark');
+            btn.classList.add('btn-outline-dark');
+        }
+    }
+}
+
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+        const fullCard = document.querySelector('.card-fullscreen');
+        if (fullCard) {
+            toggleCardFullscreen(fullCard.id);
+        }
+    }
+});
 </script>
 
 <!-- Cropper.js Library -->

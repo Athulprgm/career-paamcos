@@ -8,7 +8,9 @@ use App\Models\Branch;
 use App\Models\Deposit;
 use App\Models\DepositScheme;
 use App\Models\Lead;
+use App\Services\AgentNotificationService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 class LeadController extends Controller
@@ -43,15 +45,25 @@ class LeadController extends Controller
         }
 
         // Auto-sync any leads for this agent that have active or approved deposits to CONVERTED
-        Lead::where('agent_id', $agent->id)
+        $leadsToConvert = Lead::where('agent_id', $agent->id)
             ->where('status', '!=', Lead::STATUS_CONVERTED)
             ->whereHas('deposits', function ($q) {
                 $q->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED, Deposit::STATUS_PENDING_APPROVAL]);
             })
-            ->update([
+            ->with(['deposits' => fn ($q) => $q->latest('id')])
+            ->get();
+
+        foreach ($leadsToConvert as $leadToConvert) {
+            $leadToConvert->update([
                 'status' => Lead::STATUS_CONVERTED,
-                'converted_at' => now(),
+                'converted_at' => $leadToConvert->converted_at ?? now(),
             ]);
+            try {
+                app(AgentNotificationService::class)->notifyLeadConverted($leadToConvert, $leadToConvert->deposits->first());
+            } catch (\Throwable $e) {
+                Log::warning("Agent lead auto-convert notification error: {$e->getMessage()}");
+            }
+        }
 
         $query = Lead::with(['branch', 'interestedScheme', 'convertedCustomer'])
             ->where('agent_id', $agent->id);
@@ -230,7 +242,7 @@ class LeadController extends Controller
             $lead->refresh();
         }
 
-        $lead->load(['branch', 'interestedScheme', 'convertedCustomer', 'deposits.scheme', 'creator']);
+        $lead->load(['branch', 'interestedScheme', 'convertedCustomer', 'deposits.scheme', 'deposits.commissions', 'creator']);
 
         return view('agent.leads.show', compact('lead'));
     }
@@ -278,6 +290,7 @@ class LeadController extends Controller
 
         $oldValues = $lead->only(['branch_id', 'name', 'mobile', 'email', 'status', 'follow_up_date', 'notes']);
 
+        $oldStatus = $lead->status;
         $lead->update([
             'branch_id' => $branchId,
             'name' => $validated['name'],
@@ -290,6 +303,17 @@ class LeadController extends Controller
             'follow_up_date' => $validated['follow_up_date'] ?? null,
             'notes' => $validated['notes'] ?? null,
         ]);
+
+        if ($oldStatus !== Lead::STATUS_CONVERTED && $lead->status === Lead::STATUS_CONVERTED) {
+            if (! $lead->converted_at) {
+                $lead->updateQuietly(['converted_at' => now()]);
+            }
+            try {
+                app(AgentNotificationService::class)->notifyLeadConverted($lead);
+            } catch (\Throwable $e) {
+                Log::warning("Agent lead update conversion notification error: {$e->getMessage()}");
+            }
+        }
 
         AuditLog::record(
             event: 'lead_updated',
@@ -341,6 +365,14 @@ class LeadController extends Controller
         }
 
         $lead->update($updates);
+
+        if ($oldStatus !== Lead::STATUS_CONVERTED && $lead->status === Lead::STATUS_CONVERTED) {
+            try {
+                app(AgentNotificationService::class)->notifyLeadConverted($lead);
+            } catch (\Throwable $e) {
+                Log::warning("Agent lead quick-status conversion notification error: {$e->getMessage()}");
+            }
+        }
 
         AuditLog::record(
             event: 'lead_status_updated',

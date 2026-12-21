@@ -12,6 +12,8 @@ use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\PromotionRequest;
+use App\Models\ShareAccount;
+use App\Models\ShareTransaction;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -328,12 +330,15 @@ class ReportService
         $branchId = $restrictedBranchId ?? ($filters['branch_id'] ?? null);
         $agentId = $restrictedAgentId ?? ($filters['agent_id'] ?? null);
 
-        $query = Commission::with(['agent', 'customer', 'deposit', 'collection', 'branch']);
+        $query = Commission::with(['agent.rank', 'sourceAgent.rank', 'originalRank', 'lead', 'customer', 'deposit.scheme', 'collection', 'branch']);
         $this->applyScope($query, $branchId, $agentId);
 
         // Filters
         if (! empty($filters['status'])) {
             $query->where('status', $filters['status']);
+        }
+        if (! empty($filters['allocation_type'])) {
+            $query->byAllocationType($filters['allocation_type']);
         }
         if (! empty($filters['period'])) {
             $query->where('period', $filters['period']);
@@ -357,6 +362,9 @@ class ReportService
         // Summaries
         $summaryQuery = clone $query;
         $totalCommission = (float) (clone $summaryQuery)->where('status', '!=', Commission::STATUS_REJECTED)->sum('commission_amount');
+        $directCommission = (float) (clone $summaryQuery)->where('status', '!=', Commission::STATUS_REJECTED)->directOnly()->sum('commission_amount');
+        $overrideCommission = (float) (clone $summaryQuery)->where('status', '!=', Commission::STATUS_REJECTED)->byAllocationType(Commission::ALLOCATION_OVERRIDE)->sum('commission_amount');
+        $gapCommission = (float) (clone $summaryQuery)->where('status', '!=', Commission::STATUS_REJECTED)->gapOnly()->sum('commission_amount');
         $pendingCommission = (float) (clone $summaryQuery)->where('status', Commission::STATUS_PENDING)->sum('commission_amount');
         $approvedCommission = (float) (clone $summaryQuery)->where('status', Commission::STATUS_APPROVED)->sum('commission_amount');
         $payableCommission = (float) (clone $summaryQuery)->where('status', Commission::STATUS_PAYABLE)->sum('commission_amount');
@@ -371,6 +379,9 @@ class ReportService
             'records' => $records,
             'summary' => [
                 'total_commission' => $totalCommission,
+                'direct_commission' => $directCommission,
+                'override_commission' => $overrideCommission,
+                'gap_commission' => $gapCommission,
                 'pending_commission' => $pendingCommission,
                 'approved_commission' => $approvedCommission,
                 'payable_commission' => $payableCommission,
@@ -723,6 +734,109 @@ class ReportService
                 'total_financial_amount' => $totalFinancialAmount,
                 'unique_users_count' => $uniqueUsersCount,
             ],
+        ];
+    }
+
+    /**
+     * 9. Share Capital & Transactions Report Data
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    public function getShareReportData(
+        array $filters = [],
+        ?int $restrictedBranchId = null,
+        ?int $restrictedAgentId = null,
+        int $perPage = 15,
+        bool $forExport = false
+    ): array {
+        $branchId = $restrictedBranchId ?? ($filters['branch_id'] ?? null);
+        $agentId = $restrictedAgentId ?? ($filters['agent_id'] ?? null);
+
+        $query = ShareTransaction::with([
+            'shareAccount',
+            'agent:id,name,agent_id,member_code,phone',
+            'customer:id,name,customer_number,mobile,agent_id',
+            'branch:id,name,code',
+            'verifier:id,name',
+            'approver:id,name',
+        ]);
+
+        if ($branchId !== null && $branchId !== '') {
+            $query->where('branch_id', (int) $branchId);
+        }
+
+        if ($agentId !== null && $agentId !== '') {
+            $aid = (int) $agentId;
+            $query->where(function (Builder $q) use ($aid): void {
+                $q->where('agent_id', $aid)
+                    ->orWhereHas('shareAccount', fn (Builder $sa) => $sa->where('introduced_by_agent_id', $aid))
+                    ->orWhereHas('customer', fn (Builder $c) => $c->where('agent_id', $aid));
+            });
+        }
+
+        if (! empty($filters['holder_type'])) {
+            $query->where('holder_type', strtoupper((string) $filters['holder_type']));
+        }
+
+        if (! empty($filters['status'])) {
+            $query->where('status', strtoupper((string) $filters['status']));
+        }
+
+        if (! empty($filters['payment_mode'])) {
+            $query->where('payment_mode', strtoupper((string) $filters['payment_mode']));
+        }
+
+        if (! empty($filters['date_from'])) {
+            $query->whereDate('payment_date', '>=', $filters['date_from']);
+        }
+
+        if (! empty($filters['date_to'])) {
+            $query->whereDate('payment_date', '<=', $filters['date_to']);
+        }
+
+        if (! empty($filters['search'])) {
+            $query->search((string) $filters['search']);
+        }
+
+        $summaryQuery = clone $query;
+        $approvedQuery = (clone $summaryQuery)->where('status', ShareTransaction::STATUS_APPROVED);
+        $pendingQuery = (clone $summaryQuery)->whereIn('status', [
+            ShareTransaction::STATUS_PENDING_VERIFICATION,
+            ShareTransaction::STATUS_VERIFIED,
+        ]);
+
+        $accountScope = ShareAccount::query()
+            ->when($branchId !== null && $branchId !== '', fn (Builder $q) => $q->where('branch_id', (int) $branchId))
+            ->when(! empty($filters['holder_type']), fn (Builder $q) => $q->where('holder_type', strtoupper((string) $filters['holder_type'])))
+            ->when($agentId !== null && $agentId !== '', function (Builder $q) use ($agentId): void {
+                $aid = (int) $agentId;
+                $q->where(function (Builder $sub) use ($aid): void {
+                    $sub->where('agent_id', $aid)
+                        ->orWhere('introduced_by_agent_id', $aid)
+                        ->orWhereHas('customer', fn (Builder $c) => $c->where('agent_id', $aid));
+                });
+            })
+            ->where('total_shares', '>', 0);
+
+        $summary = [
+            'total_shareholders' => (clone $accountScope)->count(),
+            'agent_shareholders' => (clone $accountScope)->where('holder_type', ShareAccount::HOLDER_AGENT)->count(),
+            'customer_shareholders' => (clone $accountScope)->where('holder_type', ShareAccount::HOLDER_CUSTOMER)->count(),
+            'total_transactions' => (clone $summaryQuery)->count(),
+            'approved_shares' => (int) (clone $approvedQuery)->sum('shares_count'),
+            'approved_capital' => round((float) (clone $approvedQuery)->sum('amount'), 2),
+            'pending_count' => (clone $pendingQuery)->count(),
+            'pending_amount' => round((float) (clone $pendingQuery)->sum('amount'), 2),
+            'rejected_count' => (clone $summaryQuery)->where('status', ShareTransaction::STATUS_REJECTED)->count(),
+        ];
+
+        $query->orderByDesc('payment_date')->orderByDesc('id');
+        $records = $forExport ? $query->get() : $query->paginate($perPage)->withQueryString();
+
+        return [
+            'records' => $records,
+            'summary' => $summary,
         ];
     }
 }

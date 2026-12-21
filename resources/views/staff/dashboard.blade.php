@@ -93,6 +93,24 @@
             </div>
         </div>
     </div>
+
+    {{-- Share Purchases Queue --}}
+    @if($canShares ?? false)
+    <div class="col-sm-6 col-xl-3">
+        <a href="{{ route('admin.shares.transactions', ['status' => 'PENDING_VERIFICATION']) }}" class="text-decoration-none">
+            <div class="stat-card">
+                <div class="stat-icon brand"><i class="bi bi-pie-chart"></i></div>
+                <div>
+                    <div class="stat-value num-tabular">{{ $pendingSharesCount ?? 0 }}</div>
+                    <div class="stat-label">Share Purchases to Verify</div>
+                    <div class="text-primary small fw-semibold mt-1 d-flex align-items-center gap-1">
+                        Open Share Queue <i class="bi bi-arrow-right"></i>
+                    </div>
+                </div>
+            </div>
+        </a>
+    </div>
+    @endif
 </div>
 
 {{-- ── Actionable Work Queues ────────────────────────────────────────── --}}

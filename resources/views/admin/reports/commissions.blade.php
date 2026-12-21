@@ -38,7 +38,7 @@
         <a href="{{ route('admin.reports.commissions.export', request()->query()) }}" class="btn btn-outline-success btn-sm">
             <i class="bi bi-file-earmark-excel me-1"></i> Export CSV
         </a>
-        <button onclick="window.print()" class="btn btn-outline-dark btn-sm">
+        <button type="button" onclick="printReportAllPages(this)" class="btn btn-outline-dark btn-sm">
             <i class="bi bi-printer me-1"></i> Print
         </button>
     </div>
@@ -105,6 +105,37 @@
     </div>
 </div>
 
+<!-- Allocation Type Breakdown Summary -->
+<div class="row g-3 mb-4 report-summary-cards">
+    <div class="col-md-4">
+        <div class="stat-card">
+            <div class="stat-icon emerald"><i class="bi bi-person-check-fill"></i></div>
+            <div>
+                <div class="stat-value text-success">₹{{ number_format($summary['direct_commission'] ?? 0, 2) }}</div>
+                <div class="stat-label">Direct Commission</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="stat-card">
+            <div class="stat-icon dark"><i class="bi bi-diagram-3-fill"></i></div>
+            <div>
+                <div class="stat-value text-primary">₹{{ number_format($summary['override_commission'] ?? 0, 2) }}</div>
+                <div class="stat-label">Hierarchy Override</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="stat-card">
+            <div class="stat-icon amber"><i class="bi bi-layers-half"></i></div>
+            <div>
+                <div class="stat-value text-warning-emphasis">₹{{ number_format($summary['gap_commission'] ?? 0, 2) }}</div>
+                <div class="stat-label">Gap Commission</div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- Filters -->
 <div class="card mb-4 filter-card">
     <div class="card-body py-2 px-3">
@@ -148,6 +179,15 @@
                     <option value="APPROVED" {{ ($filters['status'] ?? '') === 'APPROVED' ? 'selected' : '' }}>APPROVED</option>
                     <option value="PENDING" {{ ($filters['status'] ?? '') === 'PENDING' ? 'selected' : '' }}>PENDING</option>
                     <option value="REJECTED" {{ ($filters['status'] ?? '') === 'REJECTED' ? 'selected' : '' }}>REJECTED</option>
+                </select>
+            </div>
+            <div style="min-width:165px;" class="flex-grow-1 flex-md-grow-0">
+                <label class="form-label text-muted small mb-1">Allocation Type</label>
+                <select name="allocation_type" class="form-select form-select-sm">
+                    <option value="">All Allocations</option>
+                    <option value="direct" {{ ($filters['allocation_type'] ?? '') === 'direct' ? 'selected' : '' }}>Direct</option>
+                    <option value="override" {{ ($filters['allocation_type'] ?? '') === 'override' ? 'selected' : '' }}>Override</option>
+                    <option value="gap" {{ ($filters['allocation_type'] ?? '') === 'gap' ? 'selected' : '' }}>Gap Commission</option>
                 </select>
             </div>
             <div style="min-width:130px;" class="flex-grow-1 flex-md-grow-0">
@@ -205,17 +245,32 @@
                             </a>
                         </td>
                         <td>
-                            <div class="small fw-semibold text-dark">{{ $com->agent?->name ?? 'N/A' }}</div>
-                            <div class="small text-muted">{{ $com->agent?->agent_code ?? '-' }}</div>
+                            <div class="d-flex align-items-center gap-1 flex-wrap">
+                                <span class="{{ $com->getAllocationTypeBadgeClass() }}" style="font-size:0.62rem;">{{ $com->isGap() ? 'GAP' : ($com->is_override ? 'OVERRIDE' : 'DIRECT') }}</span>
+                                <span class="small fw-semibold text-dark">{{ $com->agent?->name ?? 'N/A' }}</span>
+                            </div>
+                            <div class="small text-muted">
+                                {{ $com->agent?->agent_code ?? '-' }}
+                                @if($com->recipient_rank_level) &bull; R{{ $com->recipient_rank_level }} @endif
+                            </div>
+                            @if($com->isGap())
+                                <div class="small text-warning-emphasis">Missing: {{ $com->getMissingRanksSummary() }}</div>
+                            @endif
                         </td>
                         <td>
                             <div class="small fw-semibold text-dark">{{ $com->customer?->name ?? '-' }}</div>
                             <div class="small text-muted">{{ $com->customer?->customer_number ?? '-' }}</div>
                         </td>
+                        @php
+                            $repSched = \App\Services\CommissionService::describeScheduleEntry($com, $com->deposit);
+                        @endphp
                         <td>
                             <span class="small text-muted font-monospace">{{ $com->deposit?->deposit_number ?? '-' }}</span>
                             @if($com->deposit && $com->payout_year)
-                                <div><span class="badge bg-primary text-white py-0 px-1" style="font-size:0.7rem;">Yr {{ $com->payout_year }}</span></div>
+                                <div class="d-flex flex-wrap gap-1 mt-1">
+                                    <span class="badge bg-primary text-white py-0 px-1" style="font-size:0.7rem;">Yr {{ $com->payout_year }}</span>
+                                    <span class="badge {{ $com->isSpot() ? 'bg-warning-subtle text-warning border border-warning-subtle' : 'bg-info-subtle text-info border border-info-subtle' }} py-0 px-1" style="font-size:0.68rem;">{{ $com->isSpot() ? 'Spot' : 'Regular' }}</span>
+                                </div>
                             @endif
                         </td>
                         <td>
@@ -237,7 +292,13 @@
                             @endphp
                             <span class="{{ $badgeClass }}">{{ $com->status }}</span>
                         </td>
-                        <td class="text-center"><span class="badge bg-light text-dark border font-monospace">{{ $com->period ?? '-' }}</span></td>
+                        <td class="text-center">
+                            @if($repSched['month_number'] !== null)
+                                <span class="badge bg-dark text-white font-monospace">M{{ $repSched['month_number'] }} &bull; {{ $repSched['period_label'] }}</span>
+                            @else
+                                <span class="badge bg-light text-dark border font-monospace">{{ $com->period ? $repSched['period_label'] : '-' }}</span>
+                            @endif
+                        </td>
                     </tr>
                     @empty
                     <tr>

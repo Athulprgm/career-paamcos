@@ -114,7 +114,7 @@
 <!-- Search & Filter Card -->
 <div class="card border mb-3 mb-md-4">
     <div class="card-body p-3">
-        <form id="leadFiltersForm" method="GET" action="{{ route('agent.leads.index') }}" class="row g-2 align-items-center">
+        <form id="leadFiltersForm" method="GET" action="{{ route('agent.leads.index') }}" class="row g-2 align-items-center" data-live-filter="false">
             <div class="col-12 col-md-4">
                 <div class="input-group input-group-sm position-relative">
                     <span class="input-group-text bg-light border-end-0 text-muted">

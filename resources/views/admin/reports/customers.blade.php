@@ -39,7 +39,7 @@
         <a href="{{ route('admin.reports.customers.export', request()->query()) }}" class="btn btn-outline-success btn-sm">
             <i class="bi bi-file-earmark-excel me-1"></i> Export CSV
         </a>
-        <button onclick="window.print()" class="btn btn-outline-dark btn-sm">
+        <button type="button" onclick="printReportAllPages(this)" class="btn btn-outline-dark btn-sm">
             <i class="bi bi-printer me-1"></i> Print
         </button>
     </div>

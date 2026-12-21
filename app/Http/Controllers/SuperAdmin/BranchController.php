@@ -64,6 +64,8 @@ class BranchController extends Controller
         // Dispatch Welcome Credentials Email
         $emailDispatched = false;
         $recipientEmail = ! empty($branch->email) ? $branch->email : ($adminUser->email ?? null);
+        $branchLoginUrl = route('branch.login', ['code' => $branch->code]);
+
         if ($request->boolean('send_welcome_email', true) && ! empty($recipientEmail) && ! str_ends_with($recipientEmail, '@branch.multicred.com')) {
             try {
                 Mail::to($recipientEmail)->send(new AccountWelcomeMail(
@@ -71,11 +73,11 @@ class BranchController extends Controller
                     accountType: 'Branch Admin',
                     loginEmail: $adminUser->email,
                     rawPassword: $rawPassword,
-                    loginUrl: route('superadmin.login'),
+                    loginUrl: $branchLoginUrl,
                     identifier: $branch->code,
                     branchName: $branch->name,
                     roleOrRank: 'Branch Administrator',
-                    customMessage: "Your branch administration portal has been initialized for [{$branch->name}] ({$branch->code}). You can sign in using either your email address or branch code."
+                    customMessage: "Your dedicated branch portal has been initialized for [{$branch->name}] ({$branch->code}). You can sign in using your branch portal link ({$branchLoginUrl}), email address, or branch code."
                 ));
                 $emailDispatched = true;
             } catch (\Throwable $e) {
@@ -90,13 +92,20 @@ class BranchController extends Controller
             newValues: $branch->only(['code', 'name', 'phone', 'email', 'is_active'])
         );
 
-        $flashMessage = 'Branch created successfully.';
+        $flashMessage = "Branch '{$branch->name}' ({$branch->code}) created successfully.";
         if ($emailDispatched) {
             $flashMessage .= " Login credentials have been emailed to {$recipientEmail}.";
         }
 
         return redirect()->route('superadmin.branches.index')
-            ->with('success', $flashMessage);
+            ->with('success', $flashMessage)
+            ->with('created_branch', [
+                'id' => $branch->id,
+                'name' => $branch->name,
+                'code' => $branch->code,
+                'login_url' => $branchLoginUrl,
+                'admin_email' => $adminUser->email,
+            ]);
     }
 
     public function edit(Branch $branch)
@@ -145,11 +154,11 @@ class BranchController extends Controller
                         accountType: 'Branch Admin',
                         loginEmail: $adminUser->email,
                         rawPassword: $rawPassword,
-                        loginUrl: route('superadmin.login'),
+                        loginUrl: route('branch.login', ['code' => $branch->code]),
                         identifier: $branch->code,
                         branchName: $branch->name,
                         roleOrRank: 'Branch Administrator',
-                        customMessage: "The password for your branch administration portal [{$branch->name}] ({$branch->code}) has been updated."
+                        customMessage: "The password for your dedicated branch portal [{$branch->name}] ({$branch->code}) has been updated. Access link: ".route('branch.login', ['code' => $branch->code])
                     ));
                     $emailDispatched = true;
                 } catch (\Throwable $e) {

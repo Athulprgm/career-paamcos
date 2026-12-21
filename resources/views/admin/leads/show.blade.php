@@ -168,86 +168,6 @@
                 </div>
             </div>
         </div>
-
-        <!-- Deposits Linked to this Lead -->
-        <div class="card mb-3 border">
-            <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
-                <span class="fw-semibold text-dark">
-                    <i class="bi bi-wallet2 me-1 text-primary"></i> Linked Deposits & Agent Commissions
-                </span>
-                <a href="{{ route('admin.deposits.create', ['lead_id' => $lead->id]) }}" class="btn btn-sm btn-outline-primary">
-                    <i class="bi bi-plus-circle me-1"></i> Add Deposit
-                </a>
-            </div>
-            <div class="card-body p-0">
-                @if($lead->deposits && $lead->deposits->isNotEmpty())
-                    <div class="table-responsive">
-                        <table class="table table-hover align-middle mb-0" style="font-size:0.85rem;">
-                            <thead class="table-light">
-                                <tr>
-                                    <th>Deposit #</th>
-                                    <th>Scheme & Amount</th>
-                                    <th>Deposit Status</th>
-                                    <th>Agent Commission</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @foreach($lead->deposits as $dep)
-                                    <tr>
-                                        <td>
-                                            @if(auth()->user()->isAgent())
-                                                <span class="fw-bold text-dark font-monospace num-tabular">{{ $dep->deposit_number }}</span>
-                                            @else
-                                                <a href="{{ route('admin.deposits.show', $dep) }}" class="fw-bold text-dark text-decoration-none num-tabular">
-                                                    {{ $dep->deposit_number }}
-                                                </a>
-                                            @endif
-                                            <div class="text-muted small num-tabular">{{ $dep->created_at ? $dep->created_at->format('d M Y') : '—' }}</div>
-                                        </td>
-                                        <td>
-                                            <div class="fw-medium text-dark">{{ $dep->scheme?->name ?? 'Standard Deposit' }}</div>
-                                            <div class="text-primary fw-semibold num-tabular">₹{{ number_format($dep->total_deposit_amount, 2) }}</div>
-                                        </td>
-                                        <td>
-                                            <span class="badge bg-secondary">{{ $dep->status }}</span>
-                                        </td>
-                                        <td>
-                                            @php $commission = $dep->commissions->first(); @endphp
-                                            @if($commission)
-                                                <div class="fw-bold text-dark num-tabular">₹{{ number_format($commission->commission_amount, 2) }}</div>
-                                                <span class="{{ $commission->getStatusBadgeClass() }}">{{ $commission->status }}</span>
-                                            @else
-                                                <span class="text-muted">None</span>
-                                            @endif
-                                        </td>
-                                        <td>
-                                            @if(!auth()->user()->isAgent())
-                                                <a href="{{ route('admin.deposits.show', $dep) }}" class="btn btn-sm btn-outline-dark" title="View Deposit">
-                                                    <i class="bi bi-arrow-right"></i>
-                                                </a>
-                                            @else
-                                                <span class="text-muted small">—</span>
-                                            @endif
-                                        </td>
-                                    </tr>
-                                @endforeach
-                            </tbody>
-                        </table>
-                    </div>
-                @else
-                    <div class="p-4 text-center text-muted">
-                        <i class="bi bi-folder-x fs-3 d-block mb-2 text-muted"></i>
-                        No deposits have been created for this lead yet.
-                        <div class="mt-2">
-                            <a href="{{ route('admin.deposits.create', ['lead_id' => $lead->id]) }}" class="btn btn-sm btn-primary">
-                                <i class="bi bi-wallet2 me-1"></i> Create First Deposit
-                            </a>
-                        </div>
-                    </div>
-                @endif
-            </div>
-        </div>
     </div>
 
     <!-- Right Column: Agent Lineage & Quick Status Update -->
@@ -340,6 +260,129 @@
                         <i class="bi bi-check-lg me-1"></i> Save Changes
                     </button>
                 </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Full-Width Operational Section: Linked Deposits & Agent Commission Schedule (Full Width 12 cols) -->
+<div class="row g-4 mt-1">
+    <div class="col-12">
+        <div class="card mb-3 border" id="linkedDepositsCard">
+            <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span class="fw-semibold text-dark fs-6">
+                    <i class="bi bi-wallet2 me-1 text-primary"></i> Linked Deposits &amp; Agent Mobilization Commissions
+                </span>
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-dark btn-card-fullscreen" onclick="toggleCardFullscreen('linkedDepositsCard')" title="Toggle Full Screen view">
+                        <i class="bi bi-arrows-fullscreen me-1"></i> Full Screen
+                    </button>
+                    <a href="{{ route('admin.deposits.create', ['lead_id' => $lead->id]) }}" class="btn btn-sm btn-primary">
+                        <i class="bi bi-plus-circle me-1"></i> Add Deposit
+                    </a>
+                </div>
+            </div>
+            <div class="card-body p-0">
+                @if($lead->deposits && $lead->deposits->isNotEmpty())
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0" style="font-size:0.85rem;">
+                            <thead class="table-light">
+                                <tr>
+                                    <th class="text-nowrap">Deposit #</th>
+                                    <th class="text-nowrap">Scheme & Amount</th>
+                                    <th class="text-nowrap">Deposit Status</th>
+                                    <th class="text-nowrap">Agent Commission</th>
+                                    <th class="text-end text-nowrap">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach($lead->deposits as $dep)
+                                    <tr>
+                                        <td>
+                                            @if(auth()->user()->isAgent())
+                                                <span class="fw-bold text-dark font-monospace num-tabular">{{ $dep->deposit_number }}</span>
+                                            @else
+                                                <a href="{{ route('admin.deposits.show', $dep) }}" class="fw-bold text-dark text-decoration-none num-tabular">
+                                                    {{ $dep->deposit_number }}
+                                                </a>
+                                            @endif
+                                            <div class="text-muted small num-tabular">{{ $dep->created_at ? $dep->created_at->format('d M Y') : '—' }}</div>
+                                        </td>
+                                        <td>
+                                            <div class="fw-medium text-dark">{{ $dep->scheme?->name ?? 'Standard Deposit' }}</div>
+                                            <div class="text-primary fw-semibold num-tabular">₹{{ number_format($dep->total_deposit_amount, 2) }}</div>
+                                        </td>
+                                        <td>
+                                            <span class="badge bg-secondary">{{ $dep->status }}</span>
+                                        </td>
+                                        <td>
+                                            @php
+                                                $depActiveComms = $dep->commissions->reject(fn ($c) => $c->status === \App\Models\Commission::STATUS_REJECTED);
+                                                $depSpotSum = (float) $depActiveComms->filter(fn ($c) => $c->isSpot())->sum('commission_amount');
+                                                $depRegularSum = (float) $depActiveComms->reject(fn ($c) => $c->isSpot())->sum('commission_amount');
+                                                $depTotalSum = (float) $depActiveComms->sum('commission_amount');
+                                                $firstComm = $dep->commissions->first();
+                                            @endphp
+                                            @if($depActiveComms->isNotEmpty())
+                                                <div class="fw-bold text-dark num-tabular">₹{{ number_format($depTotalSum, 2) }}</div>
+                                                <div class="small text-muted num-tabular">
+                                                    Spot: ₹{{ number_format($depSpotSum, 2) }} &bull; Reg: ₹{{ number_format($depRegularSum, 2) }}
+                                                </div>
+                                                <div class="d-flex flex-wrap gap-1 mt-1">
+                                                    <span class="badge bg-dark text-white">{{ $depActiveComms->count() }} {{ \Illuminate\Support\Str::plural('entry', $depActiveComms->count()) }}</span>
+                                                    @if($firstComm)
+                                                        <span class="{{ $firstComm->getStatusBadgeClass() }}">{{ $firstComm->status }}</span>
+                                                    @endif
+                                                </div>
+                                            @else
+                                                <span class="text-muted">None</span>
+                                            @endif
+                                        </td>
+                                        <td class="text-end">
+                                            @if(!auth()->user()->isAgent())
+                                                <a href="{{ route('admin.deposits.show', $dep) }}" class="btn btn-sm btn-outline-dark" title="View Deposit Details">
+                                                    <i class="bi bi-arrow-right me-1"></i> View Deposit
+                                                </a>
+                                            @else
+                                                <span class="text-muted small">—</span>
+                                            @endif
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                    @foreach($lead->deposits as $dep)
+                        @if($dep->commissions->isNotEmpty())
+                            <div class="p-3 border-top">
+                                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                                    <span class="fw-bold text-dark small">
+                                        <i class="bi bi-calendar2-week me-1 text-primary"></i>
+                                        Detailed Commission Breakdown — {{ $dep->deposit_number }} ({{ $dep->scheme?->name ?? 'Deposit' }})
+                                    </span>
+                                    <span class="text-muted small">Tenor: {{ $dep->getFormattedTenure() }}</span>
+                                </div>
+                                @include('partials.commission-month-breakdown', [
+                                    'commissions' => $dep->commissions,
+                                    'deposit' => $dep,
+                                    'showAgentColumn' => true,
+                                    'showActionLink' => true,
+                                    'compact' => false,
+                                ])
+                            </div>
+                        @endif
+                    @endforeach
+                @else
+                    <div class="p-4 text-center text-muted">
+                        <i class="bi bi-folder-x fs-3 d-block mb-2 text-muted"></i>
+                        No deposits have been created for this lead yet.
+                        <div class="mt-2">
+                            <a href="{{ route('admin.deposits.create', ['lead_id' => $lead->id]) }}" class="btn btn-sm btn-primary">
+                                <i class="bi bi-wallet2 me-1"></i> Create First Deposit
+                            </a>
+                        </div>
+                    </div>
+                @endif
             </div>
         </div>
     </div>

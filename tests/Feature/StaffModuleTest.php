@@ -248,7 +248,16 @@ class StaffModuleTest extends TestCase
     {
         $data = $this->createStaffMember($this->branch1, ['verify-kyc']);
 
-        $response = $this->post(route('superadmin.login.post'), [
+        // Super Admin portal rejects staff login
+        $rejected = $this->post(route('superadmin.login.post'), [
+            'email' => $data['user']->email,
+            'password' => $data['password'],
+        ]);
+        $rejected->assertSessionHasErrors(['email']);
+        $this->assertGuest();
+
+        // Branch login portal authenticates staff member
+        $response = $this->post(route('branch.login.post', ['code' => $this->branch1->code]), [
             'email' => $data['user']->email,
             'password' => $data['password'],
         ]);
@@ -264,7 +273,7 @@ class StaffModuleTest extends TestCase
     {
         $data = $this->createStaffMember($this->branch1, ['verify-kyc'], 'inactive');
 
-        $response = $this->post(route('superadmin.login.post'), [
+        $response = $this->post(route('branch.login.post', ['code' => $this->branch1->code]), [
             'email' => $data['user']->email,
             'password' => $data['password'],
         ]);

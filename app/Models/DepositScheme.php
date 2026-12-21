@@ -2,12 +2,14 @@
 
 namespace App\Models;
 
+use App\Enums\PaymentFrequency;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 
 class DepositScheme extends Model
 {
@@ -47,6 +49,10 @@ class DepositScheme extends Model
 
     public const FREQ_QUARTERLY = 'QUARTERLY';
 
+    public const FREQ_HALF_YEARLY = 'HALF_YEARLY';
+
+    public const FREQ_YEARLY = 'YEARLY';
+
     public const FREQ_ONE_TIME = 'ONE_TIME';
 
     // Interest Payout Frequencies
@@ -55,6 +61,8 @@ class DepositScheme extends Model
     public const PAYOUT_MONTHLY = 'MONTHLY';
 
     public const PAYOUT_QUARTERLY = 'QUARTERLY';
+
+    public const PAYOUT_HALF_YEARLY = 'HALF_YEARLY';
 
     public const PAYOUT_ANNUALLY = 'ANNUALLY';
 
@@ -94,6 +102,8 @@ class DepositScheme extends Model
         'max_loan_percentage',
         'grace_period_days',
         'collection_frequency',
+        'payment_frequency',
+        'commission_payout_frequency',
         'status',
         'promotion_target_percentage',
         'ksp_configuration',
@@ -102,23 +112,48 @@ class DepositScheme extends Model
 
     protected static function booted(): void
     {
-        static::saving(function (DepositScheme $scheme) {
-            if (empty($scheme->scheme_type) && ! empty($scheme->name)) {
+        static::saving(function (DepositScheme $scheme): void {
+            if (empty($scheme->scheme_type) && empty($scheme->scheme_type_id) && ! empty($scheme->name)) {
                 $scheme->scheme_type = self::detectSchemeType($scheme->name);
-            } elseif (empty($scheme->name) && ! empty($scheme->scheme_type)) {
-                $types = self::getSchemeTypes();
-                $scheme->name = $types[$scheme->scheme_type] ?? $scheme->scheme_type;
             }
 
-            if (empty($scheme->scheme_type_id) && ! empty($scheme->scheme_type)) {
-                $type = SchemeType::where('code', strtoupper((string) $scheme->scheme_type))->first();
-                if ($type) {
-                    $scheme->scheme_type_id = $type->id;
+            $resolvedType = null;
+            if (! empty($scheme->scheme_type_id)) {
+                $resolvedType = SchemeType::find($scheme->scheme_type_id);
+                if ($resolvedType && empty($scheme->scheme_type)) {
+                    $scheme->scheme_type = $resolvedType->code;
                 }
-            } elseif (! empty($scheme->scheme_type_id) && empty($scheme->scheme_type)) {
-                $type = SchemeType::find($scheme->scheme_type_id);
-                if ($type) {
-                    $scheme->scheme_type = $type->code;
+            } elseif (! empty($scheme->scheme_type)) {
+                $resolvedType = SchemeType::where('code', strtoupper((string) $scheme->scheme_type))->first();
+                if ($resolvedType) {
+                    $scheme->scheme_type_id = $resolvedType->id;
+                }
+            }
+
+            if (empty($scheme->name) && ! empty($scheme->scheme_type)) {
+                $types = self::getSchemeTypes();
+                $scheme->name = $resolvedType?->name ?? ($types[$scheme->scheme_type] ?? $scheme->scheme_type);
+            }
+
+            if ($resolvedType) {
+                $defaultPaymentFreq = strtolower((string) ($resolvedType->payment_frequency ?: 'one_time'));
+                $defaultCommissionDuration = strtolower((string) ($resolvedType->commission_duration ?: $defaultPaymentFreq));
+                $defaultPayoutFreq = strtoupper((string) ($resolvedType->payout_frequency ?: self::PAYOUT_AT_MATURITY));
+
+                if (empty($scheme->payment_frequency)) {
+                    $scheme->payment_frequency = $defaultPaymentFreq;
+                }
+                if (empty($scheme->deposit_frequency)) {
+                    $scheme->deposit_frequency = $defaultPaymentFreq;
+                }
+                if (empty($scheme->collection_frequency)) {
+                    $scheme->collection_frequency = strtoupper($defaultPaymentFreq);
+                }
+                if (empty($scheme->commission_payout_frequency)) {
+                    $scheme->commission_payout_frequency = $defaultCommissionDuration;
+                }
+                if (empty($scheme->interest_payout_frequency)) {
+                    $scheme->interest_payout_frequency = $defaultPayoutFreq;
                 }
             }
 
@@ -189,6 +224,98 @@ class DepositScheme extends Model
     public function commissionRules()
     {
         return $this->hasMany(CommissionRule::class, 'deposit_scheme_id');
+    }
+
+    public function schemeCommissionRules()
+    {
+        return $this->hasMany(SchemeCommissionRule::class, 'deposit_scheme_id');
+    }
+
+    public function activeSchemeCommissionRules()
+    {
+        return $this->hasMany(SchemeCommissionRule::class, 'deposit_scheme_id')
+            ->where('is_active', true);
+    }
+
+    public function getTenureInMonths(): int
+    {
+        $unit = strtoupper(trim((string) ($this->tenure_unit ?? 'MONTHS')));
+        $tenure = (int) ($this->tenure ?? 0);
+
+        return match ($unit) {
+            'DAYS', 'DAY' => (int) round($tenure / 30),
+            'WEEKS', 'WEEK' => (int) round(($tenure * 7) / 30),
+            'YEARS', 'YEAR' => $tenure * 12,
+            default => max(1, $tenure), // MONTHS
+        };
+    }
+
+    public function getPaymentFrequency(): PaymentFrequency
+    {
+        $raw = strtolower((string) ($this->payment_frequency ?: $this->collection_frequency ?: 'one_time'));
+
+        return PaymentFrequency::tryFrom($raw) ?? PaymentFrequency::OneTime;
+    }
+
+    public function isRecurringFrequency(): bool
+    {
+        return $this->getPaymentFrequency()->isRecurring();
+    }
+
+    public static function getPaymentFrequencies(): array
+    {
+        return [
+            'one_time' => 'One Time (Lump Sum)',
+            'daily' => 'Daily',
+            'weekly' => 'Weekly',
+            'monthly' => 'Monthly',
+            'quarterly' => 'Quarterly',
+            'half_yearly' => 'Half Yearly',
+            'yearly' => 'Yearly',
+        ];
+    }
+
+    /**
+     * Get the configured agent commission payout frequency, falling back to deposit payment frequency.
+     */
+    public function getCommissionPayoutFrequency(): PaymentFrequency
+    {
+        $raw = strtolower(trim((string) ($this->commission_payout_frequency ?? '')));
+
+        if ($raw !== '') {
+            $parsed = PaymentFrequency::tryFrom($raw);
+            if ($parsed !== null) {
+                return $parsed;
+            }
+        }
+
+        return $this->getPaymentFrequency();
+    }
+
+    /**
+     * Determine whether agent commission payouts occur on a recurring schedule.
+     */
+    public function isCommissionPayoutRecurring(): bool
+    {
+        return $this->getCommissionPayoutFrequency()->isRecurring();
+    }
+
+    /**
+     * Available options for agent commission payout frequency selection.
+     *
+     * @return array<string, string>
+     */
+    public static function getCommissionPayoutFrequencies(): array
+    {
+        return [
+            PaymentFrequency::OneTime->value => 'One Time (Lump Sum)',
+            PaymentFrequency::Monthly->value => 'Monthly',
+            PaymentFrequency::Quarterly->value => 'Quarterly',
+            PaymentFrequency::HalfYearly->value => 'Half Yearly',
+            PaymentFrequency::Yearly->value => 'Yearly',
+            PaymentFrequency::Weekly->value => 'Weekly',
+            PaymentFrequency::Daily->value => 'Daily',
+        ];
     }
 
     public function commissionLedgers()
@@ -306,6 +433,43 @@ class DepositScheme extends Model
             'annual_return_amount' => 45000.00,
             'return_frequency' => 'Yearly',
             'premature_withdrawal' => 'Not Allowed',
+        ];
+    }
+
+    /**
+     * Official Kisan Samrudhi Plan (KSP) annual commission percentages by payout year (1..10) and rank level (1..12).
+     * Totals per year: Y1=30%, Y2=13%, Y3=11%, Y4=10%, Y5=10%, Y6=9%, Y7=8.5%, Y8=8%, Y9=7.5%, Y10=5%.
+     *
+     * @return array<int, array<int, float>>
+     */
+    public static function getOfficialKspBenefitMatrix(): array
+    {
+        return [
+            1 => [1 => 12.00, 2 => 5.00, 3 => 3.00, 4 => 2.00, 5 => 2.00, 6 => 1.00, 7 => 1.00, 8 => 1.00, 9 => 1.00, 10 => 1.00, 11 => 0.50, 12 => 0.50],
+            2 => [1 => 6.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+            3 => [1 => 5.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            4 => [1 => 4.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            5 => [1 => 4.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            6 => [1 => 4.00, 2 => 1.00, 3 => 1.00, 4 => 0.50, 5 => 0.50, 6 => 0.50, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            7 => [1 => 4.00, 2 => 1.00, 3 => 1.00, 4 => 0.50, 5 => 0.25, 6 => 0.25, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            8 => [1 => 4.00, 2 => 1.00, 3 => 0.50, 4 => 0.50, 5 => 0.25, 6 => 0.25, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            9 => [1 => 4.00, 2 => 1.00, 3 => 0.25, 4 => 0.25, 5 => 0.25, 6 => 0.25, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            10 => [1 => 5.00, 2 => 0.00, 3 => 0.00, 4 => 0.00, 5 => 0.00, 6 => 0.00, 7 => 0.00, 8 => 0.00, 9 => 0.00, 10 => 0.00, 11 => 0.00, 12 => 0.00],
+        ];
+    }
+
+    /**
+     * Official Daily Deposit (DD) annual commission percentages by year (1..3) and rank level (1..12).
+     * Totals per year: 1-Y = 5.50%, 2-Y = 6.50%, 3-Y = 7.50%.
+     *
+     * @return array<int, array<int, float>>
+     */
+    public static function getOfficialDdBenefitMatrix(): array
+    {
+        return [
+            1 => [1 => 4.00, 2 => 0.25, 3 => 0.25, 4 => 0.20, 5 => 0.10, 6 => 0.10, 7 => 0.10, 8 => 0.10, 9 => 0.10, 10 => 0.10, 11 => 0.10, 12 => 0.10],
+            2 => [1 => 5.00, 2 => 0.25, 3 => 0.25, 4 => 0.20, 5 => 0.10, 6 => 0.10, 7 => 0.10, 8 => 0.10, 9 => 0.10, 10 => 0.10, 11 => 0.10, 12 => 0.10],
+            3 => [1 => 6.00, 2 => 0.25, 3 => 0.25, 4 => 0.20, 5 => 0.10, 6 => 0.10, 7 => 0.10, 8 => 0.10, 9 => 0.10, 10 => 0.10, 11 => 0.10, 12 => 0.10],
         ];
     }
 
@@ -851,9 +1015,15 @@ class DepositScheme extends Model
         return self::TYPE_FD;
     }
 
-    public static function getSchemeTypes(): array
+    /**
+     * Resolve available deposit types dynamically from SchemeType master table
+     * merged with legacy built-in fallback types for compatibility.
+     *
+     * @return array<string, string>
+     */
+    public static function getSchemeTypes(bool $activeOnly = false): array
     {
-        return [
+        $fallbacks = [
             self::TYPE_FD => 'Fixed Deposit (FD)',
             self::TYPE_DOUBLE => 'Double / Doubling Scheme',
             self::TYPE_RD => 'Recurring Deposit (RD)',
@@ -861,6 +1031,30 @@ class DepositScheme extends Model
             'MIS' => 'Monthly Income Scheme (MIS)',
             self::TYPE_OTHER => 'Other Deposit Scheme',
         ];
+
+        try {
+            if (! Schema::hasTable('scheme_types')) {
+                return $fallbacks;
+            }
+
+            $dbTypes = SchemeType::query()
+                ->when($activeOnly, fn ($query) => $query->where('is_active', true))
+                ->orderBy('id')
+                ->pluck('name', 'code')
+                ->toArray();
+
+            if (empty($dbTypes)) {
+                return $fallbacks;
+            }
+
+            if ($activeOnly) {
+                return $dbTypes;
+            }
+
+            return array_merge($dbTypes, array_diff_key($fallbacks, $dbTypes));
+        } catch (\Throwable) {
+            return $fallbacks;
+        }
     }
 
     public function isDouble(): bool
@@ -951,6 +1145,8 @@ class DepositScheme extends Model
             self::FREQ_WEEKLY => 'Weekly',
             self::FREQ_MONTHLY => 'Monthly',
             self::FREQ_QUARTERLY => 'Quarterly',
+            self::FREQ_HALF_YEARLY => 'Half Yearly',
+            self::FREQ_YEARLY => 'Yearly',
         ];
     }
 
@@ -960,6 +1156,7 @@ class DepositScheme extends Model
             self::PAYOUT_AT_MATURITY => 'At Maturity (Cumulative / Compounded)',
             self::PAYOUT_MONTHLY => 'Monthly (Monthly Income Scheme - MIS)',
             self::PAYOUT_QUARTERLY => 'Quarterly (Quarterly Interest Payout)',
+            self::PAYOUT_HALF_YEARLY => 'Half Yearly (Semi-Annual Payout)',
             self::PAYOUT_ANNUALLY => 'Annually (Annual Payout)',
         ];
     }

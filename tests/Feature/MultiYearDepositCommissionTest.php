@@ -13,6 +13,7 @@ use App\Models\DepositScheme;
 use App\Models\DepositSchemeRankCommission;
 use App\Models\Lead;
 use App\Models\Role;
+use App\Models\SchemeCommissionRule;
 use App\Models\User;
 use App\Services\CommissionService;
 use App\Services\FdCommissionSchemeService;
@@ -184,10 +185,9 @@ class MultiYearDepositCommissionTest extends TestCase
     }
 
     /**
-     * Test 2: Multi-year deposit (3 years) receives commission ONLY for exact tenure (Year 3).
-     * Never accumulates Year 1 or Year 2 commission.
+     * Test 2: Multi-year deposit (3 years) with multi-year rates generates commissions for all years (Years 1, 2, and 3).
      */
-    public function test_three_year_deposit_generates_exact_three_year_commission_only(): void
+    public function test_three_year_deposit_generates_all_configured_years_commissions(): void
     {
         $scheme = DepositScheme::create([
             'name' => '3 Year Cumulative FD Plan',
@@ -230,29 +230,21 @@ class MultiYearDepositCommissionTest extends TestCase
             'status' => Deposit::STATUS_APPROVED,
         ]);
 
-        $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
+        $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin)
+            ->sortBy('payout_year')
+            ->values();
 
-        // Critical: Exactly 1 single commission for exact tenure (Year 3 ONLY)
-        $this->assertCount(1, $commissions);
-
-        $comm = $commissions->first();
-        $this->assertEquals(3, $comm->payout_year);
-        $this->assertEquals(2.00, (float) $comm->rate);
-        $this->assertEquals(2000.00, (float) $comm->commission_amount);
-
-        // Verify Year 1 and Year 2 were NEVER accumulated or created
-        $this->assertEquals(0, Commission::where('deposit_id', $deposit->id)->where('payout_year', 1)->count());
-        $this->assertEquals(0, Commission::where('deposit_id', $deposit->id)->where('payout_year', 2)->count());
-        $this->assertEquals(1, Commission::where('deposit_id', $deposit->id)->count());
+        // All 3 tenure years generated with each year's distinct configured rate
+        $this->assertCount(3, $commissions);
+        $this->assertSame([1, 2, 3], $commissions->pluck('payout_year')->all());
+        $this->assertSame(5000.00, (float) $commissions[0]->commission_amount);
+        $this->assertSame(3000.00, (float) $commissions[1]->commission_amount);
+        $this->assertSame(2000.00, (float) $commissions[2]->commission_amount);
+        $this->assertSame(10000.00, (float) $commissions->sum('commission_amount'));
     }
 
     /**
-     * Test 3: Verify exact-tenure commission calculation across all available tenures (1 to 5 years).
-     * 1 Year -> 1-year commission only
-     * 2 Years -> 2-year commission only
-     * 3 Years -> 3-year commission only
-     * 4 Years -> 4-year commission only
-     * 5 Years -> 5-year commission only
+     * Test 3: Verify full multi-year commission schedule across tenures 1 to 5 years.
      */
     public function test_exact_tenure_commission_for_all_available_tenures_1_to_5_years(): void
     {
@@ -290,7 +282,7 @@ class MultiYearDepositCommissionTest extends TestCase
 
         $amount = 100000.00;
 
-        foreach ($tenureRates as $selectedTenure => $expectedRate) {
+        foreach ($tenureRates as $selectedTenure => $expectedFinalRate) {
             $deposit = Deposit::create([
                 'deposit_number' => "DEP_{$selectedTenure}Y_".rand(1000, 9999),
                 'customer_id' => $this->customer->id,
@@ -306,16 +298,18 @@ class MultiYearDepositCommissionTest extends TestCase
                 'status' => Deposit::STATUS_APPROVED,
             ]);
 
-            $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
+            $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin)
+                ->sortBy('payout_year')
+                ->values();
 
-            // Single exact-tenure commission
-            $this->assertCount(1, $commissions, "Failed for tenure {$selectedTenure} years: expected exactly 1 commission.");
-            $comm = $commissions->first();
-
-            $expectedAmount = round($amount * ($expectedRate / 100), 2);
-            $this->assertEquals($selectedTenure, $comm->payout_year, "Commission payout_year does not match exact deposit tenure {$selectedTenure}.");
-            $this->assertEquals($expectedRate, (float) $comm->rate, "Commission rate does not match exact rate for Year {$selectedTenure}.");
-            $this->assertEquals($expectedAmount, (float) $comm->commission_amount, "Commission amount does not match expected amount for Year {$selectedTenure}.");
+            $this->assertCount($selectedTenure, $commissions, "Failed for tenure {$selectedTenure} years: expected {$selectedTenure} commissions.");
+            for ($yr = 1; $yr <= $selectedTenure; $yr++) {
+                $yrComm = $commissions->firstWhere('payout_year', $yr);
+                $this->assertNotNull($yrComm, "Missing payout_year {$yr} for tenure {$selectedTenure}.");
+                $this->assertSame($tenureRates[$yr], (float) $yrComm->rate);
+                $this->assertSame(round($amount * ($tenureRates[$yr] / 100), 2), (float) $yrComm->commission_amount);
+            }
+            $this->assertSame($expectedFinalRate, (float) $commissions->last()->rate);
         }
     }
 
@@ -442,13 +436,16 @@ class MultiYearDepositCommissionTest extends TestCase
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
-        // Exactly 1 single commission
-        $this->assertCount(1, $commissions);
-        $comm = $commissions->first();
-
-        // Full 6.00% rate is applied (not divided into 2%)
-        $this->assertEquals(6.00, (float) $comm->rate);
-        $this->assertEquals(3600.00, (float) $comm->commission_amount);
+        // 36 months = 12 Year-1 Spot monthly entries + 24 Year-2/3 Regular monthly entries,
+        // each applying the single tier's full 6.00% rate directly (0 overrides)
+        $this->assertCount(36, $commissions);
+        $this->assertCount(12, $commissions->where('payout_year', 1)->where('commission_type', 'spot'));
+        $this->assertCount(24, $commissions->whereIn('payout_year', [2, 3])->where('commission_type', 'regular'));
+        foreach ($commissions as $comm) {
+            $this->assertFalse((bool) $comm->is_override);
+            $this->assertEquals(6.00, (float) $comm->rate);
+            $this->assertEquals(3600.00, (float) $comm->commission_amount);
+        }
     }
 
     /**
@@ -608,13 +605,12 @@ class MultiYearDepositCommissionTest extends TestCase
             ->first();
 
         $this->assertNotNull($deposit);
-        // Exactly 1 commission for Year 2
-        $this->assertEquals(1, $deposit->commissions()->count());
-
-        $comm = $deposit->commissions()->first();
-        $this->assertEquals(2, $comm->payout_year);
-        $this->assertEquals(2.50, (float) $comm->rate);
-        $this->assertEquals(2000.00, (float) $comm->commission_amount); // 2.5% of 80000
+        // Year 1 (4.00% = ₹3,200) and Year 2 (2.50% = ₹2,000) generated for 2-year scheme
+        $depositComms = $deposit->commissions()->orderBy('payout_year')->get();
+        $this->assertCount(2, $depositComms);
+        $this->assertSame(3200.00, (float) $depositComms[0]->commission_amount);
+        $this->assertSame(2000.00, (float) $depositComms[1]->commission_amount);
+        $this->assertSame(5200.00, (float) $depositComms->sum('commission_amount'));
     }
 
     /**
@@ -698,16 +694,19 @@ class MultiYearDepositCommissionTest extends TestCase
         $this->assertEquals(Commission::STATUS_REJECTED, $initialComm->status);
         $this->assertStringContainsString('modified', $initialComm->rejection_reason);
 
-        // New active commission must be created for Year 3 at 5.0% = ₹5,000
+        // New active commissions generated across Years 1..3 (Year 1 = 3%, Year 2 fallback = 3%, Year 3 = 5%)
         $activeComms = Commission::where('deposit_id', $deposit->id)
             ->where('status', Commission::STATUS_PENDING)
+            ->orderBy('payout_year')
             ->get();
 
-        $this->assertCount(1, $activeComms);
-        $newComm = $activeComms->first();
-        $this->assertEquals(3, $newComm->payout_year);
-        $this->assertEquals(5.00, (float) $newComm->rate);
-        $this->assertEquals(5000.00, (float) $newComm->commission_amount); // 5% of 100000
+        $this->assertCount(3, $activeComms);
+        $this->assertSame([1, 2, 3], $activeComms->pluck('payout_year')->all());
+        $yr3Comm = $activeComms->firstWhere('payout_year', 3);
+        $this->assertNotNull($yr3Comm);
+        $this->assertSame(5.00, (float) $yr3Comm->rate);
+        $this->assertSame(5000.00, (float) $yr3Comm->commission_amount);
+        $this->assertSame(11000.00, (float) $activeComms->sum('commission_amount'));
     }
 
     /**
@@ -836,9 +835,12 @@ class MultiYearDepositCommissionTest extends TestCase
         ]);
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
-        $this->assertCount(1, $commissions);
+        $this->assertCount(48, $commissions);
+        $this->assertCount(12, $commissions->where('payout_year', 1)->where('commission_type', 'spot'));
+        $this->assertCount(36, $commissions->whereIn('payout_year', [2, 3, 4])->where('commission_type', 'regular'));
 
-        $comm = $commissions->first();
+        $comm = $commissions->firstWhere('payout_year', 4);
+        $this->assertNotNull($comm);
         $this->assertEquals(4, $comm->payout_year);
 
         $response = $this->actingAs($this->superAdmin)->get(route('admin.commissions.index', ['page' => 1]));
@@ -978,5 +980,407 @@ class MultiYearDepositCommissionTest extends TestCase
 
         $this->assertSoftDeleted('deposit_schemes', ['id' => $scheme->id]);
         $this->assertSoftDeleted('deposits', ['id' => $deposit->id]);
+    }
+
+    public function test_fd_rd_and_kisan_deposits_year_1_spot_commission_and_year_2_onwards_normal_commission(): void
+    {
+        // Ensure standard schemes exist cleanly when running against an unseeded test database
+        $ensureScheme = function (string $code, array $attrs, array $yearRules): DepositScheme {
+            $existing = DepositScheme::where('code', $code)->first();
+            if ($existing) {
+                return $existing;
+            }
+
+            $scheme = DepositScheme::create(array_merge(['code' => $code, 'status' => DepositScheme::STATUS_ACTIVE], $attrs));
+            foreach ($yearRules as $yr => $cfg) {
+                SchemeCommissionRule::create([
+                    'deposit_scheme_id' => $scheme->id,
+                    'rank_id' => $this->rankAdvisor->id,
+                    'year_number' => $yr,
+                    'tenure_months' => $scheme->getTenureInMonths(),
+                    'spot_commission_rate' => $cfg['spot'],
+                    'regular_commission_rate' => $cfg['reg'],
+                    'is_active' => true,
+                ]);
+                DepositSchemeRankCommission::create([
+                    'deposit_scheme_id' => $scheme->id,
+                    'rank_id' => $this->rankAdvisor->id,
+                    'payout_year' => $yr,
+                    'commission_percentage' => $cfg['reg'] > 0 ? $cfg['reg'] : $cfg['spot'],
+                    'is_eligible' => true,
+                ]);
+            }
+
+            return $scheme;
+        };
+
+        $fd1Scheme = $ensureScheme('FD1Y', [
+            'name' => 'FD 1 Year (12 Months)',
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'payment_frequency' => 'one_time',
+            'collection_frequency' => DepositScheme::FREQ_ONE_TIME,
+            'commission_payout_frequency' => 'one_time',
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 7.00,
+        ], [1 => ['spot' => 1.00, 'reg' => 0.00]]);
+
+        $fd3Scheme = $ensureScheme('FD3Y', [
+            'name' => 'FD 3 Year (36 Months)',
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'payment_frequency' => 'one_time',
+            'collection_frequency' => DepositScheme::FREQ_ONE_TIME,
+            'commission_payout_frequency' => 'yearly',
+            'tenure' => 3,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 8.00,
+        ], [
+            1 => ['spot' => 1.00, 'reg' => 0.00],
+            2 => ['spot' => 0.00, 'reg' => 2.00],
+            3 => ['spot' => 0.00, 'reg' => 3.00],
+        ]);
+
+        $rd1Scheme = $ensureScheme('RD1Y', [
+            'name' => 'RD 1 Year',
+            'scheme_type' => DepositScheme::TYPE_RD,
+            'payment_frequency' => 'monthly',
+            'collection_frequency' => DepositScheme::FREQ_MONTHLY,
+            'commission_payout_frequency' => 'monthly',
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 7.50,
+        ], [1 => ['spot' => 12.00, 'reg' => 0.00]]);
+
+        $rd3Scheme = $ensureScheme('RD3Y', [
+            'name' => 'RD 3 Year',
+            'scheme_type' => DepositScheme::TYPE_RD,
+            'payment_frequency' => 'monthly',
+            'collection_frequency' => DepositScheme::FREQ_MONTHLY,
+            'commission_payout_frequency' => 'monthly',
+            'tenure' => 3,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 8.50,
+        ], [
+            1 => ['spot' => 12.00, 'reg' => 0.00],
+            2 => ['spot' => 0.00, 'reg' => 6.00],
+            3 => ['spot' => 0.00, 'reg' => 5.00],
+        ]);
+
+        $kspMatrix = DepositScheme::getOfficialKspBenefitMatrix();
+        $ksp1Scheme = $ensureScheme('KSP1Y', [
+            'name' => 'Kisan 1 Year',
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'payment_frequency' => 'yearly',
+            'collection_frequency' => DepositScheme::FREQ_YEARLY,
+            'commission_payout_frequency' => 'yearly',
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 0.00,
+            'promotion_target_percentage' => 100.00,
+            'ksp_configuration' => DepositScheme::getKspConfigForPeriod(1),
+        ], [1 => ['spot' => $kspMatrix[1][1], 'reg' => 0.00]]);
+
+        $ksp3Scheme = $ensureScheme('KSP3Y', [
+            'name' => 'Kisan 3 Year',
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'payment_frequency' => 'yearly',
+            'collection_frequency' => DepositScheme::FREQ_YEARLY,
+            'commission_payout_frequency' => 'yearly',
+            'tenure' => 3,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 0.00,
+            'promotion_target_percentage' => 100.00,
+            'ksp_configuration' => DepositScheme::getKspConfigForPeriod(3),
+        ], [
+            1 => ['spot' => $kspMatrix[1][1], 'reg' => 0.00],
+            2 => ['spot' => 0.00, 'reg' => $kspMatrix[2][1]],
+            3 => ['spot' => 0.00, 'reg' => $kspMatrix[3][1]],
+        ]);
+
+        // 1. FD 1 Year: Year 1 Spot Commission only (1.000%), No Regular Commission
+        $fd1Deposit = Deposit::create([
+            'deposit_number' => 'DEP_FD1_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'agent_id' => $this->agent->id,
+            'branch_id' => $this->branch->id,
+            'deposit_scheme_id' => $fd1Scheme->id,
+            'deposit_type' => DepositScheme::TYPE_FD,
+            'amount' => 50000.00,
+            'start_date' => Carbon::today(),
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 7.00,
+            'status' => Deposit::STATUS_APPROVED,
+        ]);
+
+        $fd1Comms = $this->commissionService->calculateAndCreateForDeposit($fd1Deposit, $this->superAdmin);
+        $directFd1Comms = $fd1Comms->where('agent_id', $this->agent->id)->where('is_override', false);
+
+        $this->assertCount(1, $directFd1Comms);
+        $fd1Spot = $directFd1Comms->first();
+        $this->assertSame(Commission::TYPE_SPOT, $fd1Spot->commission_type);
+        $this->assertEquals(1, (int) $fd1Spot->payout_year);
+        $this->assertEquals(1.000, (float) $fd1Spot->commission_rate);
+        $this->assertEquals(500.00, (float) $fd1Spot->commission_amount);
+        $this->assertCount(0, $directFd1Comms->where('commission_type', Commission::TYPE_REGULAR));
+
+        // 2. FD 3 Year: Year 1 Spot (1.000%) + Year 2 Regular (2.000%) + Year 3 Regular (3.000%)
+        $fd3Deposit = Deposit::create([
+            'deposit_number' => 'DEP_FD3_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'agent_id' => $this->agent->id,
+            'branch_id' => $this->branch->id,
+            'deposit_scheme_id' => $fd3Scheme->id,
+            'deposit_type' => DepositScheme::TYPE_FD,
+            'amount' => 100000.00,
+            'start_date' => Carbon::today(),
+            'tenure' => 3,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 8.00,
+            'status' => Deposit::STATUS_APPROVED,
+        ]);
+
+        $fd3Comms = $this->commissionService->calculateAndCreateForDeposit($fd3Deposit, $this->superAdmin);
+        $directFd3Comms = $fd3Comms->where('agent_id', $this->agent->id)->where('is_override', false)->sortBy('payout_year')->values();
+
+        $this->assertCount(3, $directFd3Comms);
+        $fd3Spot = $directFd3Comms->firstWhere('payout_year', 1);
+        $fd3Yr2 = $directFd3Comms->firstWhere('payout_year', 2);
+        $fd3Yr3 = $directFd3Comms->firstWhere('payout_year', 3);
+
+        $this->assertSame(Commission::TYPE_SPOT, $fd3Spot->commission_type);
+        $this->assertSame(1000.00, (float) $fd3Spot->commission_amount);
+
+        $this->assertSame(Commission::TYPE_REGULAR, $fd3Yr2->commission_type);
+        $this->assertSame(2000.00, (float) $fd3Yr2->commission_amount);
+
+        $this->assertSame(Commission::TYPE_REGULAR, $fd3Yr3->commission_type);
+        $this->assertSame(3000.00, (float) $fd3Yr3->commission_amount);
+
+        // 3. RD 1 Year: 12 monthly Spot Commissions (12.000%), 0 Regular Commissions
+        $rd1Deposit = Deposit::create([
+            'deposit_number' => 'DEP_RD1_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'agent_id' => $this->agent->id,
+            'branch_id' => $this->branch->id,
+            'deposit_scheme_id' => $rd1Scheme->id,
+            'deposit_type' => DepositScheme::TYPE_RD,
+            'amount' => 1000.00,
+            'start_date' => Carbon::today(),
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 7.50,
+            'status' => Deposit::STATUS_APPROVED,
+        ]);
+
+        $rd1Comms = $this->commissionService->calculateAndCreateForDeposit($rd1Deposit, $this->superAdmin);
+        $directRd1Comms = $rd1Comms->where('agent_id', $this->agent->id)->where('is_override', false);
+
+        $this->assertCount(12, $directRd1Comms);
+        $this->assertTrue($directRd1Comms->every(fn ($c) => $c->commission_type === Commission::TYPE_SPOT && (int) $c->payout_year === 1 && (float) $c->commission_rate === 12.000 && (float) $c->commission_amount === 120.00));
+
+        // 4. RD 3 Year: Year 1 = 12 Spot Commissions (12.000%), Year 2 = 12 Regular (6.000%), Year 3 = 12 Regular (5.000%)
+        $rd3Deposit = Deposit::create([
+            'deposit_number' => 'DEP_RD3_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'agent_id' => $this->agent->id,
+            'branch_id' => $this->branch->id,
+            'deposit_scheme_id' => $rd3Scheme->id,
+            'deposit_type' => DepositScheme::TYPE_RD,
+            'amount' => 1000.00,
+            'start_date' => Carbon::today(),
+            'tenure' => 3,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 8.50,
+            'status' => Deposit::STATUS_APPROVED,
+        ]);
+
+        $rd3Comms = $this->commissionService->calculateAndCreateForDeposit($rd3Deposit, $this->superAdmin);
+        $directRd3Comms = $rd3Comms->where('agent_id', $this->agent->id)->where('is_override', false);
+
+        $this->assertCount(36, $directRd3Comms);
+        $rd3Yr1 = $directRd3Comms->where('payout_year', 1);
+        $rd3Yr2 = $directRd3Comms->where('payout_year', 2);
+        $rd3Yr3 = $directRd3Comms->where('payout_year', 3);
+
+        $this->assertCount(12, $rd3Yr1);
+        $this->assertCount(12, $rd3Yr2);
+        $this->assertCount(12, $rd3Yr3);
+
+        $this->assertTrue($rd3Yr1->every(fn ($c) => $c->commission_type === Commission::TYPE_SPOT && (float) $c->commission_rate === 12.000 && (float) $c->commission_amount === 120.00));
+        $this->assertTrue($rd3Yr2->every(fn ($c) => $c->commission_type === Commission::TYPE_REGULAR && (float) $c->commission_rate === 6.000 && (float) $c->commission_amount === 60.00));
+        $this->assertTrue($rd3Yr3->every(fn ($c) => $c->commission_type === Commission::TYPE_REGULAR && (float) $c->commission_rate === 5.000 && (float) $c->commission_amount === 50.00));
+
+        // 5. Kisan (KSP) 1 Year: Official Year 1 Spot Commission for FA (12.000% = ₹1,800.00 on ₹15,000), 0 Regular
+        $ksp1Deposit = Deposit::create([
+            'deposit_number' => 'DEP_KSP1_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'agent_id' => $this->agent->id,
+            'branch_id' => $this->branch->id,
+            'deposit_scheme_id' => $ksp1Scheme->id,
+            'deposit_type' => DepositScheme::TYPE_FD,
+            'amount' => 15000.00,
+            'start_date' => Carbon::today(),
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 0.00,
+            'status' => Deposit::STATUS_APPROVED,
+        ]);
+
+        $ksp1Comms = $this->commissionService->calculateAndCreateForDeposit($ksp1Deposit, $this->superAdmin);
+        $directKsp1Comms = $ksp1Comms->where('agent_id', $this->agent->id)->where('is_override', false);
+
+        $this->assertCount(1, $directKsp1Comms);
+        $ksp1Spot = $directKsp1Comms->first();
+        $this->assertSame(Commission::TYPE_SPOT, $ksp1Spot->commission_type);
+        $this->assertEquals(1, (int) $ksp1Spot->payout_year);
+        $this->assertEquals(12.000, (float) $ksp1Spot->commission_rate);
+        $this->assertEquals(1800.00, (float) $ksp1Spot->commission_amount);
+
+        // 6. Kisan (KSP) 3 Year: Official Y1 Spot (12% = ₹1,800), Y2 Regular (6% = ₹900), Y3 Regular (5% = ₹750)
+        $ksp3Deposit = Deposit::create([
+            'deposit_number' => 'DEP_KSP3_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'agent_id' => $this->agent->id,
+            'branch_id' => $this->branch->id,
+            'deposit_scheme_id' => $ksp3Scheme->id,
+            'deposit_type' => DepositScheme::TYPE_FD,
+            'amount' => 15000.00,
+            'start_date' => Carbon::today(),
+            'tenure' => 3,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 0.00,
+            'status' => Deposit::STATUS_APPROVED,
+        ]);
+
+        $ksp3Comms = $this->commissionService->calculateAndCreateForDeposit($ksp3Deposit, $this->superAdmin);
+        $directKsp3Comms = $ksp3Comms->where('agent_id', $this->agent->id)->where('is_override', false);
+
+        $this->assertCount(3, $directKsp3Comms);
+        $ksp3Yr1 = $directKsp3Comms->firstWhere('payout_year', 1);
+        $ksp3Yr2 = $directKsp3Comms->firstWhere('payout_year', 2);
+        $ksp3Yr3 = $directKsp3Comms->firstWhere('payout_year', 3);
+
+        $this->assertNotNull($ksp3Yr1);
+        $this->assertSame(Commission::TYPE_SPOT, $ksp3Yr1->commission_type);
+        $this->assertEquals(12.000, (float) $ksp3Yr1->commission_rate);
+        $this->assertEquals(1800.00, (float) $ksp3Yr1->commission_amount);
+
+        $this->assertNotNull($ksp3Yr2);
+        $this->assertSame(Commission::TYPE_REGULAR, $ksp3Yr2->commission_type);
+        $this->assertEquals(6.000, (float) $ksp3Yr2->commission_rate);
+        $this->assertEquals(900.00, (float) $ksp3Yr2->commission_amount);
+
+        $this->assertNotNull($ksp3Yr3);
+        $this->assertSame(Commission::TYPE_REGULAR, $ksp3Yr3->commission_type);
+        $this->assertEquals(5.000, (float) $ksp3Yr3->commission_rate);
+        $this->assertEquals(750.00, (float) $ksp3Yr3->commission_amount);
+    }
+
+    public function test_kisan_samrudhi_ksp10y_official_benefit_rates_and_year_10_fa_only_distribution(): void
+    {
+        $ddRank = AgentRank::firstOrCreate(['level' => 12], ['code' => 'DEPUTY_DIRECTOR', 'name' => 'Deputy Director']);
+        $ddUser = User::create([
+            'name' => 'Super Admin KSP10Y',
+            'email' => 'sa_ksp10_'.uniqid().'@multicred.com',
+            'password' => bcrypt('password'),
+            'branch_id' => $this->branch->id,
+        ]);
+        $saRole = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
+        $ddUser->roles()->attach($saRole->id);
+        $ddAgent = Agent::create([
+            'user_id' => $ddUser->id,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $ddRank->id,
+            'agent_id' => 'DDKSP_'.rand(100, 999),
+            'member_code' => 'DDKSP_'.rand(100, 999),
+            'name' => 'Super Admin KSP10Y',
+            'email' => $ddUser->email,
+            'phone' => '98'.rand(10000000, 99999999),
+            'joining_date' => now()->toDateString(),
+            'status' => 'active',
+            'is_active' => true,
+        ]);
+
+        // Ensure all 12 rank levels exist cleanly
+        $ranksByLevel = [1 => $this->rankAdvisor, 2 => $this->rankSenior, 12 => $ddRank];
+        foreach (range(3, 11) as $lvl) {
+            $ranksByLevel[$lvl] = AgentRank::firstOrCreate(['level' => $lvl], ['code' => "RANK_{$lvl}", 'name' => "Rank {$lvl}", 'sort_order' => $lvl]);
+        }
+
+        $this->agent->update(['parent_agent_id' => $ddAgent->id]);
+
+        $ksp10 = DepositScheme::firstOrCreate(
+            ['code' => 'KSP10Y'],
+            [
+                'name' => 'Kissan Samrudhi Plan (KSP) 10 Year',
+                'scheme_type' => DepositScheme::TYPE_FD,
+                'payment_frequency' => 'yearly',
+                'collection_frequency' => DepositScheme::FREQ_YEARLY,
+                'commission_payout_frequency' => 'yearly',
+                'tenure' => 10,
+                'tenure_unit' => DepositScheme::TENURE_YEARS,
+                'interest_rate' => 0.00,
+                'promotion_target_percentage' => 100.00,
+                'ksp_configuration' => DepositScheme::getKspConfigForPeriod(10),
+                'status' => DepositScheme::STATUS_ACTIVE,
+            ]
+        );
+
+        $matrix = DepositScheme::getOfficialKspBenefitMatrix();
+        foreach ($matrix as $yr => $levelRates) {
+            foreach ($levelRates as $lvl => $pct) {
+                $rank = $ranksByLevel[$lvl];
+                DepositSchemeRankCommission::updateOrCreate(
+                    ['deposit_scheme_id' => $ksp10->id, 'rank_id' => $rank->id, 'payout_year' => $yr],
+                    ['commission_percentage' => $pct, 'is_eligible' => $pct > 0]
+                );
+                SchemeCommissionRule::updateOrCreate(
+                    ['deposit_scheme_id' => $ksp10->id, 'rank_id' => $rank->id, 'year_number' => $yr],
+                    [
+                        'tenure_months' => 120,
+                        'spot_commission_rate' => ($yr === 1 && $pct > 0) ? $pct : 0.000,
+                        'regular_commission_rate' => ($yr > 1 && $pct > 0) ? $pct : 0.000,
+                        'is_active' => $pct > 0,
+                    ]
+                );
+            }
+        }
+        $ksp10->update(['promotion_target_percentage' => 100.00, 'total_commission_percentage' => 112.00]);
+
+        $deposit = Deposit::create([
+            'deposit_number' => 'DEP_KSP10_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'agent_id' => $this->agent->id,
+            'branch_id' => $this->branch->id,
+            'deposit_scheme_id' => $ksp10->id,
+            'deposit_type' => DepositScheme::TYPE_FD,
+            'amount' => 15000.00,
+            'start_date' => Carbon::today(),
+            'deposit_date' => Carbon::today(),
+            'tenure' => 10,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'interest_rate' => 0.00,
+            'status' => Deposit::STATUS_APPROVED,
+        ]);
+
+        $comms = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
+
+        // Years 1..9 have Direct + Combined Super Admin & Gap (18 rows); Year 10 has Direct FA only (1 row) = 19 rows
+        $this->assertCount(19, $comms);
+        $this->assertSame(100.00, (float) $ksp10->fresh()->promotion_target_percentage);
+
+        // Total across all 10 years on ₹15,000 = 112% = ₹16,800.00
+        $this->assertSame(16800.00, round((float) $comms->sum('calculated_amount'), 2));
+
+        // Year 1: 30% = ₹4,500 (FA ₹1,800 + Combined Super Admin & Gap ₹2,700)
+        $yr1 = $comms->where('payout_year', 1);
+        $this->assertSame(4500.00, round((float) $yr1->sum('calculated_amount'), 2));
+
+        // Year 10: FA 5% only = ₹750.00, Ranks 2..12 = 0%
+        $yr10 = $comms->where('payout_year', 10);
+        $this->assertCount(1, $yr10);
+        $this->assertSame($this->agent->id, $yr10->first()->agent_id);
+        $this->assertSame(750.00, (float) $yr10->first()->calculated_amount);
     }
 }

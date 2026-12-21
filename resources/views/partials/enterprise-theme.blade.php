@@ -1333,6 +1333,119 @@ html.dark .theme-icon-light {
     color: var(--text-muted);
 }
 
+/* Shared Modern Section Cards & Icon Badge Boxes */
+.modern-section-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.modern-section-card:hover {
+    border-color: var(--border-strong);
+}
+
+.modern-card-header {
+    padding: 16px 22px;
+    border-bottom: 1px solid var(--border-color);
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.modern-card-body {
+    padding: 20px 22px;
+}
+
+.icon-badge-box {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05rem;
+    flex-shrink: 0;
+}
+
+.icon-badge-primary {
+    background: rgba(20, 83, 45, 0.09);
+    color: var(--color-primary);
+    border: 1px solid rgba(20, 83, 45, 0.14);
+}
+
+.icon-badge-emerald,
+.icon-badge-success {
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+    border: 1px solid rgba(16, 185, 129, 0.2);
+}
+
+.icon-badge-info {
+    background: rgba(14, 165, 233, 0.12);
+    color: #0369A1;
+    border: 1px solid rgba(14, 165, 233, 0.2);
+}
+
+.icon-badge-warning {
+    background: rgba(245, 158, 11, 0.12);
+    color: #B45309;
+    border: 1px solid rgba(245, 158, 11, 0.22);
+}
+
+.icon-badge-danger {
+    background: rgba(239, 68, 68, 0.1);
+    color: #DC2626;
+    border: 1px solid rgba(239, 68, 68, 0.18);
+}
+
+.icon-badge-secondary {
+    background: rgba(100, 116, 139, 0.1);
+    color: var(--text-secondary);
+    border: 1px solid rgba(100, 116, 139, 0.18);
+}
+
+html.dark .icon-badge-primary {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34D399;
+    border-color: rgba(52, 211, 153, 0.28);
+}
+
+html.dark .icon-badge-emerald,
+html.dark .icon-badge-success {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34D399;
+    border-color: rgba(52, 211, 153, 0.28);
+}
+
+html.dark .icon-badge-info {
+    background: rgba(14, 165, 233, 0.16);
+    color: #38BDF8;
+    border-color: rgba(56, 189, 248, 0.28);
+}
+
+html.dark .icon-badge-warning {
+    background: rgba(245, 158, 11, 0.16);
+    color: #FBBF24;
+    border-color: rgba(251, 191, 36, 0.28);
+}
+
+html.dark .icon-badge-danger {
+    background: rgba(239, 68, 68, 0.16);
+    color: #F87171;
+    border-color: rgba(248, 113, 113, 0.28);
+}
+
+html.dark .icon-badge-secondary {
+    background: rgba(148, 163, 184, 0.12);
+    color: #CBD5E1;
+    border-color: rgba(148, 163, 184, 0.22);
+}
+
 /* ==========================================================================
    ENTERPRISE STAT & METRIC CARDS
    ========================================================================== */
@@ -1529,6 +1642,22 @@ html.dark .stat-icon.red {
     border-radius: var(--radius-lg);
     background: var(--card-bg);
     box-shadow: var(--shadow-card);
+}
+
+.card > .table-responsive,
+.card-body > .table-responsive:only-child {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.card > .table-responsive:last-child {
+    border-bottom-left-radius: var(--radius-lg);
+    border-bottom-right-radius: var(--radius-lg);
+}
+
+.table tbody tr:last-child td {
+    border-bottom: none;
 }
 
 .table {
@@ -1850,18 +1979,59 @@ html.dark .btn-outline-primary:focus {
     border: 1px solid var(--border-color);
     border-radius: 10px;
     padding: 8px 14px;
+    min-height: 40px;
     height: 40px;
     line-height: 1.4;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
     box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
 }
 
+.form-select {
+    padding-right: 2.25rem;
+}
+
+textarea.form-control,
+select[multiple].form-select,
+select[size].form-select {
+    height: auto;
+    min-height: 84px;
+    padding: 10px 14px;
+    line-height: 1.5;
+}
+
+.form-control[type="file"] {
+    height: auto;
+    padding: 7px 12px;
+}
+
+.form-control-lg,
+.form-select-lg {
+    min-height: 46px;
+    height: auto;
+    padding: 10px 16px;
+    font-size: 0.95rem;
+}
+
+.form-select-lg {
+    padding-right: 2.5rem;
+}
+
 .form-control-sm,
 .form-select-sm {
+    min-height: 34px;
     height: 34px;
     padding: 5px 12px;
     font-size: 0.8125rem;
     border-radius: var(--radius-sm);
+}
+
+.form-select-sm {
+    padding-right: 2rem;
+}
+
+textarea.form-control-sm {
+    height: auto;
+    min-height: 68px;
 }
 
 .form-control::placeholder {
@@ -1988,11 +2158,62 @@ html.dark .btn-outline-primary:focus {
     border-color: var(--status-neutral-border);
 }
 
+.badge-approved {
+    background-color: var(--status-info-bg) !important;
+    color: var(--status-info-text) !important;
+    border-color: var(--status-info-border);
+    font-weight: 700;
+}
+
 .badge-payable {
+    background-color: var(--status-purple-bg) !important;
+    color: var(--status-purple-text) !important;
+    border-color: var(--status-purple-border);
+    font-weight: 700;
+}
+
+.badge-paid {
     background-color: var(--status-active-bg) !important;
     color: var(--status-active-text) !important;
     border-color: var(--status-active-border);
     font-weight: 700;
+}
+
+/* Dark-mode safe Commission Type / Role Pills */
+.pill-spot {
+    background-color: var(--status-pending-bg) !important;
+    color: var(--status-pending-text) !important;
+    border: 1px solid var(--status-pending-border) !important;
+}
+
+.pill-regular {
+    background-color: var(--status-info-bg) !important;
+    color: var(--status-info-text) !important;
+    border: 1px solid var(--status-info-border) !important;
+}
+
+.pill-direct {
+    background-color: var(--status-active-bg) !important;
+    color: var(--status-active-text) !important;
+    border: 1px solid var(--status-active-border) !important;
+}
+
+.pill-override {
+    background-color: var(--status-purple-bg) !important;
+    color: var(--status-purple-text) !important;
+    border: 1px solid var(--status-purple-border) !important;
+}
+
+.pill-dd {
+    background-color: var(--color-copper-light) !important;
+    color: var(--color-copper-text) !important;
+    border: 1px solid var(--color-copper-border) !important;
+}
+
+.pill-neutral {
+    background-color: var(--status-neutral-bg) !important;
+    color: var(--status-neutral-text) !important;
+    border: 1px solid var(--status-neutral-border) !important;
 }
 
 /* Filter Bar Container */
@@ -2010,6 +2231,47 @@ code {
     padding: 2px 6px;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-xs);
+}
+
+/* ==========================================================================
+   FULLSCREEN CARD MODAL / OVERLAY SYSTEM
+   ========================================================================== */
+.card-fullscreen {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+    z-index: 99999 !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    overflow-y: auto !important;
+    background: var(--card-bg, #ffffff) !important;
+    padding: 1.5rem 2rem !important;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.35) !important;
+}
+
+.card-fullscreen .card-header {
+    border-radius: 0 !important;
+    position: sticky;
+    top: -1.5rem;
+    z-index: 20;
+    margin: -1.5rem -2rem 1.25rem -2rem;
+    padding: 1rem 2rem;
+    background: var(--card-bg, #ffffff) !important;
+    border-bottom: 1px solid var(--border-color) !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+html.dark .card-fullscreen {
+    background: var(--card-bg, #111a15) !important;
+}
+
+html.dark .card-fullscreen .card-header {
+    background: var(--card-bg, #111a15) !important;
+    border-bottom-color: var(--border-color, #23352b) !important;
 }
 
 /* ==========================================================================
@@ -2419,8 +2681,8 @@ code {
         display: inline-block !important;
     }
 
-    html.sidebar-collapsed #sidebar .tree-main-trunk,
-    body.sidebar-collapsed #sidebar .tree-main-trunk {
+    html.sidebar-collapsed #sidebar .tree-main-trunk.show,
+    body.sidebar-collapsed #sidebar .tree-main-trunk.show {
         display: block !important;
     }
 
@@ -2649,6 +2911,92 @@ html.dark .btn-light:hover {
 
 html.dark .btn-close {
     filter: invert(1) grayscale(100%) brightness(200%);
+}
+
+/* Tailwind v4 .collapse (visibility: collapse) compatibility fix for Bootstrap 5 collapse */
+.collapse {
+    visibility: visible !important;
+}
+
+/* Additional Dark Mode Coverage for Bootstrap Tables, Tabs, Accordions, and File Inputs */
+html.dark .table-light,
+html.dark .table-light > th,
+html.dark .table-light > td,
+html.dark thead.table-light th,
+html.dark tfoot.table-light td,
+html.dark .table-secondary,
+html.dark .table-secondary > th,
+html.dark .table-secondary > td {
+    background-color: var(--surface-subtle, #18241E) !important;
+    color: var(--text-secondary, #CBD5E1) !important;
+    border-color: var(--border-color, #1E2C24) !important;
+}
+
+html.dark .table-active,
+html.dark .table-active > th,
+html.dark .table-active > td {
+    background-color: var(--surface-elevated, #1F2E26) !important;
+    color: var(--text-heading, #F8FAFC) !important;
+}
+
+html.dark .bg-body,
+html.dark .bg-body-tertiary,
+html.dark .bg-body-secondary {
+    background-color: var(--surface-subtle, #18241E) !important;
+    color: var(--text-body, #E2E8F0) !important;
+}
+
+html.dark .nav-tabs {
+    border-bottom-color: var(--border-color, #1E2C24) !important;
+}
+
+html.dark .nav-tabs .nav-link {
+    color: var(--text-muted, #94A3B8);
+}
+
+html.dark .nav-tabs .nav-link:hover {
+    border-color: var(--border-color, #1E2C24);
+    color: var(--text-heading, #F8FAFC);
+}
+
+html.dark .nav-tabs .nav-link.active {
+    background-color: var(--card-bg, #111A15) !important;
+    border-color: var(--border-color, #1E2C24) var(--border-color, #1E2C24) var(--card-bg, #111A15) !important;
+    color: var(--color-accent, #34D399) !important;
+}
+
+html.dark .accordion-item {
+    background-color: var(--card-bg, #111A15) !important;
+    border-color: var(--border-color, #1E2C24) !important;
+    color: var(--text-body, #E2E8F0) !important;
+}
+
+html.dark .accordion-button {
+    background-color: var(--surface-subtle, #18241E) !important;
+    color: var(--text-heading, #F8FAFC) !important;
+}
+
+html.dark .accordion-button:not(.collapsed) {
+    background-color: var(--surface-elevated, #1F2E26) !important;
+    color: var(--color-accent, #34D399) !important;
+    box-shadow: inset 0 -1px 0 var(--border-color, #1E2C24) !important;
+}
+
+html.dark .btn-outline-secondary {
+    border-color: var(--border-strong, #31453A) !important;
+    color: var(--text-secondary, #CBD5E1) !important;
+}
+
+html.dark .btn-outline-secondary:hover {
+    background-color: var(--surface-elevated, #1F2E26) !important;
+    border-color: var(--color-accent, #34D399) !important;
+    color: var(--text-heading, #F8FAFC) !important;
+}
+
+html.dark .form-control::file-selector-button {
+    background-color: var(--surface-elevated, #1F2E26);
+    color: var(--text-heading, #F8FAFC);
+    border-color: var(--border-color, #1E2C24);
 }
 
 /* ==========================================================================

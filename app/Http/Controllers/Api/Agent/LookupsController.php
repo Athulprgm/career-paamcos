@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\Agent;
 use App\Models\AgentRank;
 use App\Models\Branch;
 use App\Models\DepositScheme;
+use App\Models\ShareAccount;
+use App\Models\ShareTransaction;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -62,6 +64,12 @@ class LookupsController extends BaseAgentApiController
             'branches' => $branches,
             'schemes' => $schemes,
             'ranks' => $ranks,
+            'share_config' => [
+                'share_value' => ShareAccount::SHARE_VALUE,
+                'min_agent_initial_shares' => ShareAccount::MIN_AGENT_INITIAL_SHARES,
+                'min_customer_initial_shares' => ShareAccount::MIN_CUSTOMER_INITIAL_SHARES,
+                'payment_modes' => ShareTransaction::PAYMENT_MODES,
+            ],
         ]);
     }
 }

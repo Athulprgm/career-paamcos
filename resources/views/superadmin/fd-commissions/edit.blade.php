@@ -107,7 +107,7 @@
                             </label>
                             <select id="scheme_type" name="scheme_type" class="form-select form-select-sm @error('scheme_type') is-invalid @enderror" required>
                                 @foreach($schemeTypes as $typeKey => $typeLabel)
-                                    <option value="{{ $typeKey }}" {{ old('scheme_type', $scheme->scheme_type) === $typeKey ? 'selected' : '' }}>
+                                    <option value="{{ $typeKey }}" {{ strtoupper((string) old('scheme_type', $scheme->scheme_type)) === strtoupper((string) $typeKey) ? 'selected' : '' }}>
                                         {{ $typeLabel }}
                                     </option>
                                 @endforeach
@@ -146,8 +146,18 @@
                         </div>
                     </div>
 
+                    <div class="mb-2 form-check form-switch">
+                        <input type="hidden" name="is_double" value="0">
+                        <input class="form-check-input" type="checkbox" role="switch" id="is_double" name="is_double" value="1"
+                               {{ (bool) old('is_double', $scheme->isDouble()) ? 'checked' : '' }}>
+                        <label class="form-check-label small fw-semibold text-dark" for="is_double">
+                            Double Feature Scheme <span class="text-muted fw-normal">(2&times; principal at maturity, 0% interest)</span>
+                        </label>
+                    </div>
+
                     @php
-                        $initBaseRate = (float) old('interest_rate', $scheme->interest_rate ?? 0);
+                        $initIsDouble = (bool) old('is_double', $scheme->isDouble());
+                        $initBaseRate = $initIsDouble ? 0.00 : (float) old('interest_rate', $scheme->interest_rate ?? 0);
                         $initSeniorExtra = (float) old('senior_citizen_extra_rate', $scheme->senior_citizen_extra_rate ?? 0);
                         $initSeniorTotal = $initBaseRate + $initSeniorExtra;
                     @endphp
@@ -156,7 +166,7 @@
                             <i class="bi bi-person-heart text-primary me-1"></i>Senior Citizen Effective Rate:
                         </span>
                         <span class="fw-bold font-monospace text-primary" id="seniorTotalRatePreview">
-                            @if($scheme->isDouble() && $initBaseRate <= 0)
+                            @if($initIsDouble && $initBaseRate <= 0)
                                 Double (2x) at Maturity
                             @else
                                 {{ number_format($initSeniorTotal, 2) }}% p.a.
@@ -188,15 +198,46 @@
                         </div>
 
                         <div class="col-sm-6">
+                            <label for="payment_frequency" class="form-label small fw-semibold text-dark mb-1">
+                                Payment Freq <span class="text-danger">*</span>
+                            </label>
+                            <select id="payment_frequency" name="payment_frequency" class="form-select form-select-sm @error('payment_frequency') is-invalid @enderror" required>
+                                @foreach($paymentFrequencies as $freqKey => $freqLabel)
+                                    <option value="{{ $freqKey }}" {{ strtolower((string) old('payment_frequency', $scheme->getPaymentFrequency()->value)) === strtolower((string) $freqKey) ? 'selected' : '' }}>
+                                        {{ $freqLabel }}
+                                    </option>
+                                @endforeach
+                            </select>
+                            @error('payment_frequency')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                        </div>
+
+                        <div class="col-sm-6">
                             <label for="collection_frequency" class="form-label small fw-semibold text-dark mb-1">Collection</label>
                             <select id="collection_frequency" name="collection_frequency" class="form-select form-select-sm @error('collection_frequency') is-invalid @enderror">
                                 @foreach($collectionFrequencies as $freqKey => $freqLabel)
-                                    <option value="{{ $freqKey }}" {{ old('collection_frequency', $scheme->collection_frequency) === $freqKey ? 'selected' : '' }}>
+                                    <option value="{{ $freqKey }}" {{ strtoupper((string) old('collection_frequency', $scheme->getEffectiveCollectionFrequency())) === strtoupper((string) $freqKey) ? 'selected' : '' }}>
                                         {{ $freqLabel }}
                                     </option>
                                 @endforeach
                             </select>
                             @error('collection_frequency')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                        </div>
+
+                        <div class="col-sm-6">
+                            <label for="commission_payout_frequency" class="form-label small fw-semibold text-dark mb-1">
+                                Commission Payout <span class="badge bg-light text-success border ms-1">Agent</span>
+                            </label>
+                            <select id="commission_payout_frequency" name="commission_payout_frequency" class="form-select form-select-sm @error('commission_payout_frequency') is-invalid @enderror">
+                                @foreach($commissionPayoutFrequencies as $cpKey => $cpLabel)
+                                    <option value="{{ $cpKey }}" {{ strtolower((string) old('commission_payout_frequency', $scheme->getCommissionPayoutFrequency()->value)) === strtolower((string) $cpKey) ? 'selected' : '' }}>
+                                        {{ $cpLabel }}
+                                    </option>
+                                @endforeach
+                            </select>
+                            @error('commission_payout_frequency')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                            <div class="text-muted mt-1" id="commissionPayoutHint" style="font-size: 0.7rem;">
+                                Controls how agent commissions are paid (One Time, Yearly, Monthly, etc.).
+                            </div>
                         </div>
                     </div>
 
@@ -205,7 +246,7 @@
                             <label for="min_amount" class="form-label small fw-semibold text-dark mb-1">Min Deposit</label>
                             <div class="input-group input-group-sm">
                                 <span class="input-group-text bg-light text-muted">₹</span>
-                                <input type="number" step="100" min="0" id="min_amount" name="min_amount"
+                                <input type="number" step="0.01" min="0" id="min_amount" name="min_amount"
                                        class="form-control form-control-sm @error('min_amount') is-invalid @enderror"
                                        value="{{ old('min_amount', $scheme->min_amount) }}">
                             </div>
@@ -216,7 +257,7 @@
                             <label for="max_amount" class="form-label small fw-semibold text-dark mb-1">Max Deposit</label>
                             <div class="input-group input-group-sm">
                                 <span class="input-group-text bg-light text-muted">₹</span>
-                                <input type="number" step="100" min="0" id="max_amount" name="max_amount"
+                                <input type="number" step="0.01" min="0" id="max_amount" name="max_amount"
                                        class="form-control form-control-sm @error('max_amount') is-invalid @enderror"
                                        value="{{ old('max_amount', $scheme->max_amount) }}" placeholder="Optional">
                             </div>
@@ -229,7 +270,7 @@
                             <label for="interest_payout_frequency" class="form-label small fw-semibold text-dark mb-1">Interest Payout</label>
                             <select name="interest_payout_frequency" id="interest_payout_frequency" class="form-select form-select-sm @error('interest_payout_frequency') is-invalid @enderror">
                                 @foreach($payoutFrequencies as $payoutKey => $payoutLabel)
-                                    <option value="{{ $payoutKey }}" {{ old('interest_payout_frequency', $scheme->interest_payout_frequency ?? 'AT_MATURITY') === $payoutKey ? 'selected' : '' }}>
+                                    <option value="{{ $payoutKey }}" {{ strtoupper((string) old('interest_payout_frequency', $scheme->interest_payout_frequency ?? 'AT_MATURITY')) === strtoupper((string) $payoutKey) ? 'selected' : '' }}>
                                         {{ $payoutLabel }}
                                     </option>
                                 @endforeach
@@ -240,8 +281,8 @@
                         <div class="col-sm-6">
                             <label for="status" class="form-label small fw-semibold text-dark mb-1">Status <span class="text-danger">*</span></label>
                             <select name="status" id="status" class="form-select form-select-sm @error('status') is-invalid @enderror">
-                                <option value="ACTIVE" {{ old('status', $scheme->status) === 'ACTIVE' ? 'selected' : '' }}>Active</option>
-                                <option value="INACTIVE" {{ old('status', $scheme->status) === 'INACTIVE' ? 'selected' : '' }}>Inactive</option>
+                                <option value="ACTIVE" {{ strtoupper((string) old('status', $scheme->status)) === 'ACTIVE' ? 'selected' : '' }}>Active</option>
+                                <option value="INACTIVE" {{ strtoupper((string) old('status', $scheme->status)) === 'INACTIVE' ? 'selected' : '' }}>Inactive</option>
                             </select>
                             @error('status')<div class="invalid-feedback">{{ $message }}</div>@enderror
                         </div>
@@ -290,49 +331,82 @@
 
         <!-- Rank-wise Commission Configuration -->
         <div class="col-lg-7">
-            @if(count($activeYears) > 1)
+            @php
+                $tabYears = $activeYears;
+                if (old('years_data')) {
+                    $decodedOldYears = json_decode((string) old('years_data'), true);
+                    if (is_array($decodedOldYears) && ! empty($decodedOldYears)) {
+                        $tabYears = array_values(array_unique(array_map('intval', array_keys($decodedOldYears))));
+                        sort($tabYears, SORT_NUMERIC);
+                    }
+                }
+                $selectedPayoutYear = (int) old('payout_year', count($tabYears) > 1 ? ($tabYears[0] ?? 1) : max(1, $scheme->getTenureInYears()));
+                if (! in_array($selectedPayoutYear, $tabYears, true)) {
+                    $selectedPayoutYear = (int) ($tabYears[0] ?? 1);
+                }
+            @endphp
             <div class="card fd-form-card mb-3" id="yearSelectionCard">
-                <div class="card-header d-flex justify-content-between align-items-center py-2 px-3">
+                <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2 py-2 px-3">
                     <div>
                         <span class="fw-semibold small">Payout Year Multi-Tier Commission</span>
+                        <span class="badge bg-dark-subtle text-dark ms-1" id="badgeYearCount">{{ count($tabYears) }} {{ count($tabYears) === 1 ? 'Year' : 'Years' }}</span>
                         <div style="font-size:0.75rem;color:var(--text-muted);font-weight:400;">
                             Configure commission percentages per payout year
                         </div>
                     </div>
-                    <button type="button" class="btn btn-outline-dark btn-sm py-1 px-2" id="btnAddYear" style="font-size:0.75rem;">
-                        <i class="bi bi-plus me-1"></i>Add Year
-                    </button>
+                    <div class="d-flex flex-wrap align-items-center gap-1">
+                        <button type="button" class="btn btn-outline-secondary btn-sm py-1 px-2" id="btnSyncYearsFromTenure" style="font-size:0.75rem;" title="Match Year 1..N tabs to Deposit Tenure">
+                            <i class="bi bi-arrow-repeat me-1"></i>Sync Tenure
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm py-1 px-2" id="btnCopyYear1ToAll" style="font-size:0.75rem;" title="Copy Year 1 regular rates into all configured years">
+                            <i class="bi bi-files me-1"></i>Copy Yr 1
+                        </button>
+                        <button type="button" class="btn btn-outline-dark btn-sm py-1 px-2" id="btnAddYear" style="font-size:0.75rem;">
+                            <i class="bi bi-plus-lg me-1"></i>Add Year
+                        </button>
+                    </div>
                 </div>
                 <div class="card-body py-2 px-3">
-                    <ul class="nav nav-pills gap-1" id="yearTabList">
-                        @foreach($activeYears as $yr)
-                            <li class="nav-item">
-                                <button type="button" class="nav-link btn btn-sm py-1 px-3 {{ $loop->first ? 'active' : '' }}" data-year="{{ $yr }}">
-                                    Year {{ $yr }}
-                                </button>
+                    <ul class="nav nav-pills gap-1 flex-wrap" id="yearTabList">
+                        @foreach($tabYears as $yr)
+                            <li class="nav-item d-inline-flex align-items-center" data-year-item="{{ $yr }}">
+                                <div class="btn-group btn-group-sm">
+                                    <button type="button" class="nav-link btn btn-sm py-1 px-3 {{ (int) $yr === $selectedPayoutYear ? 'active' : '' }}" data-year="{{ $yr }}">
+                                        Year {{ $yr }}
+                                    </button>
+                                    @if((int) $yr > 1)
+                                        <button type="button" class="btn btn-sm btn-outline-secondary py-1 px-1 btn-remove-year" data-remove-year="{{ $yr }}" title="Remove Year {{ $yr }}">
+                                            &times;
+                                        </button>
+                                    @endif
+                                </div>
                             </li>
                         @endforeach
                     </ul>
                 </div>
             </div>
-            @endif
 
-            <div class="card fd-form-card mb-3">
-                <div class="card-header d-flex justify-content-between align-items-center">
+            <div class="card fd-form-card mb-3" id="rankCommissionCard">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <div>
                         <div class="d-flex align-items-center gap-2">
                             <span>Rank-wise Commission Configuration</span>
                             <span class="badge bg-light text-secondary border" id="badgeEditingYear">
-                                Year {{ count($activeYears) > 1 ? $activeYears[0] : max(1, $scheme->getTenureInYears()) }}
+                                Year {{ $selectedPayoutYear }}
                             </span>
                         </div>
                         <div style="font-size:0.75rem;color:var(--text-muted);font-weight:400;">
                             Configure percentages for {{ $scheme->name }}
                         </div>
                     </div>
-                    <div class="btn-group btn-group-sm">
-                        <button type="button" class="btn btn-outline-dark btn-sm" id="btnSelectAll">All</button>
-                        <button type="button" class="btn btn-outline-dark btn-sm" id="btnDeselectAll">None</button>
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button" class="btn btn-outline-dark btn-sm btn-card-fullscreen" onclick="toggleCardFullscreen('rankCommissionCard')" title="Toggle Full Screen view">
+                            <i class="bi bi-arrows-fullscreen me-1"></i> Full Screen
+                        </button>
+                        <div class="btn-group btn-group-sm">
+                            <button type="button" class="btn btn-outline-dark btn-sm" id="btnSelectAll">All</button>
+                            <button type="button" class="btn btn-outline-dark btn-sm" id="btnDeselectAll">None</button>
+                        </div>
                     </div>
                 </div>
 
@@ -341,23 +415,49 @@
                         <table class="table mb-0 align-middle">
                             <thead>
                                 <tr>
-                                    <th style="width: 48px;" class="text-center">Active</th>
+                                    <th style="width: 44px;" class="text-center">Active</th>
                                     <th>Agent Rank</th>
-                                    <th style="width: 70px;" class="text-center">Level</th>
-                                    <th style="width: 150px;" class="text-end pe-3">Commission %</th>
+                                    <th style="width: 65px;" class="text-center">Level</th>
+                                    <th style="width: 120px;" class="text-end">
+                                        <span class="d-inline-flex align-items-center gap-1 text-primary">
+                                            <i class="bi bi-lightning-charge-fill"></i> Spot % <small class="text-muted">(Yr 1)</small>
+                                        </span>
+                                    </th>
+                                    <th style="width: 120px;" class="text-end pe-3">Regular %</th>
                                 </tr>
                             </thead>
                             <tbody id="rankCommissionTableBody">
                                 @forelse($ranks as $index => $rank)
                                     @php
+                                        $primaryEditYear = (int) ($activeYears[0] ?? max(1, $scheme->getTenureInYears()));
                                         $savedRule = $existingRankCommissions->get($rank->id);
-                                        $defaultEligible = $savedRule ? (bool)$savedRule->is_eligible : false;
+                                        $defaultEligible = $savedRule ? (bool) $savedRule->is_eligible : false;
                                         $defaultPct = $savedRule && $savedRule->commission_percentage !== null
                                             ? number_format((float) $savedRule->commission_percentage, 2, '.', '')
                                             : '';
 
+                                        $firstYearDynRules = isset($schemeRulesByYear[1]) ? collect($schemeRulesByYear[1]) : collect();
+                                        $primaryYearDynRules = isset($schemeRulesByYear[$primaryEditYear]) ? collect($schemeRulesByYear[$primaryEditYear]) : collect();
+
+                                        $savedSpotRule = $firstYearDynRules->firstWhere('rank_id', $rank->id)
+                                            ?? $primaryYearDynRules->firstWhere('rank_id', $rank->id);
+                                        $savedRegRule = $primaryYearDynRules->firstWhere('rank_id', $rank->id)
+                                            ?? $firstYearDynRules->firstWhere('rank_id', $rank->id);
+
+                                        if (! $savedRule && $savedRegRule) {
+                                            $defaultEligible = (bool) ($savedRegRule['is_eligible'] ?? false);
+                                        }
+
+                                        $defaultSpotPct = $savedSpotRule && isset($savedSpotRule['spot_commission_rate']) && $savedSpotRule['spot_commission_rate'] !== null
+                                            ? number_format((float) $savedSpotRule['spot_commission_rate'], 2, '.', '')
+                                            : '';
+                                        $defaultRegPct = $savedRegRule && isset($savedRegRule['regular_commission_rate']) && $savedRegRule['regular_commission_rate'] !== null
+                                            ? number_format((float) $savedRegRule['regular_commission_rate'], 2, '.', '')
+                                            : $defaultPct;
+
                                         $isEligible = old("ranks.{$index}.is_eligible", $defaultEligible);
-                                        $commissionPct = old("ranks.{$index}.commission_percentage", $defaultPct);
+                                        $commissionPct = old("ranks.{$index}.commission_percentage", $defaultRegPct);
+                                        $spotPct = old("ranks.{$index}.spot_commission_rate", $defaultSpotPct);
                                     @endphp
                                     <tr class="rank-row {{ $isEligible ? '' : 'text-muted bg-light' }}" id="row-rank-{{ $rank->id }}">
                                         <td class="text-center">
@@ -371,9 +471,20 @@
                                                    {{ $isEligible ? 'checked' : '' }}>
                                         </td>
                                         <td>
-                                            <label for="toggle-{{ $rank->id }}" class="mb-0 fw-medium text-dark user-select-none d-block" style="cursor: pointer;">
-                                                {{ $rank->name }}
-                                            </label>
+                                            <div class="d-flex align-items-center gap-1 flex-wrap">
+                                                <label for="toggle-{{ $rank->id }}" class="mb-0 fw-medium text-dark user-select-none" style="cursor: pointer;">
+                                                    {{ $rank->name }}
+                                                </label>
+                                                @if((int)($rank->level ?? 0) === 12 || strtoupper((string)$rank->code) === 'DEPUTY_DIRECTOR')
+                                                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle font-monospace" style="font-size:0.65rem;">
+                                                        <i class="bi bi-crown me-1"></i>Apex / Super Admin
+                                                    </span>
+                                                @elseif((int)($rank->level ?? 0) === 1 || strtoupper((string)$rank->code) === 'FACILITATOR')
+                                                    <span class="badge bg-light text-secondary border font-monospace" style="font-size:0.65rem;">
+                                                        Direct Agent
+                                                    </span>
+                                                @endif
+                                            </div>
                                             <span class="text-muted small font-monospace">{{ $rank->code ?? '' }}</span>
                                         </td>
                                         <td class="text-center">
@@ -381,8 +492,27 @@
                                                 L{{ $rank->level ?? ($rank->sort_order ?? $index + 1) }}
                                             </span>
                                         </td>
+                                        <td class="text-end">
+                                            <div class="input-group input-group-sm ms-auto" style="max-width: 110px;">
+                                                <input type="number"
+                                                       step="0.01"
+                                                       min="0"
+                                                       max="100"
+                                                       name="ranks[{{ $index }}][spot_commission_rate]"
+                                                       id="spot-{{ $rank->id }}"
+                                                       class="form-control form-control-sm text-end rank-spot-input @error("ranks.{$index}.spot_commission_rate") is-invalid @enderror"
+                                                       value="{{ $spotPct }}"
+                                                       placeholder="0.00"
+                                                       data-rank-id="{{ $rank->id }}"
+                                                       {{ $isEligible ? '' : 'disabled' }}>
+                                                <span class="input-group-text bg-light text-muted">%</span>
+                                            </div>
+                                            @error("ranks.{$index}.spot_commission_rate")
+                                                <div class="text-danger small mt-1">{{ $message }}</div>
+                                            @enderror
+                                        </td>
                                         <td class="text-end pe-3">
-                                            <div class="input-group input-group-sm ms-auto" style="max-width: 130px;">
+                                            <div class="input-group input-group-sm ms-auto" style="max-width: 110px;">
                                                 <input type="number"
                                                        step="0.01"
                                                        min="0"
@@ -403,7 +533,7 @@
                                     </tr>
                                 @empty
                                     <tr>
-                                        <td colspan="4" class="text-center py-4 text-muted small">
+                                        <td colspan="5" class="text-center py-4 text-muted small">
                                             No agent ranks found in system.
                                         </td>
                                     </tr>
@@ -414,9 +544,15 @@
                 </div>
 
                 <!-- Total Commission Summary Bar -->
+                @error('ranks')
+                    <div class="alert alert-danger rounded-0 border-0 border-top mb-0 py-2 px-3 small">
+                        <i class="bi bi-exclamation-triangle me-1"></i> {{ $message }}
+                    </div>
+                @enderror
                 <div class="card-footer bg-transparent border-top py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
                     <div class="small text-muted">
                         <span id="lblEligibleCount" class="fw-semibold text-dark">0</span> of {{ count($ranks) }} ranks eligible
+                        &middot; Spot Yr 1 Total: <span id="lblTotalSpotCommission" class="fw-semibold text-dark font-monospace">0.00%</span>
                     </div>
                     <div class="d-flex align-items-center gap-2">
                         <span class="small fw-semibold text-muted text-uppercase">Total Commission:</span>
@@ -445,35 +581,131 @@ document.addEventListener('DOMContentLoaded', function () {
     const editForm = document.getElementById('fdSchemeEditForm');
     const eligibleToggles = document.querySelectorAll('.rank-eligible-toggle');
     const commissionInputs = document.querySelectorAll('.rank-commission-input');
+    const spotInputs = document.querySelectorAll('.rank-spot-input');
     const badgeTotal = document.getElementById('badgeTotalCommission');
     const lblCount = document.getElementById('lblEligibleCount');
+    const lblTotalSpotCommission = document.getElementById('lblTotalSpotCommission');
+    const commissionPayoutSelect = document.getElementById('commission_payout_frequency');
+    const commissionPayoutHint = document.getElementById('commissionPayoutHint');
     const btnSelectAll = document.getElementById('btnSelectAll');
     const btnDeselectAll = document.getElementById('btnDeselectAll');
     const payoutYearInput = document.getElementById('payoutYearInput');
     const yearsDataInput = document.getElementById('yearsDataInput');
     const yearTabList = document.getElementById('yearTabList');
     const btnAddYear = document.getElementById('btnAddYear');
+    const btnSyncYearsFromTenure = document.getElementById('btnSyncYearsFromTenure');
+    const btnCopyYear1ToAll = document.getElementById('btnCopyYear1ToAll');
+    const badgeYearCount = document.getElementById('badgeYearCount');
     const badgeEditingYear = document.getElementById('badgeEditingYear');
     const tenureInput = document.getElementById('tenure');
     const tenureUnitSelect = document.getElementById('tenure_unit');
     const interestRateInput = document.getElementById('interest_rate');
     const seniorExtraInput = document.getElementById('senior_citizen_extra_rate');
     const seniorTotalPreview = document.getElementById('seniorTotalRatePreview');
-    const isDoubleScheme = {{ $scheme->isDouble() ? 'true' : 'false' }};
+    const isDoubleCheckbox = document.getElementById('is_double');
     const btnAutoGenCode = document.getElementById('btnAutoGenCode');
     const nameInput = document.getElementById('name');
     const codeInput = document.getElementById('code');
     const typeSelect = document.getElementById('scheme_type');
+    const paymentFreqSelect = document.getElementById('payment_frequency');
+    const collectionFreqSelect = document.getElementById('collection_frequency');
+    const interestPayoutSelect = document.getElementById('interest_payout_frequency');
+    const depositTypesConfig = @json($depositTypesConfig ?? []);
 
-    const hasMultiYear = {{ count($activeYears) > 1 ? 'true' : 'false' }};
+    let hasMultiYear = {{ count($tabYears) > 1 ? 'true' : 'false' }};
     const yearsState = @json($rankCommissionsByYear);
-    let currentYear = {{ (int) ($activeYears[0] ?? max(1, $scheme->getTenureInYears())) }};
+    const schemeRulesState = @json($schemeRulesByYear);
+    Object.keys(schemeRulesState).forEach(function (yr) {
+        const rules = schemeRulesState[yr] || [];
+        if (!yearsState[yr] || !yearsState[yr].length) {
+            yearsState[yr] = rules.map(function (r) {
+                return {
+                    rank_id: r.rank_id,
+                    eligible: Boolean(r.is_eligible),
+                    pct: r.regular_commission_rate !== null && r.regular_commission_rate !== undefined
+                        ? Number(r.regular_commission_rate).toFixed(2)
+                        : '',
+                    spot_commission_rate: r.spot_commission_rate !== null && r.spot_commission_rate !== undefined
+                        ? Number(r.spot_commission_rate).toFixed(2)
+                        : '0.00'
+                };
+            });
+            return;
+        }
+        const rMap = {};
+        rules.forEach(function (r) { rMap[r.rank_id] = r; });
+        const seenRankIds = new Set();
+        yearsState[yr].forEach(function (entry) {
+            seenRankIds.add(String(entry.rank_id));
+            const dynRule = rMap[entry.rank_id];
+            if (!dynRule) return;
+            if (dynRule.spot_commission_rate !== undefined && dynRule.spot_commission_rate !== null) {
+                entry.spot_commission_rate = Number(dynRule.spot_commission_rate).toFixed(2);
+            }
+            if (dynRule.regular_commission_rate !== undefined && dynRule.regular_commission_rate !== null) {
+                const regFormatted = Number(dynRule.regular_commission_rate).toFixed(2);
+                entry.pct = regFormatted;
+                entry.commission_percentage = regFormatted;
+            }
+        });
+        rules.forEach(function (r) {
+            if (seenRankIds.has(String(r.rank_id))) return;
+            yearsState[yr].push({
+                rank_id: r.rank_id,
+                eligible: Boolean(r.is_eligible),
+                pct: r.regular_commission_rate !== null && r.regular_commission_rate !== undefined
+                    ? Number(r.regular_commission_rate).toFixed(2)
+                    : '',
+                spot_commission_rate: r.spot_commission_rate !== null && r.spot_commission_rate !== undefined
+                    ? Number(r.spot_commission_rate).toFixed(2)
+                    : '0.00'
+            });
+        });
+    });
+    if (yearsDataInput && yearsDataInput.value) {
+        try {
+            const oldParsed = JSON.parse(yearsDataInput.value);
+            if (oldParsed && typeof oldParsed === 'object' && !Array.isArray(oldParsed) && Object.keys(oldParsed).length > 0) {
+                Object.keys(yearsState).forEach(function (yr) {
+                    if (!Object.prototype.hasOwnProperty.call(oldParsed, yr)) {
+                        delete yearsState[yr];
+                    }
+                });
+                Object.keys(oldParsed).forEach(function (yr) {
+                    yearsState[String(yr)] = oldParsed[yr];
+                });
+            }
+        } catch (e) {
+            // Keep server-hydrated yearsState on parse fallback
+        }
+    }
+    let currentYear = {{ (int) $selectedPayoutYear }};
+
+    function syncDoubleInterestState() {
+        const isDbl = Boolean(isDoubleCheckbox && isDoubleCheckbox.checked);
+        if (interestRateInput) {
+            if (isDbl) {
+                if ((parseFloat(interestRateInput.value || 0) || 0) > 0) {
+                    interestRateInput.dataset.prevRate = interestRateInput.value;
+                }
+                interestRateInput.value = '0.00';
+                interestRateInput.readOnly = true;
+            } else {
+                interestRateInput.readOnly = false;
+                if ((parseFloat(interestRateInput.value || 0) || 0) === 0 && interestRateInput.dataset.prevRate) {
+                    interestRateInput.value = interestRateInput.dataset.prevRate;
+                }
+            }
+        }
+        updateSeniorRatePreview();
+    }
 
     function updateSeniorRatePreview() {
         if (!seniorTotalPreview) return;
+        const isDbl = Boolean(isDoubleCheckbox && isDoubleCheckbox.checked);
         const base = parseFloat(interestRateInput ? interestRateInput.value : 0) || 0;
         const extra = parseFloat(seniorExtraInput ? seniorExtraInput.value : 0) || 0;
-        if (isDoubleScheme && base <= 0) {
+        if (isDbl && base <= 0) {
             seniorTotalPreview.textContent = 'Double (2x) at Maturity';
             return;
         }
@@ -482,40 +714,159 @@ document.addEventListener('DOMContentLoaded', function () {
             + base.toFixed(2) + '% + ' + extra.toFixed(2) + '%)</span>';
     }
 
+    function updateCommissionPayoutHint() {
+        if (!commissionPayoutSelect || !commissionPayoutHint) return;
+        const hints = {
+            'one_time': 'One lump-sum payout generated when the deposit is registered/activated.',
+            'yearly': 'Annual payout scheduled for each configured tenure year.',
+            'half_yearly': 'Each configured payout year is split into 2 half-yearly installments.',
+            'quarterly': 'Each configured payout year is split into 4 quarterly installments.',
+            'monthly': 'Each configured payout year is split into 12 monthly installments.',
+            'weekly': 'Paid weekly across the deposit collection cycle.',
+            'daily': 'Paid daily / per collection across the deposit cycle.'
+        };
+        commissionPayoutHint.textContent = hints[commissionPayoutSelect.value] || 'Controls how agent commissions are paid.';
+    }
+
+    function getTenureInYears() {
+        const ten = Math.max(1, parseInt(tenureInput ? tenureInput.value : 1, 10) || 1);
+        const unit = ((tenureUnitSelect ? tenureUnitSelect.value : 'MONTHS') || 'MONTHS').toUpperCase();
+        if (unit === 'YEARS') return Math.min(50, ten);
+        if (unit === 'MONTHS') return Math.min(50, Math.max(1, Math.floor(ten / 12)));
+        if (unit === 'DAYS') return Math.min(50, Math.max(1, Math.floor(ten / 365)));
+        return 1;
+    }
+
+    function getYearTotal(yr) {
+        const yrNum = parseInt(yr, 10) || 1;
+        const rows = yearsState[String(yr)] || [];
+        let sum = 0;
+        rows.forEach(function (r) {
+            const isEligible = (r.eligible !== undefined) ? Boolean(r.eligible) : Boolean(r.is_eligible);
+            if (isEligible) {
+                const reg = parseFloat(r.pct !== undefined ? r.pct : r.commission_percentage) || 0;
+                const spot = (yrNum === 1) ? (parseFloat(r.spot_commission_rate) || 0) : 0;
+                sum += (reg > 0 ? reg : (yrNum === 1 ? spot : 0));
+            }
+        });
+        return sum;
+    }
+
+    function updateYearTabLabels() {
+        if (!yearTabList) return;
+        yearTabList.querySelectorAll('[data-year]').forEach(function (btn) {
+            const y = btn.getAttribute('data-year');
+            const total = getYearTotal(y);
+            btn.textContent = 'Year ' + y + ' (' + total.toFixed(2) + '%)';
+        });
+    }
+
+    function updateYearCountBadge() {
+        const count = Object.keys(yearsState).length || 1;
+        if (badgeYearCount) {
+            badgeYearCount.textContent = count + (count === 1 ? ' Year' : ' Years');
+        }
+    }
+
+    function makeBlankYearRows(templateRows) {
+        const tMap = {};
+        if (Array.isArray(templateRows)) {
+            templateRows.forEach(function (r) {
+                tMap[String(r.rank_id)] = r;
+            });
+        }
+        const rows = [];
+        eligibleToggles.forEach(function (toggle) {
+            const rankId = parseInt(toggle.getAttribute('data-rank-id'), 10);
+            const tmpl = tMap[String(rankId)];
+            const rawPct = tmpl ? (tmpl.pct !== undefined ? tmpl.pct : tmpl.commission_percentage) : '';
+            const rawSpot = tmpl ? (tmpl.spot_commission_rate !== undefined ? tmpl.spot_commission_rate : tmpl.spot_pct) : '';
+            const numReg = parseFloat(rawPct) || 0;
+            const numSpot = parseFloat(rawSpot) || 0;
+            const effectivePct = numReg > 0 ? numReg : numSpot;
+            const rawEligible = tmpl ? (tmpl.eligible !== undefined ? tmpl.eligible : tmpl.is_eligible) : true;
+            rows.push({
+                rank_id: rankId,
+                eligible: Boolean(rawEligible),
+                pct: effectivePct > 0
+                    ? effectivePct.toFixed(2)
+                    : ((numReg === 0 && (rawPct === '0' || rawPct === '0.00')) ? '0.00' : ''),
+                spot_commission_rate: '0.00'
+            });
+        });
+        return rows;
+    }
+
+    function createYearTabElement(yrNum) {
+        const li = document.createElement('li');
+        li.className = 'nav-item d-inline-flex align-items-center';
+        li.setAttribute('data-year-item', String(yrNum));
+        const grp = document.createElement('div');
+        grp.className = 'btn-group btn-group-sm';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nav-link btn btn-sm py-1 px-3' + (yrNum === currentYear ? ' active' : '');
+        btn.setAttribute('data-year', String(yrNum));
+        btn.textContent = 'Year ' + yrNum + ' (' + getYearTotal(yrNum).toFixed(2) + '%)';
+        grp.appendChild(btn);
+        if (yrNum > 1) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn btn-sm btn-outline-secondary py-1 px-1 btn-remove-year';
+            delBtn.setAttribute('data-remove-year', String(yrNum));
+            delBtn.title = 'Remove Year ' + yrNum;
+            delBtn.innerHTML = '&times;';
+            grp.appendChild(delBtn);
+        }
+        li.appendChild(grp);
+        return li;
+    }
+
     function updatePayoutYear() {
-        if (hasMultiYear) {
+        if (hasMultiYear || Object.keys(yearsState).length > 1) {
             if (payoutYearInput) payoutYearInput.value = currentYear;
             if (badgeEditingYear) badgeEditingYear.textContent = 'Year ' + currentYear;
+            updateYearCountBadge();
             return;
         }
-        const ten = Math.max(1, parseInt(tenureInput ? tenureInput.value : 1) || 1);
-        const unit = ((tenureUnitSelect ? tenureUnitSelect.value : 'MONTHS') || 'MONTHS').toUpperCase();
-        let tenureInYears = 1;
-        if (unit === 'YEARS') tenureInYears = ten;
-        else if (unit === 'MONTHS') tenureInYears = Math.max(1, Math.floor(ten / 12));
-        else if (unit === 'DAYS') tenureInYears = Math.max(1, Math.floor(ten / 365));
+        const tenureInYears = getTenureInYears();
         if (payoutYearInput) payoutYearInput.value = tenureInYears;
-        if (badgeEditingYear) badgeEditingYear.textContent = 'Year ' + tenureInYears;
+        if (badgeEditingYear) badgeEditingYear.textContent = 'Year ' + currentYear;
+        updateYearCountBadge();
     }
 
     function saveCurrentYearToState() {
-        if (!hasMultiYear) return;
+        const prevMap = {};
+        (yearsState[String(currentYear)] || []).forEach(function (entry) {
+            prevMap[String(entry.rank_id)] = entry;
+        });
         const rows = [];
         eligibleToggles.forEach(function (toggle) {
             const rankId = parseInt(toggle.getAttribute('data-rank-id'), 10);
             const input = document.getElementById('pct-' + rankId);
+            const spotInput = document.getElementById('spot-' + rankId);
             const isEligible = toggle.checked;
             const pct = isEligible ? (parseFloat(input ? input.value : 0) || 0) : 0;
+            const prevEntry = prevMap[String(rankId)] || {};
+            const spotPct = currentYear === 1
+                ? ((isEligible && spotInput) ? (parseFloat(spotInput.value || 0) || 0) : 0)
+                : (parseFloat(prevEntry.spot_commission_rate || 0) || 0);
             rows.push({
                 rank_id: rankId,
                 eligible: isEligible,
-                pct: pct.toFixed(2)
+                pct: pct.toFixed(2),
+                spot_commission_rate: spotPct.toFixed(2)
             });
         });
         yearsState[String(currentYear)] = rows;
         if (yearsDataInput) {
-            yearsDataInput.value = JSON.stringify(yearsState);
+            if (hasMultiYear || Object.keys(yearsState).length > 1) {
+                yearsDataInput.value = JSON.stringify(yearsState);
+            } else {
+                yearsDataInput.value = '';
+            }
         }
+        updateYearCountBadge();
     }
 
     function loadYearFromState(yr) {
@@ -529,6 +880,7 @@ document.addEventListener('DOMContentLoaded', function () {
         eligibleToggles.forEach(function (toggle) {
             const rid = toggle.getAttribute('data-rank-id');
             const input = document.getElementById('pct-' + rid);
+            const spotInput = document.getElementById('spot-' + rid);
             const entry = map[String(rid)];
             if (entry) {
                 toggle.checked = Boolean(entry.eligible ?? entry.is_eligible);
@@ -536,9 +888,18 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (input) {
                     input.value = (val !== null && val !== undefined && val !== '') ? parseFloat(val).toFixed(2) : '';
                 }
+                const sval = entry.spot_commission_rate;
+                if (spotInput) {
+                    if (currentYear === 1) {
+                        spotInput.value = (sval !== null && sval !== undefined && sval !== '') ? parseFloat(sval).toFixed(2) : '';
+                    } else {
+                        spotInput.value = '';
+                    }
+                }
             } else {
                 toggle.checked = false;
                 if (input) input.value = '';
+                if (spotInput) spotInput.value = '';
             }
         });
 
@@ -553,20 +914,39 @@ document.addEventListener('DOMContentLoaded', function () {
 
     /* ═══════════ Commission total ════════════════════════════════════ */
     function calculateTotal() {
-        let total = 0.00;
+        let regTotal = 0.00;
+        let effectiveTotal = 0.00;
+        let spotTotal = 0.00;
         let count = 0;
+        const isYr1 = !hasMultiYear || currentYear === 1;
 
         eligibleToggles.forEach(function (toggle) {
             const rankId = toggle.getAttribute('data-rank-id');
             const input = document.getElementById('pct-' + rankId);
+            const spotInput = document.getElementById('spot-' + rankId);
             const row = document.getElementById('row-rank-' + rankId);
 
             if (toggle.checked) {
                 count++;
+                let regVal = 0.00;
+                let spotVal = 0.00;
                 if (input) {
                     input.removeAttribute('disabled');
-                    total += (parseFloat(input.value) || 0);
+                    regVal = parseFloat(input.value) || 0;
+                    regTotal += regVal;
                 }
+                if (spotInput) {
+                    if (hasMultiYear && currentYear > 1) {
+                        spotInput.setAttribute('disabled', 'disabled');
+                        spotInput.placeholder = 'Yr 1 only';
+                    } else {
+                        spotInput.removeAttribute('disabled');
+                        spotInput.placeholder = '0.00';
+                        spotVal = parseFloat(spotInput.value) || 0;
+                        spotTotal += spotVal;
+                    }
+                }
+                effectiveTotal += (regVal > 0 ? regVal : (isYr1 ? spotVal : 0));
                 if (row) {
                     row.classList.remove('text-muted', 'bg-light');
                 }
@@ -574,24 +954,48 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (input) {
                     input.setAttribute('disabled', 'disabled');
                 }
+                if (spotInput) {
+                    spotInput.setAttribute('disabled', 'disabled');
+                }
                 if (row) {
                     row.classList.add('text-muted', 'bg-light');
                 }
             }
         });
 
-        badgeTotal.textContent = total.toFixed(2) + '%';
+        badgeTotal.textContent = effectiveTotal.toFixed(2) + '%';
         lblCount.textContent = count;
 
-        if (total > 100.00) {
-            badgeTotal.className = 'badge bg-danger text-white fs-6 font-monospace px-3 py-2';
-        } else {
-            badgeTotal.className = 'badge bg-dark text-white fs-6 font-monospace px-3 py-2';
+        if (yearTabList) {
+            const keys = Object.keys(yearsState);
+            if (keys.length > 1) {
+                hasMultiYear = true;
+            }
+            saveCurrentYearToState();
+            let yr1Spot = 0.00;
+            (yearsState['1'] || []).forEach(function (entry) {
+                if (entry.eligible || entry.is_eligible) {
+                    yr1Spot += (parseFloat(entry.spot_commission_rate) || 0);
+                }
+            });
+            if (keys.includes('1')) {
+                spotTotal = yr1Spot;
+            }
         }
 
-        if (hasMultiYear) {
-            saveCurrentYearToState();
+        if (badgeTotal) {
+            if (effectiveTotal > 100.00 || regTotal > 100.00 || spotTotal > 100.00) {
+                badgeTotal.className = 'badge bg-danger text-white fs-6 font-monospace px-3 py-2';
+            } else {
+                badgeTotal.className = 'badge bg-dark text-white fs-6 font-monospace px-3 py-2';
+            }
         }
+
+        if (lblTotalSpotCommission) {
+            lblTotalSpotCommission.textContent = spotTotal.toFixed(2) + '%';
+        }
+
+        updateYearTabLabels();
     }
 
     eligibleToggles.forEach(function (toggle) {
@@ -599,6 +1003,10 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     commissionInputs.forEach(function (input) {
+        input.addEventListener('input', calculateTotal);
+    });
+
+    spotInputs.forEach(function (input) {
         input.addEventListener('input', calculateTotal);
     });
 
@@ -618,6 +1026,24 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (yearTabList) {
         yearTabList.addEventListener('click', function (e) {
+            const rmBtn = e.target.closest('[data-remove-year]');
+            if (rmBtn) {
+                const rmYr = parseInt(rmBtn.getAttribute('data-remove-year'), 10);
+                const keys = Object.keys(yearsState);
+                if (rmYr > 1 && keys.length > 1) {
+                    saveCurrentYearToState();
+                    delete yearsState[String(rmYr)];
+                    const item = rmBtn.closest('[data-year-item]');
+                    if (item) item.remove();
+                    const rem = Object.keys(yearsState).sort(function (a, b) { return Number(a) - Number(b); });
+                    hasMultiYear = rem.length > 1;
+                    if (currentYear === rmYr) {
+                        currentYear = parseInt(rem[rem.length - 1] || '1', 10);
+                    }
+                    loadYearFromState(currentYear);
+                }
+                return;
+            }
             const btn = e.target.closest('[data-year]');
             if (!btn) return;
             saveCurrentYearToState();
@@ -628,34 +1054,95 @@ document.addEventListener('DOMContentLoaded', function () {
     if (btnAddYear && yearTabList) {
         btnAddYear.addEventListener('click', function () {
             saveCurrentYearToState();
+            hasMultiYear = true;
             const existing = Object.keys(yearsState).map(function (k) { return parseInt(k, 10) || 1; });
             const nextYr = existing.length ? (Math.max.apply(null, existing) + 1) : 2;
-            if (!yearsState[String(nextYr)]) {
-                yearsState[String(nextYr)] = [];
+            if (!yearsState[String(nextYr)] || !yearsState[String(nextYr)].length) {
+                yearsState[String(nextYr)] = makeBlankYearRows();
             }
-            const li = document.createElement('li');
-            li.className = 'nav-item';
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'nav-link btn btn-sm py-1 px-3';
-            btn.setAttribute('data-year', String(nextYr));
-            btn.textContent = 'Year ' + nextYr;
-            li.appendChild(btn);
-            yearTabList.appendChild(li);
+            if (!yearTabList.querySelector('[data-year-item="' + nextYr + '"]')) {
+                yearTabList.appendChild(createYearTabElement(nextYr));
+            }
             loadYearFromState(nextYr);
+        });
+    }
+
+    if (btnSyncYearsFromTenure && yearTabList) {
+        btnSyncYearsFromTenure.addEventListener('click', function () {
+            saveCurrentYearToState();
+            const targetYears = getTenureInYears();
+
+            for (let y = 1; y <= targetYears; y++) {
+                if (!yearsState[String(y)] || !yearsState[String(y)].length) {
+                    yearsState[String(y)] = makeBlankYearRows();
+                }
+                if (!yearTabList.querySelector('[data-year-item="' + y + '"]')) {
+                    yearTabList.appendChild(createYearTabElement(y));
+                }
+            }
+            hasMultiYear = Object.keys(yearsState).length > 1;
+            loadYearFromState(currentYear);
+        });
+    }
+
+    if (btnCopyYear1ToAll) {
+        btnCopyYear1ToAll.addEventListener('click', function () {
+            saveCurrentYearToState();
+            const yr1Rows = yearsState['1'] || makeBlankYearRows();
+            const keys = Object.keys(yearsState);
+
+            if (keys.length <= 1) {
+                hasMultiYear = true;
+                const targetYears = Math.max(2, getTenureInYears());
+                for (let y = 2; y <= targetYears; y++) {
+                    yearsState[String(y)] = makeBlankYearRows(yr1Rows);
+                    if (yearTabList && !yearTabList.querySelector('[data-year-item="' + y + '"]')) {
+                        yearTabList.appendChild(createYearTabElement(y));
+                    }
+                }
+            } else {
+                keys.forEach(function (k) {
+                    if (k !== '1') {
+                        yearsState[k] = makeBlankYearRows(yr1Rows);
+                    }
+                });
+            }
+
+            const origHtml = btnCopyYear1ToAll.innerHTML;
+            btnCopyYear1ToAll.classList.remove('btn-outline-secondary');
+            btnCopyYear1ToAll.classList.add('btn-success', 'text-white');
+            btnCopyYear1ToAll.innerHTML = '<i class="bi bi-check-lg me-1"></i>Copied to All Years!';
+            setTimeout(function () {
+                btnCopyYear1ToAll.classList.remove('btn-success', 'text-white');
+                btnCopyYear1ToAll.classList.add('btn-outline-secondary');
+                btnCopyYear1ToAll.innerHTML = origHtml;
+            }, 1800);
+
+            if (currentYear === 1 && (yearsState['2'] || Object.keys(yearsState).length > 1)) {
+                loadYearFromState(2);
+            } else {
+                loadYearFromState(currentYear);
+            }
         });
     }
 
     if (editForm) {
         editForm.addEventListener('submit', function () {
-            if (hasMultiYear) {
-                saveCurrentYearToState();
-            } else if (yearsDataInput) {
+            saveCurrentYearToState();
+            if (!hasMultiYear && Object.keys(yearsState).length <= 1 && yearsDataInput) {
                 yearsDataInput.value = '';
             }
         });
     }
 
+    if (isDoubleCheckbox) {
+        isDoubleCheckbox.addEventListener('change', syncDoubleInterestState);
+        syncDoubleInterestState();
+    }
+    if (commissionPayoutSelect) {
+        commissionPayoutSelect.addEventListener('change', updateCommissionPayoutHint);
+        updateCommissionPayoutHint();
+    }
     if (interestRateInput) {
         interestRateInput.addEventListener('input', updateSeniorRatePreview);
     }
@@ -668,6 +1155,57 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     if (tenureUnitSelect) {
         tenureUnitSelect.addEventListener('change', updatePayoutYear);
+    }
+
+    function syncCollectionFromPayment() {
+        if (!paymentFreqSelect || !collectionFreqSelect) return;
+        const upperVal = (paymentFreqSelect.value || '').toUpperCase();
+        if (upperVal && collectionFreqSelect.querySelector('option[value="' + upperVal + '"]')) {
+            collectionFreqSelect.value = upperVal;
+        }
+    }
+
+    function syncPaymentFromCollection() {
+        if (!paymentFreqSelect || !collectionFreqSelect) return;
+        const lowerVal = (collectionFreqSelect.value || '').toLowerCase();
+        if (lowerVal && paymentFreqSelect.querySelector('option[value="' + lowerVal + '"]')) {
+            paymentFreqSelect.value = lowerVal;
+        }
+    }
+
+    if (paymentFreqSelect) {
+        paymentFreqSelect.addEventListener('change', syncCollectionFromPayment);
+    }
+    if (collectionFreqSelect) {
+        collectionFreqSelect.addEventListener('change', syncPaymentFromCollection);
+    }
+
+    if (typeSelect) {
+        typeSelect.addEventListener('change', function () {
+            const typeCode = (typeSelect.value || '').toUpperCase().trim();
+            const cfg = depositTypesConfig[typeCode];
+            if (!cfg) return;
+
+            if (paymentFreqSelect && cfg.payment_frequency && paymentFreqSelect.querySelector('option[value="' + cfg.payment_frequency + '"]')) {
+                paymentFreqSelect.value = cfg.payment_frequency;
+                syncCollectionFromPayment();
+            }
+            if (commissionPayoutSelect) {
+                const targetCp = cfg.commission_duration || cfg.payment_frequency;
+                if (targetCp && commissionPayoutSelect.querySelector('option[value="' + targetCp + '"]')) {
+                    commissionPayoutSelect.value = targetCp;
+                    updateCommissionPayoutHint();
+                }
+            }
+            if (interestPayoutSelect && cfg.payout_frequency && interestPayoutSelect.querySelector('option[value="' + cfg.payout_frequency + '"]')) {
+                interestPayoutSelect.value = cfg.payout_frequency;
+            }
+            if (isDoubleCheckbox) {
+                const shouldDouble = cfg.code === 'DOUBLE' || cfg.calculation_type === 'DOUBLE_MATURITY';
+                isDoubleCheckbox.checked = shouldDouble;
+                syncDoubleInterestState();
+            }
+        });
     }
 
     /* ═══════════ Code auto-generation ════════════════════════════════ */

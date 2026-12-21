@@ -127,8 +127,16 @@ class AgentModuleTest extends TestCase
 
     public function test_agent_login_and_welcome_redirects_to_agent_dashboard(): void
     {
-        // 1. Post login
-        $response = $this->post(route('superadmin.login.post'), [
+        // 1. Super admin portal rejects agent login
+        $rejected = $this->post(route('superadmin.login.post'), [
+            'login' => $this->agentUser1->email,
+            'password' => 'password123',
+        ]);
+        $rejected->assertSessionHasErrors(['login']);
+        $this->assertGuest();
+
+        // 2. Branch portal authenticates agent
+        $response = $this->post(route('branch.login.post', ['code' => $this->branch1->code]), [
             'login' => $this->agentUser1->email,
             'password' => 'password123',
         ]);
@@ -342,7 +350,7 @@ class AgentModuleTest extends TestCase
             'branch_id' => $this->branch1->id,
             'agent_id' => $this->agent1->id,
             'deposit_scheme_id' => $this->activeScheme->id,
-            'amount' => 5000,
+            'amount' => max(15000, (float) ($this->activeScheme->min_amount ?? 5000)),
             'start_date' => now()->toDateString(),
             'status_action' => 'active',
         ];
@@ -560,24 +568,15 @@ class AgentModuleTest extends TestCase
 
     public function test_agent_profile_updates_and_syncs_agent_record(): void
     {
-        $newEmail = 'updated_agent_'.uniqid().'@test.com';
         $updateResponse = $this->actingAs($this->agentUser1)->put(route('superadmin.profile.update'), [
-            'name' => 'Agent One Updated',
-            'email' => $newEmail,
+            'address' => 'Updated Agent Residential Address 123',
         ]);
         $updateResponse->assertSessionHasNoErrors();
 
-        // Both User and linked Agent record are updated
-        $this->assertDatabaseHas('users', [
-            'id' => $this->agentUser1->id,
-            'name' => 'Agent One Updated',
-            'email' => $newEmail,
-        ]);
-
+        // Linked Agent address is updated
         $this->assertDatabaseHas('agents', [
             'id' => $this->agent1->id,
-            'name' => 'Agent One Updated',
-            'email' => $newEmail,
+            'address' => 'Updated Agent Residential Address 123',
         ]);
     }
 

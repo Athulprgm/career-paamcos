@@ -15,6 +15,8 @@ use App\Models\DepositSchemeCommissionHistory;
 use App\Models\DepositSchemeInterestRate;
 use App\Models\DepositSchemeRankCommission;
 use App\Models\Role;
+use App\Models\SchemeCommissionRule;
+use App\Models\SchemeType;
 use App\Models\User;
 use App\Services\CommissionService;
 use App\Services\FdCommissionSchemeService;
@@ -939,8 +941,9 @@ class FdCommissionManagementTest extends TestCase
             ->get(route('superadmin.fd-commissions.edit', $scheme));
 
         $response->assertOk();
-        $response->assertDontSee('id="yearSelectionCard"', false);
-        $response->assertDontSee('Payout Year Multi-Tier Commission');
+        $response->assertSee('id="yearSelectionCard"', false);
+        $response->assertSee('id="btnAddYear"', false);
+        $response->assertSee('Payout Year Multi-Tier Commission');
         $response->assertSee('id="payoutYearInput"', false);
     }
 
@@ -1443,5 +1446,403 @@ class FdCommissionManagementTest extends TestCase
         $unconfiguredResponse->assertOk();
         $unconfiguredResponse->assertSee($rdUnconfigured->code);
         $unconfiguredResponse->assertDontSee($fd2y->code);
+    }
+
+    public function test_edit_spot_only_scheme_renders_spot_and_zero_regular_and_allows_clearing_optional_fields(): void
+    {
+        $rank = AgentRank::first();
+        $this->assertNotNull($rank);
+
+        $kisanType = SchemeType::firstOrCreate(
+            ['code' => 'KISAN'],
+            [
+                'name' => 'Kisan Suraksha Plan',
+                'calculation_type' => SchemeType::CALC_LUMP_SUM,
+                'default_frequency' => 'YEARLY',
+                'payment_frequency' => 'yearly',
+                'commission_duration' => 'yearly',
+                'payout_frequency' => DepositScheme::PAYOUT_ANNUALLY,
+                'default_tenure_unit' => DepositScheme::TENURE_YEARS,
+                'is_active' => true,
+            ]
+        );
+
+        $scheme = DepositScheme::create([
+            'name' => 'Spot Only Double Feature Test',
+            'code' => 'SODFT_'.uniqid(),
+            'scheme_type_id' => $kisanType->id,
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'interest_rate' => 0.00,
+            'senior_citizen_extra_rate' => 0.25,
+            'is_double' => true,
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'min_amount' => 1000.00,
+            'max_amount' => 250000.00,
+            'description' => 'Temporary description to be cleared',
+            'total_commission_percentage' => 2.50,
+            'collection_frequency' => DepositScheme::FREQ_ONE_TIME,
+            'payment_frequency' => 'one_time',
+            'commission_payout_frequency' => 'one_time',
+            'interest_payout_frequency' => DepositScheme::PAYOUT_AT_MATURITY,
+            'status' => DepositScheme::STATUS_ACTIVE,
+        ]);
+
+        DepositSchemeRankCommission::create([
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $rank->id,
+            'payout_year' => 1,
+            'commission_percentage' => 2.50,
+            'is_eligible' => true,
+        ]);
+
+        SchemeCommissionRule::create([
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $rank->id,
+            'year_number' => 1,
+            'payment_frequency' => 'one_time',
+            'spot_commission_rate' => 2.50,
+            'regular_commission_rate' => 0.00,
+            'is_active' => true,
+        ]);
+
+        $editResponse = $this->actingAs($this->superAdmin)
+            ->get(route('superadmin.fd-commissions.edit', $scheme));
+
+        $editResponse->assertOk();
+        $editResponse->assertSee('id="yearSelectionCard"', false);
+        $editResponse->assertSee('id="btnAddYear"', false);
+        $editResponse->assertDontSee('step="100"', false);
+        $editResponse->assertSee('step="0.01"', false);
+        $editResponse->assertSee('<input type="hidden" name="is_double" value="0">', false);
+        $editResponse->assertSee('value="2.50"', false);
+        $editResponse->assertSee('2.50%');
+
+        $updateResponse = $this->actingAs($this->superAdmin)
+            ->put(route('superadmin.fd-commissions.update', $scheme), [
+                'name' => 'Spot Only Regular Feature Test',
+                'code' => $scheme->code,
+                'scheme_type' => DepositScheme::TYPE_FD,
+                'is_double' => '0',
+                'interest_rate' => '9.75',
+                'senior_citizen_extra_rate' => '0.25',
+                'tenure' => 1,
+                'tenure_unit' => DepositScheme::TENURE_YEARS,
+                'payment_frequency' => 'one_time',
+                'collection_frequency' => 'ONE_TIME',
+                'commission_payout_frequency' => 'one_time',
+                'interest_payout_frequency' => DepositScheme::PAYOUT_AT_MATURITY,
+                'min_amount' => '50.50',
+                'max_amount' => '',
+                'description' => '',
+                'status' => DepositScheme::STATUS_ACTIVE,
+                'payout_year' => 1,
+                'ranks' => [
+                    [
+                        'rank_id' => $rank->id,
+                        'is_eligible' => '1',
+                        'spot_commission_rate' => '2.50',
+                        'commission_percentage' => '0.00',
+                    ],
+                ],
+            ]);
+
+        $updateResponse->assertRedirect(route('superadmin.fd-commissions.show', $scheme));
+
+        $scheme->refresh();
+        $this->assertFalse($scheme->isDouble());
+        $this->assertSame('9.75', $scheme->interest_rate);
+        $this->assertSame('50.50', $scheme->min_amount);
+        $this->assertNull($scheme->max_amount);
+        $this->assertNull($scheme->description);
+        $this->assertSame($kisanType->id, (int) $scheme->scheme_type_id);
+        $this->assertSame('2.50', $scheme->total_commission_percentage);
+    }
+
+    public function test_create_page_clone_mode_creates_new_scheme_without_modifying_source_and_validates_code_length(): void
+    {
+        $rank = AgentRank::first();
+        $this->assertNotNull($rank);
+
+        $sourceScheme = DepositScheme::create([
+            'name' => 'Source Spot Scheme '.uniqid(),
+            'code' => 'SSS_'.uniqid(),
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'interest_rate' => 8.25,
+            'senior_citizen_extra_rate' => 0.25,
+            'is_double' => false,
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'min_amount' => 1000.00,
+            'total_commission_percentage' => 3.00,
+            'collection_frequency' => DepositScheme::FREQ_ONE_TIME,
+            'payment_frequency' => 'one_time',
+            'commission_payout_frequency' => 'one_time',
+            'interest_payout_frequency' => DepositScheme::PAYOUT_AT_MATURITY,
+            'status' => DepositScheme::STATUS_ACTIVE,
+        ]);
+
+        DepositSchemeRankCommission::create([
+            'deposit_scheme_id' => $sourceScheme->id,
+            'rank_id' => $rank->id,
+            'payout_year' => 1,
+            'commission_percentage' => 3.00,
+            'is_eligible' => true,
+        ]);
+
+        SchemeCommissionRule::create([
+            'deposit_scheme_id' => $sourceScheme->id,
+            'rank_id' => $rank->id,
+            'year_number' => 1,
+            'payment_frequency' => 'one_time',
+            'spot_commission_rate' => 3.00,
+            'regular_commission_rate' => 0.00,
+            'is_active' => true,
+        ]);
+
+        $cloneView = $this->actingAs($this->superAdmin)
+            ->get(route('superadmin.fd-commissions.create', ['clone_from' => $sourceScheme->id]));
+
+        $cloneView->assertOk();
+        $cloneView->assertDontSee('step="100"', false);
+        $cloneView->assertSee('step="0.01"', false);
+        $cloneView->assertSee('id="action_mode" value="create_new"', false);
+        $cloneView->assertSee('id="clone_from_input" value="'.$sourceScheme->id.'"', false);
+
+        // Exceeding DB varchar(30) on code must fail validation rather than throwing a SQL truncation error
+        $overlongCodeResp = $this->actingAs($this->superAdmin)
+            ->post(route('superadmin.fd-commissions.store'), [
+                'name' => $sourceScheme->name,
+                'code' => str_repeat('A', 35),
+                'scheme_type' => DepositScheme::TYPE_FD,
+                'interest_rate' => '8.25',
+                'tenure' => 1,
+                'tenure_unit' => DepositScheme::TENURE_YEARS,
+                'status' => DepositScheme::STATUS_ACTIVE,
+                'ranks' => [
+                    [
+                        'rank_id' => $rank->id,
+                        'is_eligible' => '1',
+                        'spot_commission_rate' => '3.00',
+                        'commission_percentage' => '0.00',
+                    ],
+                ],
+            ]);
+
+        $overlongCodeResp->assertSessionHasErrors('code');
+
+        // Submitting cloned payload creates a separate scheme even if deposit_scheme_id and name match source
+        $clonedCode = 'CLN_'.substr(uniqid(), -8);
+        $storeResp = $this->actingAs($this->superAdmin)
+            ->post(route('superadmin.fd-commissions.store'), [
+                'deposit_scheme_id' => $sourceScheme->id,
+                'clone_from' => $sourceScheme->id,
+                'action_mode' => 'create_new',
+                'name' => $sourceScheme->name,
+                'code' => $clonedCode,
+                'scheme_type' => DepositScheme::TYPE_FD,
+                'interest_rate' => '9.00',
+                'senior_citizen_extra_rate' => '0.50',
+                'tenure' => 1,
+                'tenure_unit' => DepositScheme::TENURE_YEARS,
+                'payment_frequency' => 'one_time',
+                'collection_frequency' => 'ONE_TIME',
+                'commission_payout_frequency' => 'one_time',
+                'interest_payout_frequency' => DepositScheme::PAYOUT_AT_MATURITY,
+                'status' => DepositScheme::STATUS_ACTIVE,
+                'payout_year' => 1,
+                'ranks' => [
+                    [
+                        'rank_id' => $rank->id,
+                        'is_eligible' => '1',
+                        'spot_commission_rate' => '4.00',
+                        'commission_percentage' => '0.00',
+                    ],
+                ],
+            ]);
+
+        $clonedScheme = DepositScheme::where('code', $clonedCode)->first();
+        $this->assertNotNull($clonedScheme);
+        $this->assertNotSame($sourceScheme->id, $clonedScheme->id);
+        $storeResp->assertRedirect(route('superadmin.fd-commissions.show', $clonedScheme));
+
+        $sourceScheme->refresh();
+        $this->assertSame('8.25', $sourceScheme->interest_rate);
+        $this->assertSame('3.00', $sourceScheme->total_commission_percentage);
+    }
+
+    public function test_edit_multi_year_restores_old_years_data_tabs_after_validation_failure(): void
+    {
+        $rank = AgentRank::first();
+        $this->assertNotNull($rank);
+
+        $scheme = DepositScheme::create([
+            'name' => 'Multi Year Old Tab Restore '.uniqid(),
+            'code' => 'MYOTR_'.uniqid(),
+            'scheme_type' => DepositScheme::TYPE_RD,
+            'interest_rate' => 7.50,
+            'senior_citizen_extra_rate' => 0.25,
+            'tenure' => 24,
+            'tenure_unit' => DepositScheme::TENURE_MONTHS,
+            'min_amount' => 500.00,
+            'total_commission_percentage' => 3.00,
+            'collection_frequency' => DepositScheme::FREQ_MONTHLY,
+            'payment_frequency' => 'monthly',
+            'commission_payout_frequency' => 'yearly',
+            'interest_payout_frequency' => DepositScheme::PAYOUT_AT_MATURITY,
+            'status' => DepositScheme::STATUS_ACTIVE,
+        ]);
+
+        DepositSchemeRankCommission::create([
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $rank->id,
+            'payout_year' => 1,
+            'commission_percentage' => 1.00,
+            'is_eligible' => true,
+        ]);
+        DepositSchemeRankCommission::create([
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $rank->id,
+            'payout_year' => 2,
+            'commission_percentage' => 2.00,
+            'is_eligible' => true,
+        ]);
+
+        $yearsDataJson = json_encode([
+            '1' => [['rank_id' => $rank->id, 'eligible' => true, 'pct' => '1.50', 'spot_commission_rate' => '0.50']],
+            '2' => [['rank_id' => $rank->id, 'eligible' => true, 'pct' => '2.50', 'spot_commission_rate' => '0.00']],
+            '3' => [['rank_id' => $rank->id, 'eligible' => true, 'pct' => '3.50', 'spot_commission_rate' => '0.00']],
+        ]);
+
+        $failedPut = $this->actingAs($this->superAdmin)
+            ->from(route('superadmin.fd-commissions.edit', $scheme))
+            ->put(route('superadmin.fd-commissions.update', $scheme), [
+                'name' => '', // triggers required validation failure
+                'code' => $scheme->code,
+                'scheme_type' => DepositScheme::TYPE_RD,
+                'interest_rate' => '7.50',
+                'tenure' => 24,
+                'tenure_unit' => DepositScheme::TENURE_MONTHS,
+                'status' => DepositScheme::STATUS_ACTIVE,
+                'payout_year' => 3,
+                'years_data' => $yearsDataJson,
+                'ranks' => [
+                    ['rank_id' => $rank->id, 'is_eligible' => '1', 'commission_percentage' => '3.50'],
+                ],
+            ]);
+
+        $failedPut->assertRedirect(route('superadmin.fd-commissions.edit', $scheme));
+        $failedPut->assertSessionHasErrors('name');
+
+        $followUp = $this->actingAs($this->superAdmin)
+            ->get(route('superadmin.fd-commissions.edit', $scheme));
+
+        $followUp->assertOk();
+        $followUp->assertSee('data-year-item="3"', false);
+        $followUp->assertSee('data-year="3"', false);
+    }
+
+    public function test_edit_page_renders_copy_button_and_supports_copying_spot_rates_into_multi_year(): void
+    {
+        $scheme = DepositScheme::create([
+            'name' => 'FD Copy Year Test Scheme '.uniqid(),
+            'code' => 'FDCPY_'.uniqid(),
+            'scheme_type' => DepositScheme::TYPE_FD,
+            'interest_rate' => 8.25,
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'min_amount' => 1000,
+            'total_commission_percentage' => 8.00,
+            'status' => DepositScheme::STATUS_ACTIVE,
+        ]);
+
+        $ranks = AgentRank::take(2)->get();
+        foreach ($ranks as $i => $r) {
+            DepositSchemeRankCommission::create([
+                'deposit_scheme_id' => $scheme->id,
+                'rank_id' => $r->id,
+                'payout_year' => 1,
+                'commission_percentage' => 4.00,
+                'is_eligible' => true,
+            ]);
+            SchemeCommissionRule::create([
+                'deposit_scheme_id' => $scheme->id,
+                'rank_id' => $r->id,
+                'year_number' => 1,
+                'payment_frequency' => 'one_time',
+                'spot_commission_rate' => 4.00,
+                'regular_commission_rate' => 0.00,
+                'is_active' => true,
+            ]);
+        }
+
+        $editResponse = $this->actingAs($this->superAdmin)
+            ->get(route('superadmin.fd-commissions.edit', $scheme));
+
+        $editResponse->assertOk();
+        $editResponse->assertSee('id="btnCopyYear1ToAll"', false);
+        $editResponse->assertSee('id="btnAddYear"', false);
+        $editResponse->assertSee('id="btnSyncYearsFromTenure"', false);
+        $editResponse->assertSee('btnCopyYear1ToAll.addEventListener', false);
+        $editResponse->assertSee('updateYearTabLabels', false);
+
+        // Simulate copying Year 1 (which had spot=4.00%, regular=0.00%) into Year 2 (regular=4.00%, spot=0.00%)
+        $copiedYearsData = json_encode([
+            '1' => [
+                ['rank_id' => $ranks[0]->id, 'eligible' => true, 'pct' => '0.00', 'spot_commission_rate' => '4.00'],
+                ['rank_id' => $ranks[1]->id, 'eligible' => true, 'pct' => '0.00', 'spot_commission_rate' => '4.00'],
+            ],
+            '2' => [
+                ['rank_id' => $ranks[0]->id, 'eligible' => true, 'pct' => '4.00', 'spot_commission_rate' => '0.00'],
+                ['rank_id' => $ranks[1]->id, 'eligible' => true, 'pct' => '4.00', 'spot_commission_rate' => '0.00'],
+            ],
+        ]);
+
+        $updateResponse = $this->actingAs($this->superAdmin)
+            ->put(route('superadmin.fd-commissions.update', $scheme), [
+                'name' => $scheme->name,
+                'code' => $scheme->code,
+                'scheme_type' => DepositScheme::TYPE_FD,
+                'interest_rate' => '8.25',
+                'tenure' => 2,
+                'tenure_unit' => DepositScheme::TENURE_YEARS,
+                'status' => DepositScheme::STATUS_ACTIVE,
+                'years_data' => $copiedYearsData,
+                'ranks' => [
+                    ['rank_id' => $ranks[0]->id, 'is_eligible' => '1', 'commission_percentage' => '4.00'],
+                    ['rank_id' => $ranks[1]->id, 'is_eligible' => '1', 'commission_percentage' => '4.00'],
+                ],
+            ]);
+
+        $updateResponse->assertRedirect(route('superadmin.fd-commissions.show', $scheme));
+
+        // Verify Year 1 and Year 2 in DepositSchemeRankCommission
+        $this->assertDatabaseHas('deposit_scheme_rank_commissions', [
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $ranks[0]->id,
+            'payout_year' => 1,
+            'commission_percentage' => 4.00,
+        ]);
+        $this->assertDatabaseHas('deposit_scheme_rank_commissions', [
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $ranks[0]->id,
+            'payout_year' => 2,
+            'commission_percentage' => 4.00,
+        ]);
+
+        // Verify Year 1 spot and Year 2 regular in SchemeCommissionRule
+        $this->assertDatabaseHas('scheme_commission_rules', [
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $ranks[0]->id,
+            'year_number' => 1,
+            'spot_commission_rate' => 4.00,
+        ]);
+        $this->assertDatabaseHas('scheme_commission_rules', [
+            'deposit_scheme_id' => $scheme->id,
+            'rank_id' => $ranks[0]->id,
+            'year_number' => 2,
+            'regular_commission_rate' => 4.00,
+            'spot_commission_rate' => 0.00,
+        ]);
     }
 }

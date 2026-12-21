@@ -14,7 +14,9 @@ use App\Models\DepositSchemeMrpConfiguration;
 use App\Models\DepositSchemeRankCommission;
 use App\Models\SchemeType;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -34,8 +36,25 @@ class DepositSchemeController extends Controller
             $query->search($request->search);
         }
 
-        if ($request->filled('type')) {
-            $query->byType($request->type);
+        $filterType = $request->input('type') ?? $request->input('scheme_type');
+        if (! empty($filterType)) {
+            $upperType = strtoupper(trim((string) $filterType));
+            $query->where(function ($sub) use ($upperType): void {
+                $sub->where('scheme_type', $upperType)
+                    ->orWhereHas('schemeType', fn ($q) => $q->where('code', $upperType));
+            });
+        }
+
+        if ($request->filled('commission_duration')) {
+            $query->where('commission_payout_frequency', strtolower(trim((string) $request->input('commission_duration'))));
+        }
+
+        if ($request->filled('payment_frequency')) {
+            $query->where('payment_frequency', strtolower(trim((string) $request->input('payment_frequency'))));
+        }
+
+        if ($request->filled('payout_frequency')) {
+            $query->where('interest_payout_frequency', strtoupper(trim((string) $request->input('payout_frequency'))));
         }
 
         if ($request->filled('status')) {
@@ -46,11 +65,30 @@ class DepositSchemeController extends Controller
         $schemes = $query->orderBy('name')->paginate(15)->withQueryString();
 
         $types = DepositScheme::getSchemeTypes();
+        $depositTypes = SchemeType::orderBy('id')->get();
+        $commissionDurations = SchemeType::getCommissionDurations();
+        $paymentFrequencies = SchemeType::getPaymentFrequencies();
+        $payoutFrequencies = SchemeType::getPayoutFrequencies();
+
         $totalCount = DepositScheme::count();
         $activeCount = DepositScheme::where('status', DepositScheme::STATUS_ACTIVE)->count();
         $inactiveCount = DepositScheme::where('status', DepositScheme::STATUS_INACTIVE)->count();
+        $syncedCount = DepositScheme::whereNotNull('scheme_type_id')->count();
+        $unlinkedCount = DepositScheme::whereNull('scheme_type_id')->count();
 
-        return view('admin.deposit-schemes.index', compact('schemes', 'types', 'totalCount', 'activeCount', 'inactiveCount'));
+        return view('admin.deposit-schemes.index', compact(
+            'schemes',
+            'types',
+            'depositTypes',
+            'commissionDurations',
+            'paymentFrequencies',
+            'payoutFrequencies',
+            'totalCount',
+            'activeCount',
+            'inactiveCount',
+            'syncedCount',
+            'unlinkedCount'
+        ));
     }
 
     /**
@@ -71,8 +109,21 @@ class DepositSchemeController extends Controller
         $tenureUnits = DepositScheme::getTenureUnits();
         $frequencies = DepositScheme::getCollectionFrequencies();
         $payoutFrequencies = DepositScheme::getInterestPayoutFrequencies();
+        $paymentFrequencies = SchemeType::getPaymentFrequencies();
+        $commissionDurations = SchemeType::getCommissionDurations();
+        $depositTypes = $this->getSelectableDepositTypes();
+        $depositTypesMap = $this->buildDepositTypesMap($depositTypes);
 
-        return view('admin.deposit-schemes.create', compact('types', 'tenureUnits', 'frequencies', 'payoutFrequencies'));
+        return view('admin.deposit-schemes.create', compact(
+            'types',
+            'tenureUnits',
+            'frequencies',
+            'payoutFrequencies',
+            'paymentFrequencies',
+            'commissionDurations',
+            'depositTypes',
+            'depositTypesMap'
+        ));
     }
 
     /**
@@ -87,6 +138,10 @@ class DepositSchemeController extends Controller
         $tenureUnits = DepositScheme::getTenureUnits();
         $frequencies = DepositScheme::getCollectionFrequencies();
         $payoutFrequencies = DepositScheme::getInterestPayoutFrequencies();
+        $paymentFrequencies = SchemeType::getPaymentFrequencies();
+        $commissionDurations = SchemeType::getCommissionDurations();
+        $depositTypes = $this->getSelectableDepositTypes($depositScheme->scheme_type_id);
+        $depositTypesMap = $this->buildDepositTypesMap($depositTypes);
 
         $clonedScheme = $depositScheme;
 
@@ -111,6 +166,10 @@ class DepositSchemeController extends Controller
             'tenureUnits',
             'frequencies',
             'payoutFrequencies',
+            'paymentFrequencies',
+            'commissionDurations',
+            'depositTypes',
+            'depositTypesMap',
             'clonedScheme',
             'suggestedName',
             'suggestedCode'
@@ -165,6 +224,8 @@ class DepositSchemeController extends Controller
                 'max_loan_percentage' => $depositScheme->max_loan_percentage,
                 'grace_period_days' => $depositScheme->grace_period_days,
                 'collection_frequency' => $depositScheme->collection_frequency,
+                'payment_frequency' => $depositScheme->payment_frequency,
+                'commission_payout_frequency' => $depositScheme->commission_payout_frequency,
                 'status' => $depositScheme->status,
                 'promotion_target_percentage' => $depositScheme->promotion_target_percentage,
                 'created_by' => auth()->id(),
@@ -270,6 +331,8 @@ class DepositSchemeController extends Controller
             DepositScheme::TYPE_OTHER,
         ]));
 
+        $this->normalizeSchemeTypeInput($request);
+
         if ($request->filled('name') && (! $request->filled('scheme_type') || ! in_array($request->scheme_type, $validTypes, true))) {
             $request->merge(['scheme_type' => DepositScheme::detectSchemeType($request->name)]);
         } elseif ($request->filled('scheme_type') && ! $request->filled('name')) {
@@ -302,6 +365,7 @@ class DepositSchemeController extends Controller
         $validated = $request->validate(array_merge([
             'name' => ['required', 'string', 'max:255'],
             'code' => ['required', 'string', 'max:30', 'regex:/^[A-Z0-9_\-]+$/', 'unique:deposit_schemes,code'],
+            'scheme_type_id' => ['nullable', 'integer', 'exists:scheme_types,id'],
             'scheme_type' => ['required', 'string', 'max:50', Rule::in($validTypes)],
             'description' => ['nullable', 'string', 'max:1000'],
             'min_amount' => ['required', 'numeric', 'min:0'],
@@ -327,8 +391,12 @@ class DepositSchemeController extends Controller
                 DepositScheme::FREQ_WEEKLY,
                 DepositScheme::FREQ_MONTHLY,
                 DepositScheme::FREQ_QUARTERLY,
+                DepositScheme::FREQ_HALF_YEARLY,
+                DepositScheme::FREQ_YEARLY,
                 DepositScheme::FREQ_ONE_TIME,
             ])],
+            'payment_frequency' => ['nullable', 'string', Rule::in(array_keys(DepositScheme::getPaymentFrequencies()))],
+            'commission_payout_frequency' => ['nullable', 'string', Rule::in(array_keys(DepositScheme::getCommissionPayoutFrequencies()))],
             'status' => ['nullable', 'string', Rule::in([
                 DepositScheme::STATUS_ACTIVE,
                 DepositScheme::STATUS_INACTIVE,
@@ -397,30 +465,24 @@ class DepositSchemeController extends Controller
             }
         }
 
-        $schemeTypeUpper = strtoupper(trim($validated['scheme_type']));
-        $typeModel = SchemeType::where('code', $schemeTypeUpper)->first();
-
-        // Smart defaults for collection frequency based on scheme type
-        $defaultFrequency = $typeModel?->default_frequency ?: match ($schemeTypeUpper) {
-            DepositScheme::TYPE_RD => DepositScheme::FREQ_MONTHLY,
-            DepositScheme::TYPE_DD => DepositScheme::FREQ_DAILY,
-            default => DepositScheme::FREQ_ONE_TIME,
-        };
-        $collectionFreq = $validated['collection_frequency'] ?? $defaultFrequency;
-        if (empty($collectionFreq)) {
-            $collectionFreq = DepositScheme::FREQ_ONE_TIME;
-        }
+        $resolved = $this->resolveTypeAndFrequencies($request, $validated);
+        $schemeTypeUpper = $resolved['scheme_type'];
+        $typeModel = $resolved['type_model'];
+        $collectionFreq = $resolved['collection_frequency'];
+        $paymentFreq = $resolved['payment_frequency'];
+        $commissionPayoutFreq = $resolved['commission_payout_frequency'];
+        $payoutFreq = $resolved['interest_payout_frequency'];
 
         $code = strtoupper(trim($validated['code']));
 
-        $isDouble = $request->boolean('is_double') || $schemeTypeUpper === DepositScheme::TYPE_DOUBLE;
+        $isDouble = $request->boolean('is_double') || $schemeTypeUpper === DepositScheme::TYPE_DOUBLE || $typeModel?->calculation_type === SchemeType::CALC_DOUBLE;
         if ($isDouble) {
             $validated['interest_rate'] = 0.00;
         } else {
             $validated['interest_rate'] = (float) ($validated['interest_rate'] ?? 0.00);
         }
 
-        $scheme = DB::transaction(function () use ($validated, $code, $typeModel, $schemeTypeUpper, $collectionFreq, $request, $isDouble, $isKsp) {
+        $scheme = DB::transaction(function () use ($validated, $code, $typeModel, $schemeTypeUpper, $collectionFreq, $paymentFreq, $commissionPayoutFreq, $payoutFreq, $request, $isDouble, $isKsp) {
             $scheme = DepositScheme::create([
                 'name' => $validated['name'],
                 'code' => $code,
@@ -430,10 +492,10 @@ class DepositSchemeController extends Controller
                 'min_amount' => $validated['min_amount'],
                 'max_amount' => $validated['max_amount'] ?? null,
                 'tenure' => $validated['tenure'],
-                'tenure_unit' => $validated['tenure_unit'] ?? DepositScheme::TENURE_MONTHS,
+                'tenure_unit' => $validated['tenure_unit'] ?? ($typeModel?->default_tenure_unit ?: DepositScheme::TENURE_MONTHS),
                 'interest_rate' => $validated['interest_rate'],
                 'is_double' => $isDouble,
-                'interest_payout_frequency' => $validated['interest_payout_frequency'] ?? DepositScheme::PAYOUT_AT_MATURITY,
+                'interest_payout_frequency' => $payoutFreq,
                 'senior_citizen_extra_rate' => $validated['senior_citizen_extra_rate'] ?? 0.00,
                 'lock_in_months' => $validated['lock_in_months'] ?? 0,
                 'allow_premature_withdrawal' => $request->has('allow_premature_withdrawal') ? $request->boolean('allow_premature_withdrawal') : true,
@@ -441,7 +503,10 @@ class DepositSchemeController extends Controller
                 'allow_loan_against_deposit' => $request->has('allow_loan_against_deposit') ? $request->boolean('allow_loan_against_deposit') : true,
                 'max_loan_percentage' => $validated['max_loan_percentage'] ?? 80.00,
                 'grace_period_days' => $validated['grace_period_days'] ?? 7,
+                'deposit_frequency' => $paymentFreq,
                 'collection_frequency' => $collectionFreq,
+                'payment_frequency' => $paymentFreq,
+                'commission_payout_frequency' => $commissionPayoutFreq,
                 'status' => isset($validated['status']) ? strtoupper($validated['status']) : DepositScheme::STATUS_ACTIVE,
                 'promotion_target_percentage' => array_key_exists('promotion_target_percentage', $validated) && $validated['promotion_target_percentage'] !== null ? (float) $validated['promotion_target_percentage'] : null,
                 'ksp_configuration' => $isKsp ? $this->extractKspConfiguration($validated) : null,
@@ -605,13 +670,27 @@ class DepositSchemeController extends Controller
     {
         $this->authorizeSchemeManagement();
 
-        $depositScheme->load(['interestRates', 'mrpConfiguration.rates']);
+        $depositScheme->load(['interestRates', 'mrpConfiguration.rates', 'schemeType']);
         $types = DepositScheme::getSchemeTypes();
         $tenureUnits = DepositScheme::getTenureUnits();
         $frequencies = DepositScheme::getCollectionFrequencies();
         $payoutFrequencies = DepositScheme::getInterestPayoutFrequencies();
+        $paymentFrequencies = SchemeType::getPaymentFrequencies();
+        $commissionDurations = SchemeType::getCommissionDurations();
+        $depositTypes = $this->getSelectableDepositTypes($depositScheme->scheme_type_id);
+        $depositTypesMap = $this->buildDepositTypesMap($depositTypes);
 
-        return view('admin.deposit-schemes.edit', compact('depositScheme', 'types', 'tenureUnits', 'frequencies', 'payoutFrequencies'));
+        return view('admin.deposit-schemes.edit', compact(
+            'depositScheme',
+            'types',
+            'tenureUnits',
+            'frequencies',
+            'payoutFrequencies',
+            'paymentFrequencies',
+            'commissionDurations',
+            'depositTypes',
+            'depositTypesMap'
+        ));
     }
 
     /**
@@ -629,6 +708,8 @@ class DepositSchemeController extends Controller
             DepositScheme::TYPE_DOUBLE,
             DepositScheme::TYPE_OTHER,
         ]));
+
+        $this->normalizeSchemeTypeInput($request, $depositScheme);
 
         if ($request->filled('name') && (! $request->filled('scheme_type') || ! in_array($request->scheme_type, $validTypes, true))) {
             $request->merge(['scheme_type' => DepositScheme::detectSchemeType($request->name)]);
@@ -653,6 +734,7 @@ class DepositSchemeController extends Controller
         $validated = $request->validate(array_merge([
             'name' => ['required', 'string', 'max:255'],
             'code' => ['required', 'string', 'max:30', 'regex:/^[A-Z0-9_\-]+$/', Rule::unique('deposit_schemes', 'code')->ignore($depositScheme->id)],
+            'scheme_type_id' => ['nullable', 'integer', 'exists:scheme_types,id'],
             'scheme_type' => ['required', 'string', 'max:50', Rule::in($validTypes)],
             'description' => ['nullable', 'string', 'max:1000'],
             'min_amount' => ['required', 'numeric', 'min:0'],
@@ -678,8 +760,12 @@ class DepositSchemeController extends Controller
                 DepositScheme::FREQ_WEEKLY,
                 DepositScheme::FREQ_MONTHLY,
                 DepositScheme::FREQ_QUARTERLY,
+                DepositScheme::FREQ_HALF_YEARLY,
+                DepositScheme::FREQ_YEARLY,
                 DepositScheme::FREQ_ONE_TIME,
             ])],
+            'payment_frequency' => ['nullable', 'string', Rule::in(array_keys(DepositScheme::getPaymentFrequencies()))],
+            'commission_payout_frequency' => ['nullable', 'string', Rule::in(array_keys(DepositScheme::getCommissionPayoutFrequencies()))],
             'status' => ['nullable', 'string', Rule::in([
                 DepositScheme::STATUS_ACTIVE,
                 DepositScheme::STATUS_INACTIVE,
@@ -748,17 +834,15 @@ class DepositSchemeController extends Controller
             }
         }
 
-        $schemeTypeUpper = strtoupper(trim($validated['scheme_type']));
-        $typeModel = SchemeType::where('code', $schemeTypeUpper)->first();
+        $resolved = $this->resolveTypeAndFrequencies($request, $validated, $depositScheme);
+        $schemeTypeUpper = $resolved['scheme_type'];
+        $typeModel = $resolved['type_model'];
+        $collectionFreq = $resolved['collection_frequency'];
+        $paymentFreq = $resolved['payment_frequency'];
+        $commissionPayoutFreq = $resolved['commission_payout_frequency'];
+        $payoutFreq = $resolved['interest_payout_frequency'];
 
-        $defaultFrequency = $typeModel?->default_frequency ?: match ($schemeTypeUpper) {
-            DepositScheme::TYPE_RD => DepositScheme::FREQ_MONTHLY,
-            DepositScheme::TYPE_DD => DepositScheme::FREQ_DAILY,
-            default => DepositScheme::FREQ_ONE_TIME,
-        };
-        $collectionFreq = $validated['collection_frequency'] ?? $depositScheme->collection_frequency ?? $defaultFrequency;
-
-        $isDouble = $request->boolean('is_double') || $schemeTypeUpper === DepositScheme::TYPE_DOUBLE;
+        $isDouble = $request->boolean('is_double') || $schemeTypeUpper === DepositScheme::TYPE_DOUBLE || $typeModel?->calculation_type === SchemeType::CALC_DOUBLE;
         if ($isDouble) {
             $validated['interest_rate'] = 0.00;
         } else {
@@ -767,7 +851,7 @@ class DepositSchemeController extends Controller
 
         $oldValues = $depositScheme->only(['name', 'code', 'scheme_type', 'min_amount', 'max_amount', 'tenure', 'tenure_unit', 'interest_rate', 'is_double', 'collection_frequency', 'status']);
 
-        DB::transaction(function () use ($depositScheme, $validated, $typeModel, $schemeTypeUpper, $collectionFreq, $request, $oldValues, $isDouble, $isKsp) {
+        DB::transaction(function () use ($depositScheme, $validated, $typeModel, $schemeTypeUpper, $collectionFreq, $paymentFreq, $commissionPayoutFreq, $payoutFreq, $request, $oldValues, $isDouble, $isKsp) {
             $depositScheme->update([
                 'name' => $validated['name'],
                 'code' => trim($validated['code']),
@@ -777,10 +861,10 @@ class DepositSchemeController extends Controller
                 'min_amount' => $validated['min_amount'],
                 'max_amount' => $validated['max_amount'] ?? null,
                 'tenure' => $validated['tenure'],
-                'tenure_unit' => $validated['tenure_unit'] ?? $depositScheme->tenure_unit ?? DepositScheme::TENURE_MONTHS,
+                'tenure_unit' => $validated['tenure_unit'] ?? $depositScheme->tenure_unit ?? ($typeModel?->default_tenure_unit ?: DepositScheme::TENURE_MONTHS),
                 'interest_rate' => $validated['interest_rate'],
                 'is_double' => $isDouble,
-                'interest_payout_frequency' => $validated['interest_payout_frequency'] ?? $depositScheme->interest_payout_frequency ?? DepositScheme::PAYOUT_AT_MATURITY,
+                'interest_payout_frequency' => $payoutFreq,
                 'senior_citizen_extra_rate' => $validated['senior_citizen_extra_rate'] ?? $depositScheme->senior_citizen_extra_rate ?? 0.00,
                 'lock_in_months' => $validated['lock_in_months'] ?? $depositScheme->lock_in_months ?? 0,
                 'allow_premature_withdrawal' => $request->has('allow_premature_withdrawal') ? $request->boolean('allow_premature_withdrawal') : ($depositScheme->allow_premature_withdrawal ?? true),
@@ -788,7 +872,10 @@ class DepositSchemeController extends Controller
                 'allow_loan_against_deposit' => $request->has('allow_loan_against_deposit') ? $request->boolean('allow_loan_against_deposit') : ($depositScheme->allow_loan_against_deposit ?? true),
                 'max_loan_percentage' => $validated['max_loan_percentage'] ?? $depositScheme->max_loan_percentage ?? 80.00,
                 'grace_period_days' => $validated['grace_period_days'] ?? $depositScheme->grace_period_days ?? 7,
+                'deposit_frequency' => $paymentFreq,
                 'collection_frequency' => $collectionFreq,
+                'payment_frequency' => $paymentFreq,
+                'commission_payout_frequency' => $commissionPayoutFreq,
                 'status' => isset($validated['status']) ? strtoupper($validated['status']) : $depositScheme->status,
                 'promotion_target_percentage' => array_key_exists('promotion_target_percentage', $validated) && $validated['promotion_target_percentage'] !== null ? (float) $validated['promotion_target_percentage'] : $depositScheme->promotion_target_percentage,
                 'ksp_configuration' => $isKsp ? $this->extractKspConfiguration($validated) : ($depositScheme->isKsp() ? null : $depositScheme->ksp_configuration),
@@ -841,6 +928,37 @@ class DepositSchemeController extends Controller
 
         return redirect()->route('admin.deposit-schemes.show', $depositScheme)
             ->with('success', "Deposit Scheme '{$depositScheme->name}' updated successfully.");
+    }
+
+    /**
+     * Synchronize all Deposit Schemes with their configured Deposit Type defaults.
+     */
+    public function syncFromTypes(): RedirectResponse
+    {
+        $this->authorizeSchemeManagement();
+
+        $totalSynced = 0;
+        $types = SchemeType::orderBy('id')->get();
+        foreach ($types as $type) {
+            $totalSynced += $type->syncLinkedSchemes($type->code, false);
+        }
+
+        // Link legacy KSP* schemes to KISAN if still unlinked
+        $kisan = $types->firstWhere('code', 'KISAN');
+        if ($kisan) {
+            DepositScheme::whereNull('scheme_type_id')
+                ->where('code', 'like', 'KSP%')
+                ->update(['scheme_type_id' => $kisan->id]);
+        }
+
+        AuditLog::record(
+            event: 'deposit_schemes_synced_with_types',
+            description: "Synchronized {$totalSynced} deposit scheme(s) from master Deposit Types."
+        );
+
+        return redirect()
+            ->route('admin.deposit-schemes.index')
+            ->with('success', "Synchronized {$totalSynced} deposit scheme(s) with master Deposit Types.");
     }
 
     /**
@@ -1004,7 +1122,7 @@ class DepositSchemeController extends Controller
      */
     public function getRates(DepositScheme $depositScheme): JsonResponse
     {
-        $depositScheme->load(['activeInterestRates', 'mrpConfiguration', 'mrpRates']);
+        $depositScheme->load(['schemeType', 'activeInterestRates', 'mrpConfiguration', 'mrpRates']);
         $isMrp = $depositScheme->isMrp();
         $mrpConfig = $depositScheme->mrpConfiguration;
 
@@ -1013,7 +1131,10 @@ class DepositSchemeController extends Controller
             'scheme_id' => $depositScheme->id,
             'scheme_name' => $depositScheme->name,
             'scheme_code' => $depositScheme->code,
+            'scheme_type_id' => $depositScheme->scheme_type_id,
             'scheme_type' => $depositScheme->scheme_type,
+            'payment_frequency' => $depositScheme->getPaymentFrequency()->value,
+            'commission_payout_frequency' => $depositScheme->getCommissionPayoutFrequency()->value,
             'collection_frequency' => $depositScheme->getEffectiveCollectionFrequency(),
             'collection_frequency_label' => $depositScheme->getCollectionFrequencyLabel(),
             'interest_payout_frequency' => $depositScheme->getEffectivePayoutFrequency(),
@@ -1193,6 +1314,140 @@ class DepositSchemeController extends Controller
             'annual_return_amount' => round((float) $validated['ksp_annual_return_amount'], 2),
             'return_frequency' => (string) $validated['ksp_return_frequency'],
             'premature_withdrawal' => (string) $validated['ksp_premature_withdrawal'],
+        ];
+    }
+
+    /**
+     * Get selectable active Deposit Types (including current scheme's type if inactive).
+     */
+    protected function getSelectableDepositTypes(?int $includeTypeId = null): Collection
+    {
+        return SchemeType::query()
+            ->where(function ($query) use ($includeTypeId): void {
+                $query->where('is_active', true);
+                if ($includeTypeId) {
+                    $query->orWhere('id', $includeTypeId);
+                }
+            })
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Build a frontend map keyed by Deposit Type ID and code for auto-fill & sync.
+     *
+     * @return array{by_id: array<int|string, array<string, mixed>>, by_code: array<string, array<string, mixed>>}
+     */
+    protected function buildDepositTypesMap(Collection $depositTypes): array
+    {
+        $byId = [];
+        $byCode = [];
+
+        foreach ($depositTypes as $type) {
+            $config = $type->toFrontendConfig();
+            $byId[(string) $type->id] = $config;
+            $byCode[strtoupper((string) $type->code)] = $config;
+        }
+
+        return [
+            'by_id' => $byId,
+            'by_code' => $byCode,
+        ];
+    }
+
+    /**
+     * Synchronize scheme_type string from scheme_type_id when a Deposit Type is picked.
+     */
+    protected function normalizeSchemeTypeInput(Request $request, ?DepositScheme $existing = null): void
+    {
+        if (! $request->filled('scheme_type_id')) {
+            return;
+        }
+
+        $picked = SchemeType::find((int) $request->input('scheme_type_id'));
+        if (! $picked) {
+            return;
+        }
+
+        if (
+            ! $request->filled('scheme_type')
+            || (
+                $existing
+                && (int) $existing->scheme_type_id !== (int) $picked->id
+                && strtoupper((string) $request->input('scheme_type')) === strtoupper((string) $existing->scheme_type)
+            )
+        ) {
+            $request->merge(['scheme_type' => $picked->code]);
+        }
+    }
+
+    /**
+     * Resolve linked Deposit Type model and synchronized payment, commission, and payout rules.
+     *
+     * @param  array<string, mixed>  $validated
+     * @return array{
+     *     scheme_type: string,
+     *     type_model: ?SchemeType,
+     *     collection_frequency: string,
+     *     payment_frequency: string,
+     *     commission_payout_frequency: string,
+     *     interest_payout_frequency: string
+     * }
+     */
+    protected function resolveTypeAndFrequencies(
+        Request $request,
+        array $validated,
+        ?DepositScheme $existing = null
+    ): array {
+        $schemeTypeUpper = strtoupper(trim((string) $validated['scheme_type']));
+        $typeModel = ! empty($validated['scheme_type_id'])
+            ? SchemeType::find((int) $validated['scheme_type_id'])
+            : SchemeType::where('code', $schemeTypeUpper)->first();
+
+        if ($typeModel && ! $request->filled('scheme_type') && $existing === null) {
+            $schemeTypeUpper = strtoupper((string) $typeModel->code);
+        }
+
+        $fallbackPaymentFreq = $typeModel?->payment_frequency ?: match ($schemeTypeUpper) {
+            DepositScheme::TYPE_RD => 'monthly',
+            DepositScheme::TYPE_DD => 'daily',
+            'KISAN' => 'yearly',
+            default => 'one_time',
+        };
+
+        $paymentFrequency = match (true) {
+            ! empty($validated['payment_frequency']) => strtolower((string) $validated['payment_frequency']),
+            ! empty($validated['collection_frequency']) => strtolower((string) $validated['collection_frequency']),
+            $existing !== null && ! empty($existing->payment_frequency) => strtolower((string) $existing->payment_frequency),
+            default => strtolower((string) $fallbackPaymentFreq),
+        };
+
+        $collectionFrequency = match (true) {
+            ! empty($validated['collection_frequency']) => strtoupper((string) $validated['collection_frequency']),
+            ! empty($validated['payment_frequency']) => strtoupper((string) $validated['payment_frequency']),
+            $existing !== null && ! empty($existing->collection_frequency) => strtoupper((string) $existing->collection_frequency),
+            default => strtoupper((string) ($typeModel?->default_frequency ?: $paymentFrequency)),
+        };
+
+        $commissionDuration = match (true) {
+            ! empty($validated['commission_payout_frequency']) => strtolower((string) $validated['commission_payout_frequency']),
+            $existing !== null && ! empty($existing->commission_payout_frequency) => strtolower((string) $existing->commission_payout_frequency),
+            default => strtolower((string) ($typeModel?->commission_duration ?: $paymentFrequency)),
+        };
+
+        $payoutFrequency = match (true) {
+            ! empty($validated['interest_payout_frequency']) => strtoupper((string) $validated['interest_payout_frequency']),
+            $existing !== null && ! empty($existing->interest_payout_frequency) => strtoupper((string) $existing->interest_payout_frequency),
+            default => strtoupper((string) ($typeModel?->payout_frequency ?: ($schemeTypeUpper === 'MIS' ? DepositScheme::PAYOUT_MONTHLY : DepositScheme::PAYOUT_AT_MATURITY))),
+        };
+
+        return [
+            'scheme_type' => $schemeTypeUpper,
+            'type_model' => $typeModel,
+            'collection_frequency' => $collectionFrequency,
+            'payment_frequency' => $paymentFrequency,
+            'commission_payout_frequency' => $commissionDuration,
+            'interest_payout_frequency' => $payoutFrequency,
         ];
     }
 

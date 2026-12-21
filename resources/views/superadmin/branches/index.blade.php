@@ -13,6 +13,121 @@
     </a>
 </div>
 
+@if(session('created_branch'))
+    @php $cb = session('created_branch'); @endphp
+    <!-- New Branch Created Notification Card with Dedicated Login Link -->
+    <div class="card mb-3 border-0 shadow-sm" style="background: var(--surface-subtle); border: 1px solid var(--border-color) !important; border-left: 4px solid #059669 !important; border-radius: 12px;">
+        <div class="card-body p-3 p-md-4">
+            <div class="d-flex align-items-start justify-content-between flex-wrap gap-3">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="rounded-circle d-flex align-items-center justify-content-center bg-success text-white shadow-xs" style="width: 44px; height: 44px; font-size: 1.25rem;">
+                        <i class="bi bi-check2"></i>
+                    </div>
+                    <div>
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <h5 class="fw-bold mb-0 text-dark">Branch Created: {{ $cb['name'] }}</h5>
+                            <span class="badge bg-success-subtle text-success border border-success-subtle font-monospace">{{ $cb['code'] }}</span>
+                        </div>
+                        <p class="text-muted small mb-0 mt-0.5">The dedicated login portal for this branch has been generated and is ready to share.</p>
+                    </div>
+                </div>
+                <div class="d-flex gap-2 align-items-center">
+                    <a href="{{ $cb['login_url'] }}" target="_blank" class="btn btn-dark btn-sm d-inline-flex align-items-center gap-1.5 shadow-2xs">
+                        <i class="bi bi-box-arrow-up-right"></i> Open Branch Portal
+                    </a>
+                </div>
+            </div>
+
+            <div class="mt-3 pt-3 border-top d-flex flex-wrap gap-4 align-items-end" style="border-color: var(--border-color) !important;">
+                <div class="flex-grow-1" style="min-width: 280px; max-width: 500px;">
+                    <label class="form-label small fw-semibold text-muted mb-1">Branch Login Portal Link:</label>
+                    <div class="input-group input-group-sm">
+                        <input type="text" readonly class="form-control font-monospace" id="createdBranchLoginUrl" value="{{ $cb['login_url'] }}">
+                        <button type="button" class="btn btn-dark" id="btnCopyCreatedBranchUrl" onclick="navigator.clipboard.writeText('{{ $cb['login_url'] }}'); this.innerHTML='<i class=\'bi bi-check2\'></i> Copied!'; setTimeout(() => this.innerHTML='<i class=\'bi bi-clipboard\'></i> Copy Link', 2000);">
+                            <i class="bi bi-clipboard"></i> Copy Link
+                        </button>
+                    </div>
+                </div>
+
+                @if(!empty($cb['admin_email']))
+                <div>
+                    <span class="text-muted small d-block">Admin Email:</span>
+                    <span class="small fw-semibold text-dark">{{ $cb['admin_email'] }}</span>
+                </div>
+                @endif
+
+                <div>
+                    <span class="text-muted small d-block">Login Credentials:</span>
+                    <span class="small fw-medium text-success"><i class="bi bi-shield-lock me-1"></i>Hidden for privacy &amp; emailed directly</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Auto-opening Success Modal for Instant Branch Link Access -->
+    <div class="modal fade" id="createdBranchModal" tabindex="-1" aria-labelledby="createdBranchModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered" style="max-width: 520px;">
+            <div class="modal-content border-0 shadow-lg" style="border-radius: 16px; overflow: hidden; background: var(--card-bg, #ffffff); border: 1px solid var(--border-color, #e2e8f0);">
+                <div class="modal-header border-0 pt-4 px-4 pb-0 d-flex justify-content-between align-items-start">
+                    <div class="d-flex align-items-center gap-3">
+                        <div class="rounded-circle d-flex align-items-center justify-content-center bg-success text-white shadow-xs" style="width: 48px; height: 48px; font-size: 1.5rem;">
+                            <i class="bi bi-check-lg"></i>
+                        </div>
+                        <div>
+                            <h5 class="modal-title fw-bold text-dark mb-0" id="createdBranchModalLabel">Branch Created!</h5>
+                            <p class="text-muted small mb-0">{{ $cb['name'] }} (<code class="font-monospace">{{ $cb['code'] }}</code>)</p>
+                        </div>
+                    </div>
+                    <button type="button" class="btn-close shadow-none" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body px-4 py-3">
+                    <div class="alert alert-success border-0 py-2.5 px-3 small mb-3 d-flex align-items-center gap-2">
+                        <i class="bi bi-shield-check fs-6 shrink-0"></i>
+                        <div>The dedicated login link for this branch is ready. Share it directly with the branch team.</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold text-dark mb-1">Dedicated Branch Login Link:</label>
+                        <div class="input-group">
+                            <input type="text" readonly class="form-control font-monospace fw-semibold" id="modalBranchLoginUrl" value="{{ $cb['login_url'] }}" style="font-size: 0.85rem;">
+                            <button type="button" class="btn btn-dark" id="btnCopyModalBranchUrl" onclick="navigator.clipboard.writeText('{{ $cb['login_url'] }}'); this.innerHTML='<i class=\'bi bi-check2\'></i> Copied!'; setTimeout(() => this.innerHTML='<i class=\'bi bi-clipboard\'></i> Copy Link', 2000);">
+                                <i class="bi bi-clipboard"></i> Copy Link
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="p-3 rounded-3 border" style="background: var(--surface-subtle); border-color: var(--border-color) !important;">
+                        <div class="row g-2 small">
+                            <div class="col-6">
+                                <span class="text-muted d-block">Branch Code</span>
+                                <span class="fw-bold font-monospace text-dark">{{ $cb['code'] }}</span>
+                            </div>
+                            @if(!empty($cb['admin_email']))
+                            <div class="col-6">
+                                <span class="text-muted d-block">Admin Email</span>
+                                <span class="fw-semibold text-dark text-truncate d-block">{{ $cb['admin_email'] }}</span>
+                            </div>
+                            @endif
+                            <div class="col-12 mt-2 pt-2 border-top" style="border-color: var(--border-color) !important;">
+                                <span class="text-muted d-block">Login Credentials</span>
+                                <span class="fw-medium text-success"><i class="bi bi-shield-lock me-1"></i>Password is hidden for security and sent directly via email.</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 pt-0 pb-4 px-4 d-flex justify-content-between gap-2">
+                    <button type="button" class="btn btn-outline-secondary btn-sm px-3" data-bs-dismiss="modal">
+                        Close
+                    </button>
+                    <a href="{{ $cb['login_url'] }}" target="_blank" class="btn btn-success btn-sm px-3 d-inline-flex align-items-center gap-1.5 shadow-2xs">
+                        <i class="bi bi-box-arrow-up-right"></i> Open Branch Portal
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+@endif
+
 <!-- Filters -->
 <div class="card mb-3">
     <div class="card-body py-2 px-3">
@@ -55,6 +170,7 @@
                         <th style="width: 45px;">#</th>
                         <th>Branch Name</th>
                         <th>Code</th>
+                        <th>Login Portal</th>
                         <th>Phone</th>
                         <th>Email</th>
                         <th>Status</th>
@@ -72,6 +188,24 @@
                                 @endif
                             </td>
                             <td><code class="font-monospace">{{ $branch->code }}</code></td>
+                            <td>
+                                <div class="d-inline-flex align-items-center gap-1">
+                                    <a href="{{ route('branch.login', ['code' => $branch->code]) }}" target="_blank"
+                                       class="btn btn-sm btn-outline-dark py-0 px-2 d-inline-flex align-items-center gap-1"
+                                       style="font-size: 0.75rem; height: 26px; border-radius: 6px;"
+                                       title="Open dedicated login portal for {{ $branch->name }}">
+                                        <i class="bi bi-box-arrow-up-right"></i>
+                                        <span>Portal</span>
+                                    </a>
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-secondary py-0 px-1.5 btn-copy-branch-url"
+                                            style="font-size: 0.75rem; height: 26px; border-radius: 6px;"
+                                            data-url="{{ route('branch.login', ['code' => $branch->code]) }}"
+                                            title="Copy branch login link">
+                                        <i class="bi bi-clipboard"></i>
+                                    </button>
+                                </div>
+                            </td>
                             <td class="small">{{ $branch->phone ?? '—' }}</td>
                             <td class="small">{{ $branch->email ?? '—' }}</td>
                             <td>
@@ -109,7 +243,7 @@
                         </tr>
                 @empty
                     <tr>
-                        <td colspan="7" class="text-center text-muted py-5">
+                        <td colspan="8" class="text-center text-muted py-5">
                             <i class="bi bi-building d-block mb-2 text-muted" style="font-size:2rem;"></i>
                             No branches found.
                             <a href="{{ route('superadmin.branches.create') }}" class="d-block mt-2 btn btn-dark btn-sm mx-auto" style="width:fit-content;">
@@ -232,7 +366,7 @@
 document.addEventListener('DOMContentLoaded', function() {
     // Delete Branch Modal Handler
     const deleteModalEl = document.getElementById('deleteBranchModal');
-    const deleteModal = deleteModalEl ? new bootstrap.Modal(deleteModalEl) : null;
+    const deleteModal = (deleteModalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(deleteModalEl) : null;
     const deleteForm = document.getElementById('deleteBranchForm');
     const deleteName = document.getElementById('deleteModalBranchName');
     const deleteCode = document.getElementById('deleteModalBranchCode');
@@ -253,7 +387,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Toggle Status Modal Handler
     const toggleModalEl = document.getElementById('toggleBranchStatusModal');
-    const toggleModal = toggleModalEl ? new bootstrap.Modal(toggleModalEl) : null;
+    const toggleModal = (toggleModalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(toggleModalEl) : null;
     const toggleForm = document.getElementById('toggleBranchStatusForm');
     const toggleTitle = document.getElementById('toggleBranchStatusModalLabel');
     const toggleSubtitle = document.getElementById('toggleModalSubtitle');
@@ -308,6 +442,29 @@ document.addEventListener('DOMContentLoaded', function() {
             }
 
             if (toggleModal) toggleModal.show();
+        });
+    });
+
+    // Auto-open created branch modal if present
+    const createdBranchModalEl = document.getElementById('createdBranchModal');
+    if (createdBranchModalEl && typeof bootstrap !== 'undefined') {
+        const createdModal = new bootstrap.Modal(createdBranchModalEl);
+        createdModal.show();
+    }
+
+    // Copy Branch Login URL Handler
+    document.querySelectorAll('.btn-copy-branch-url').forEach(btn => {
+        btn.addEventListener('click', function () {
+            const url = this.getAttribute('data-url');
+            if (url) {
+                navigator.clipboard.writeText(url).then(() => {
+                    const originalHtml = this.innerHTML;
+                    this.innerHTML = '<i class="bi bi-check2 text-success"></i>';
+                    setTimeout(() => { this.innerHTML = originalHtml; }, 2000);
+                }).catch(() => {
+                    prompt('Copy Branch Portal URL:', url);
+                });
+            }
         });
     });
 });

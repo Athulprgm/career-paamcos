@@ -15,7 +15,7 @@ Thank you for your interest in contributing to the **MultiCred Deposit & Commiss
 
 Ensure your local development environment meets the verified project specifications:
 
-- **PHP**: `^8.3` or `^8.4` (verified runtime: PHP `8.4.25`).
+- **PHP**: `^8.4.2` (platform target: `8.4.2`, verified runtime: PHP `8.4.25`).
   - Required PHP Extensions: `pdo`, `pdo_mysql`, `mbstring`, `openssl`, `bcmath`, `gd`, `fileinfo`, `curl`.
 - **Composer**: `^2.2` or later (verified runtime: Composer `2.10.2`).
 - **Node.js & npm**: Node.js `^18.0` or `^20.0` / `^22.0` (verified runtime: Node `v22.23.2`, npm `10.9.8`).

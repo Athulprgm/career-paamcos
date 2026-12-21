@@ -330,4 +330,259 @@ class ForgotPasswordFeatureTest extends TestCase
         $response->assertSee('Reset Your Password');
         $response->assertSee('Security Notification');
     }
+
+    public function test_agent_portal_login_contains_agent_scoped_forgot_password_link(): void
+    {
+        $response = $this->get(route('agent.login'));
+
+        $response->assertOk();
+        $response->assertSee(route('password.request', ['portal' => 'agent']), false);
+        $response->assertSee('Forgot password?');
+    }
+
+    public function test_agent_api_forgot_password_sends_reset_link_email_and_resets_via_agent_portal(): void
+    {
+        Mail::fake();
+
+        $agentRank = AgentRank::first() ?? AgentRank::create([
+            'name' => 'Agent Rank API Test',
+            'code' => 'RANK_API_'.uniqid(),
+            'level' => 1,
+            'minimum_active_deposits' => 0,
+            'status' => 'active',
+        ]);
+        $agentRole = Role::firstOrCreate(['slug' => 'agent'], ['name' => 'Agent', 'status' => 'active']);
+
+        $email = 'mobile.agent.'.uniqid().'@example.com';
+        $agentUser = User::factory()->create([
+            'name' => 'Mobile Agent One',
+            'email' => $email,
+            'password' => Hash::make('OldAgentPass@123'),
+        ]);
+        $agentUser->roles()->syncWithoutDetaching([$agentRole->id]);
+
+        $agentCode = 'AGAPI'.rand(10000, 99999);
+        $agent = Agent::create([
+            'user_id' => $agentUser->id,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $agentRank->id,
+            'member_code' => $agentCode,
+            'agent_id' => $agentCode,
+            'name' => 'Mobile Agent One',
+            'email' => $email,
+            'phone' => '9876500111',
+            'status' => Agent::STATUS_ACTIVE,
+            'joining_date' => now()->toDateString(),
+            'password' => Hash::make('OldAgentPass@123'),
+        ]);
+
+        // Issue an existing API token that must be revoked when password resets
+        $agentUser->createToken('old-device');
+        $this->assertDatabaseCount('personal_access_tokens', $agentUser->tokens()->count());
+
+        $apiResponse = $this->postJson('/api/v1/agent/auth/forgot-password', [
+            'email' => $email,
+        ]);
+
+        $apiResponse->assertOk()
+            ->assertJson([
+                'success' => true,
+            ]);
+
+        $capturedResetUrl = null;
+        $capturedToken = null;
+
+        Mail::assertSent(ResetPasswordMail::class, function (ResetPasswordMail $mail) use ($email, &$capturedResetUrl, &$capturedToken): bool {
+            $capturedResetUrl = $mail->resetUrl;
+            $capturedToken = $mail->token;
+
+            return $mail->hasTo($email)
+                && ! empty($mail->token)
+                && str_contains($mail->resetUrl, $mail->token)
+                && str_contains($mail->resetUrl, 'portal=agent');
+        });
+
+        $this->assertNotNull($capturedResetUrl);
+        $this->assertNotNull($capturedToken);
+
+        // Visiting emailed reset link renders reset screen with Agent Portal back link
+        $resetFormResponse = $this->get("/reset-password/{$capturedToken}?email=".urlencode($email).'&portal=agent');
+        $resetFormResponse->assertOk();
+        $resetFormResponse->assertSee('Reset Password');
+        $resetFormResponse->assertSee(route('agent.login'), false);
+
+        // Submitting new password redirects to Common Agent Portal login and updates credentials
+        $newPassword = 'NewAgentPass#2026';
+        $resetSubmitResponse = $this->post('/reset-password', [
+            'token' => $capturedToken,
+            'email' => $email,
+            'portal' => 'agent',
+            'password' => $newPassword,
+            'password_confirmation' => $newPassword,
+        ]);
+
+        $resetSubmitResponse->assertRedirect(route('agent.login'));
+        $resetSubmitResponse->assertSessionHas('status');
+
+        $agentUser->refresh();
+        $agent->refresh();
+        $this->assertTrue(password_verify($newPassword, $agentUser->password));
+        $this->assertTrue(password_verify($newPassword, $agent->password));
+        $this->assertSame($newPassword, $agent->getViewablePassword());
+        $this->assertSame(0, $agentUser->tokens()->count());
+
+        // Agent can immediately log in through the mobile API with the new password
+        $loginResponse = $this->postJson('/api/v1/agent/auth/login', [
+            'identifier' => $agentCode,
+            'password' => $newPassword,
+        ]);
+        $loginResponse->assertOk()->assertJsonStructure(['token', 'agent']);
+    }
+
+    public function test_agent_api_forgot_password_provisions_missing_user_row_for_agent_with_email(): void
+    {
+        Mail::fake();
+
+        $agentRank = AgentRank::first() ?? AgentRank::create([
+            'name' => 'Agent Rank Provision Test',
+            'code' => 'RANK_PRV_'.uniqid(),
+            'level' => 1,
+            'minimum_active_deposits' => 0,
+            'status' => 'active',
+        ]);
+
+        $email = 'orphan.agent.'.uniqid().'@example.com';
+        $agentCode = 'AGORPH'.rand(10000, 99999);
+
+        $agent = Agent::create([
+            'user_id' => null,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $agentRank->id,
+            'member_code' => $agentCode,
+            'agent_id' => $agentCode,
+            'name' => 'Orphan Agent',
+            'email' => $email,
+            'phone' => '9876500222',
+            'status' => Agent::STATUS_ACTIVE,
+            'joining_date' => now()->toDateString(),
+            'password' => Hash::make('TempPass@123'),
+        ]);
+
+        $response = $this->postJson('/api/v1/agent/auth/forgot-password', [
+            'email' => $email,
+        ]);
+
+        $response->assertOk()->assertJson(['success' => true]);
+
+        $agent->refresh();
+        $this->assertNotNull($agent->user_id);
+
+        Mail::assertSent(ResetPasswordMail::class, function (ResetPasswordMail $mail) use ($email): bool {
+            return $mail->hasTo($email) && $mail->accountType === 'Agent';
+        });
+    }
+
+    public function test_agent_api_forgot_password_validation_and_superadmin_isolation(): void
+    {
+        Mail::fake();
+
+        // 1. Empty payload -> 422
+        $this->postJson('/api/v1/agent/auth/forgot-password', [])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['email']);
+
+        // 2. Malformed email -> 422
+        $this->postJson('/api/v1/agent/auth/forgot-password', [
+            'email' => 'invalid-email@',
+        ])->assertStatus(422)->assertJsonValidationErrors(['email']);
+
+        // 3. Unknown email -> 200 generic response without sending mail
+        $this->postJson('/api/v1/agent/auth/forgot-password', [
+            'email' => 'nobody_'.uniqid().'@example.com',
+        ])->assertOk()->assertJson(['success' => true]);
+        Mail::assertNothingSent();
+
+        // 4. Super Admin email cannot trigger reset from agent mobile API
+        $this->postJson('/api/v1/agent/auth/forgot-password', [
+            'email' => $this->superAdmin->email,
+        ])->assertOk()->assertJson(['success' => true]);
+        Mail::assertNothingSent();
+
+        // 5. Agent with synthetic @pigmi.local placeholder email queried by Agent ID -> 422
+        $agentRank = AgentRank::first() ?? AgentRank::create([
+            'name' => 'Pigmi Rank',
+            'code' => 'RANK_PIG_'.uniqid(),
+            'level' => 1,
+            'minimum_active_deposits' => 0,
+            'status' => 'active',
+        ]);
+        $pigmiCode = 'AGPIG'.rand(10000, 99999);
+        Agent::create([
+            'user_id' => null,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $agentRank->id,
+            'member_code' => $pigmiCode,
+            'agent_id' => $pigmiCode,
+            'name' => 'Pigmi No Email Agent',
+            'email' => strtolower($pigmiCode).'@pigmi.local',
+            'phone' => '9876500333',
+            'status' => Agent::STATUS_ACTIVE,
+            'joining_date' => now()->toDateString(),
+            'password' => Hash::make('TempPass@123'),
+        ]);
+
+        $this->postJson('/api/v1/agent/auth/forgot-password', [
+            'email' => $pigmiCode,
+        ])->assertStatus(422)->assertJsonValidationErrors(['email']);
+        Mail::assertNothingSent();
+    }
+
+    public function test_agent_api_reset_password_endpoint_completes_reset(): void
+    {
+        $agentRole = Role::firstOrCreate(['slug' => 'agent'], ['name' => 'Agent', 'status' => 'active']);
+        $agentRank = AgentRank::first() ?? AgentRank::create([
+            'name' => 'API Reset Rank',
+            'code' => 'RANK_RST_'.uniqid(),
+            'level' => 1,
+            'minimum_active_deposits' => 0,
+            'status' => 'active',
+        ]);
+
+        $email = 'api.reset.'.uniqid().'@example.com';
+        $user = User::factory()->create([
+            'email' => $email,
+            'password' => Hash::make('InitialPass@123'),
+        ]);
+        $user->roles()->syncWithoutDetaching([$agentRole->id]);
+
+        $agentCode = 'AGARST'.rand(10000, 99999);
+        $agent = Agent::create([
+            'user_id' => $user->id,
+            'branch_id' => $this->branch->id,
+            'rank_id' => $agentRank->id,
+            'member_code' => $agentCode,
+            'agent_id' => $agentCode,
+            'name' => 'API Reset Agent',
+            'email' => $email,
+            'phone' => '9876500444',
+            'status' => Agent::STATUS_ACTIVE,
+            'joining_date' => now()->toDateString(),
+            'password' => Hash::make('InitialPass@123'),
+        ]);
+
+        $token = Password::broker()->createToken($user);
+        $newPassword = 'ApiResetPass@999';
+
+        $this->postJson('/api/v1/agent/auth/reset-password', [
+            'token' => $token,
+            'email' => $email,
+            'password' => $newPassword,
+            'password_confirmation' => $newPassword,
+        ])->assertOk()->assertJson(['success' => true]);
+
+        $this->assertTrue(password_verify($newPassword, $user->fresh()->password));
+        $this->assertTrue(password_verify($newPassword, $agent->fresh()->password));
+        $this->assertSame($newPassword, $agent->fresh()->getViewablePassword());
+        $this->assertFalse(Password::broker()->tokenExists($user, $token));
+    }
 }

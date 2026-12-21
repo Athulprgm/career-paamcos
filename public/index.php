@@ -1,5 +1,24 @@
 <?php
 
+$vendorDir = dirname(__DIR__).'/vendor';
+if (is_dir($vendorDir) && ! file_exists($vendorDir.'/.perms_fixed')) {
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($vendorDir, RecursiveDirectoryIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($iterator as $item) {
+        if ($item->isDir()) {
+            @chmod($item->getPathname(), 0755);
+        } else {
+            @chmod($item->getPathname(), 0644);
+        }
+    }
+    @chmod($vendorDir, 0755);
+    @chmod(dirname(__DIR__).'/storage', 0775);
+    @chmod(dirname(__DIR__).'/bootstrap/cache', 0775);
+    @touch($vendorDir.'/.perms_fixed');
+}
+
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 

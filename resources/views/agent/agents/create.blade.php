@@ -11,9 +11,10 @@
             <span class="text-dark fw-semibold">New Agent</span>
         </div>
     </div>
-    <div class="w-100 w-sm-auto">
-        <a href="{{ route('agent.agents.index') }}" class="btn btn-outline-dark btn-sm w-100 w-sm-auto text-nowrap">
-            <i class="bi bi-arrow-left me-1"></i> Back to My Team
+    <div>
+        <a href="{{ route('agent.agents.index') }}" class="btn btn-outline-secondary btn-sm text-nowrap d-inline-flex align-items-center gap-1 px-3 py-1">
+            <i class="bi bi-arrow-left"></i>
+            <span>Back to My Team</span>
         </a>
     </div>
 </div>
@@ -24,7 +25,7 @@
         <div class="card border mb-3 mb-md-4 bg-light">
             <div class="card-body p-3">
                 <div class="d-flex flex-column flex-sm-row align-items-start align-items-sm-center gap-3">
-                    <div class="bg-dark text-white p-3 d-flex align-items-center justify-content-center flex-shrink-0" style="width: 48px; height: 48px;">
+                    <div class="stat-icon emerald rounded-3 d-flex align-items-center justify-content-center flex-shrink-0" style="width: 48px; height: 48px;">
                         <i class="bi bi-diagram-3-fill fs-5"></i>
                     </div>
                     <div class="flex-grow-1 min-w-0">
@@ -77,12 +78,12 @@
                             </div>
                             <div class="input-group">
                                 <input type="text" id="agent_id" name="agent_id" class="form-control font-monospace @error('agent_id') is-invalid @enderror"
-                                       value="{{ old('agent_id') }}" placeholder="Auto-generated from joining date (e.g. PAG11261)">
+                                       value="{{ old('agent_id') }}" placeholder="Auto-generated from joining date (e.g. PAG11262)">
                                 <button type="button" class="btn btn-outline-secondary" id="btn_generate_agent_id" title="Generate next unique Agent ID">
                                     <i class="bi bi-arrow-repeat me-1"></i> Auto Generate
                                 </button>
                             </div>
-                            <div class="form-text small">Format: PAG + MM + YY + Seq (e.g. PAG11261). Auto-generated on save if left blank.</div>
+                            <div class="form-text small">Format: PAG + MM + YY + Seq (e.g. PAG11262). Auto-generated on save if left blank.</div>
                             @error('agent_id')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
                         </div>
 
@@ -148,6 +149,7 @@
                                 placeholder="Enter password manually or click Auto-Generate"
                                 hint="Create password manually (minimum 6 characters) or leave blank to auto-generate & email credentials to the agent."
                                 checkboxLabel="Send Welcome Email with credentials to agent's email"
+                                :showPasswordToggle="true"
                             />
                         </div>
 
@@ -195,7 +197,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (isNaN(d.getTime())) d = new Date();
         const mm = String(d.getMonth() + 1).padStart(2, '0');
         const yy = String(d.getFullYear()).slice(-2);
-        return 'PAG' + mm + yy + '1';
+        return 'PAG' + mm + yy + '2';
     }
 
     function fetchNextId(force = false) {

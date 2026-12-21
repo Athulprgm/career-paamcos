@@ -18,14 +18,15 @@ use Tests\TestCase;
 /**
  * RD Installment Validation, Interest Calculation, and Projected Summary Tests.
  *
- * Approved Formula:
- * r = Annual Interest Rate / 1200
- * Maturity = P × ((1 + r)^n − 1) / r
- * Principal = P × n
- * Interest = Maturity − Principal
+ * Approved Formula (Half-Yearly Cumulative / Compounding, rounded to nearest 5):
+ * i = Annual Interest Rate / 200
+ * Raw Maturity = sum_{m=1}^{n} P * (1 + i)^(m / 6)
+ * Maturity = round(Raw Maturity / 5) * 5 (when rate > 0; ends in 0 or 5)
+ * Principal = P * n
+ * Interest = Maturity - Principal
  *
- * This is the monthly-compounding ordinary annuity formula used in cooperative
- * society RD schemes and implemented in Deposit::calculateMaturityAmount() for type=RD.
+ * Implemented in Deposit::calculateRdHalfYearlyCompound() and used by
+ * Deposit::calculateMaturityAmount() for type=RD (CALC_RECURRING).
  */
 class RdDepositCalculationTest extends TestCase
 {
@@ -196,25 +197,76 @@ class RdDepositCalculationTest extends TestCase
     }
 
     // =======================================================================
-    //  2. TOTAL SCHEDULED PRINCIPAL & SIMPLE INTEREST PRODUCT METHOD
+    //  2. TOTAL SCHEDULED PRINCIPAL & HALF-YEARLY COMPOUND BREAKDOWN
     // =======================================================================
 
     /** @test */
     public function test_calculates_correct_total_scheduled_principal_for_rd(): void
     {
         // P=500, n=12, r=7%
-        // monthly_interest = floor((500 * 0.07 / 12) * 100) / 100 = 2.91
-        // total_interest = 2.91 * (12 * 13 / 2) = 2.91 * 78 = 226.98
+        // Half-yearly compounding: sum_{m=1}^{12} 500 * (1 + 7/200)^(m/6) = 6229.05 -> nearest 5 = 6230.00
         // total_principal = 500 * 12 = 6000.00
-        // maturity_value = 6000.00 + 226.98 = 6226.98
+        // total_interest = 6230.00 - 6000.00 = 230.00
         $maturity = Deposit::calculateMaturityAmount(500.0, 7.0, 12, 'MONTHS', 'RD', 'MONTHLY');
 
         $principal = 500.0 * 12; // 6000.00
-        $interest = round($maturity - $principal, 2); // 226.98
+        $interest = round($maturity - $principal, 2); // 230.00
 
         $this->assertEquals(6000.00, $principal);
-        $this->assertEquals(6226.98, $maturity);
-        $this->assertEquals(226.98, $interest);
+        $this->assertEquals(6230.00, $maturity);
+        $this->assertEquals(230.00, $interest);
+    }
+
+    /** @test */
+    public function test_calculates_rd_half_yearly_compound_breakdown_and_schedule(): void
+    {
+        // P=500, n=12, r=10%
+        // Half-yearly rate i = 10 / 200 = 0.05
+        // Raw Maturity = sum_{m=1}^{12} 500 * (1.05)^(m/6) = 6328.16 -> nearest 5 = 6330.00
+        // total_principal = 6000.00, total_interest = 330.00
+        $breakdown = Deposit::calculateRdHalfYearlyCompound(500.0, 12, 10.0);
+
+        $this->assertEquals(0.05, $breakdown['half_yearly_rate']);
+        $this->assertEquals(6000.00, $breakdown['total_principal']);
+        $this->assertEquals(330.00, $breakdown['total_interest']);
+        $this->assertEquals(6330.00, $breakdown['maturity_value']);
+        $this->assertCount(12, $breakdown['schedule']);
+
+        // Month 1: installment=500, cumulative_principal=500, months_invested=12, installment_interest=51.25, closing_balance=504.08
+        $this->assertEquals(1, $breakdown['schedule'][0]['month']);
+        $this->assertEquals(500.00, $breakdown['schedule'][0]['cumulative_principal']);
+        $this->assertEquals(12, $breakdown['schedule'][0]['months_invested']);
+        $this->assertEquals(51.25, $breakdown['schedule'][0]['installment_interest']);
+        $this->assertEquals(4.08, $breakdown['schedule'][0]['cumulative_interest']);
+        $this->assertEquals(504.08, $breakdown['schedule'][0]['closing_balance']);
+
+        // Month 12: cumulative_principal=6000, cumulative_interest=330.00, closing_balance=6330.00
+        $this->assertEquals(12, $breakdown['schedule'][11]['month']);
+        $this->assertEquals(6000.00, $breakdown['schedule'][11]['cumulative_principal']);
+        $this->assertEquals(1, $breakdown['schedule'][11]['months_invested']);
+        $this->assertEquals(4.08, $breakdown['schedule'][11]['installment_interest']);
+        $this->assertEquals(330.00, $breakdown['schedule'][11]['cumulative_interest']);
+        $this->assertEquals(6330.00, $breakdown['schedule'][11]['closing_balance']);
+
+        // Verify rounding down to nearest 5 (ends in 5): P=1000, n=12, r=10% -> raw 12656.32 -> 12655.00
+        $roundDown = Deposit::calculateRdHalfYearlyCompound(1000.0, 12, 10.0);
+        $this->assertEquals(12000.00, $roundDown['total_principal']);
+        $this->assertEquals(655.00, $roundDown['total_interest']);
+        $this->assertEquals(12655.00, $roundDown['maturity_value']);
+
+        // Verify Deposit::getRdInterestBreakdown() returns the half-yearly compound breakdown rounded to nearest 5
+        $deposit = new Deposit([
+            'amount' => 1000.0,
+            'tenure' => 3,
+            'tenure_unit' => 'YEARS',
+            'deposit_type' => 'RD',
+            'collection_frequency' => 'MONTHLY',
+            'interest_rate' => 11.0,
+        ]);
+        $instanceBreakdown = $deposit->getRdInterestBreakdown();
+        $this->assertEquals(36000.00, $instanceBreakdown['total_principal']);
+        $this->assertEquals(6645.00, $instanceBreakdown['total_interest']);
+        $this->assertEquals(42645.00, $instanceBreakdown['maturity_value']);
     }
 
     /** @test */
@@ -267,58 +319,53 @@ class RdDepositCalculationTest extends TestCase
     /** @test */
     public function test_calculates_rd_maturity_and_interest_for_12_month_tenure(): void
     {
-        // P=500, n=12, r=7% -> monthly_interest = 2.91, sum_of_months = 78
-        // Interest = 2.91 * 78 = 226.98, Maturity = 6000 + 226.98 = 6226.98
+        // P=500, n=12, r=7% -> half-yearly compound raw 6229.05 -> nearest 5 = 6230.00, interest = 230.00
         $maturity = Deposit::calculateMaturityAmount(500.0, 7.0, 12, 'MONTHS', 'RD', 'MONTHLY');
         $principal = 500.0 * 12;
         $interest = round($maturity - $principal, 2);
 
-        $this->assertEquals(6226.98, $maturity);
+        $this->assertEquals(6230.00, $maturity);
         $this->assertEquals(6000.00, $principal);
-        $this->assertEquals(226.98, $interest);
+        $this->assertEquals(230.00, $interest);
     }
 
     /** @test */
     public function test_calculates_rd_maturity_and_interest_for_24_month_tenure(): void
     {
-        // P=1000, n=24, r=8% -> monthly_interest = floor(6.6666... * 100)/100 = 6.66
-        // sum_of_months = 24 * 25 / 2 = 300
-        // Interest = 6.66 * 300 = 1998.00, Principal = 24000.00, Maturity = 25998.00
+        // P=1000, n=24, r=8% -> half-yearly compound raw 26070.05 -> nearest 5 = 26070.00, interest = 2070.00
         $maturity = Deposit::calculateMaturityAmount(1000.0, 8.0, 24, 'MONTHS', 'RD', 'MONTHLY');
         $principal = 1000.0 * 24;
         $interest = round($maturity - $principal, 2);
 
-        $this->assertEquals(25998.00, $maturity);
+        $this->assertEquals(26070.00, $maturity);
         $this->assertEquals(24000.00, $principal);
-        $this->assertEquals(1998.00, $interest);
+        $this->assertEquals(2070.00, $interest);
     }
 
     /** @test */
     public function test_calculates_rd_maturity_and_interest_for_36_month_tenure(): void
     {
-        // P=1000, n=36, r=8% -> monthly_interest = 6.66, sum_of_months = 36 * 37 / 2 = 666
-        // Interest = 6.66 * 666 = 4435.56, Principal = 36000.00, Maturity = 40435.56
+        // P=1000, n=36, r=8% -> half-yearly compound raw 40721.41 -> nearest 5 = 40720.00, interest = 4720.00
         $maturity = Deposit::calculateMaturityAmount(1000.0, 8.0, 36, 'MONTHS', 'RD', 'MONTHLY');
         $principal = 1000.0 * 36;
         $interest = round($maturity - $principal, 2);
 
-        $this->assertEquals(40435.56, $maturity);
+        $this->assertEquals(40720.00, $maturity);
         $this->assertEquals(36000.00, $principal);
-        $this->assertEquals(4435.56, $interest);
+        $this->assertEquals(4720.00, $interest);
     }
 
     /** @test */
     public function test_calculates_rd_maturity_and_interest_for_48_month_tenure(): void
     {
-        // P=1000, n=48, r=8% -> monthly_interest = 6.66, sum_of_months = 48 * 49 / 2 = 1176
-        // Interest = 6.66 * 1176 = 7832.16, Principal = 48000.00, Maturity = 55832.16
+        // P=1000, n=48, r=8% -> half-yearly compound raw 56568.32 -> nearest 5 = 56570.00, interest = 8570.00
         $maturity = Deposit::calculateMaturityAmount(1000.0, 8.0, 48, 'MONTHS', 'RD', 'MONTHLY');
         $principal = 1000.0 * 48;
         $interest = round($maturity - $principal, 2);
 
-        $this->assertEquals(55832.16, $maturity);
+        $this->assertEquals(56570.00, $maturity);
         $this->assertEquals(48000.00, $principal);
-        $this->assertEquals(7832.16, $interest);
+        $this->assertEquals(8570.00, $interest);
     }
 
     /** @test */
@@ -340,12 +387,12 @@ class RdDepositCalculationTest extends TestCase
     {
         // RD must NOT treat the entire scheduled principal as deposited on day 1.
         // Lump-sum 12-month interest on 6000 at 7% = 420 -> 6420.00
-        // RD Simple Interest Product Method gives 6226.98 -- these must differ
+        // RD Half-Yearly Compound (rounded to nearest 5) gives 6230.00 -- these must differ
         $rdMaturity = Deposit::calculateMaturityAmount(500.0, 7.0, 12, 'MONTHS', 'RD', 'MONTHLY');
         $lumpMaturity = Deposit::calculateMaturityAmount(6000.0, 7.0, 12, 'MONTHS', 'FD', 'ONE_TIME');
 
         $this->assertNotEquals($lumpMaturity, $rdMaturity, 'RD must not use lump-sum formula');
-        $this->assertEquals(6226.98, $rdMaturity);
+        $this->assertEquals(6230.00, $rdMaturity);
     }
 
     // =======================================================================
@@ -355,9 +402,9 @@ class RdDepositCalculationTest extends TestCase
     /** @test */
     public function test_calculates_correct_maturity_amount_for_rd(): void
     {
-        // P=500, n=12, r=7% -> maturity = 6226.98
+        // P=500, n=12, r=7% -> half-yearly compound raw 6229.05 -> nearest 5 = 6230.00
         $maturity = Deposit::calculateMaturityAmount(500.0, 7.0, 12, 'MONTHS', 'RD', 'MONTHLY');
-        $this->assertEquals(6226.98, $maturity);
+        $this->assertEquals(6230.00, $maturity);
     }
 
     /** @test */
@@ -379,8 +426,8 @@ class RdDepositCalculationTest extends TestCase
             ->latest()->first();
 
         $this->assertNotNull($deposit);
-        $this->assertEquals(6226.98, (float) $deposit->maturity_amount,
-            'Backend must use server-calculated 6226.98, not the injected client value');
+        $this->assertEquals(6230.00, (float) $deposit->maturity_amount,
+            'Backend must use server-calculated 6230.00, not the injected client value');
     }
 
     // =======================================================================

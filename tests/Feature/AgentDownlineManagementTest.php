@@ -499,4 +499,53 @@ class AgentDownlineManagementTest extends TestCase
         ]);
         $responsePost->assertRedirect();
     }
+
+    public function test_downline_next_id_ignores_soft_deleted_agents(): void
+    {
+        Agent::create([
+            'member_code' => 'PAG03271',
+            'agent_id' => 'PAG03271',
+            'name' => 'March Super Admin',
+            'email' => 'march_sa_'.uniqid().'@test.com',
+            'phone' => '9876543201',
+            'rank_id' => $this->rank->id,
+            'status' => 'active',
+            'joining_date' => '2027-03-01',
+        ]);
+
+        $deletedDownline = Agent::create([
+            'member_code' => 'PAG03272',
+            'agent_id' => 'PAG03272',
+            'name' => 'Deleted Downline',
+            'email' => 'march_del_'.uniqid().'@test.com',
+            'phone' => '9876543202',
+            'rank_id' => $this->rank->id,
+            'parent_agent_id' => $this->agent1->id,
+            'status' => 'active',
+            'joining_date' => '2027-03-02',
+        ]);
+        $deletedDownline->delete();
+
+        $nextResponse = $this->actingAs($this->agentUser1)
+            ->getJson(route('agent.agents.next-id', ['joining_date' => '2027-03-10']));
+        $nextResponse->assertOk();
+        $this->assertSame('PAG03272', $nextResponse->json('agent_id'));
+
+        $email = 'march_new_'.uniqid().'@test.com';
+        $storeResponse = $this->actingAs($this->agentUser1)->post(route('agent.agents.store'), [
+            'name' => 'Recruited March Two',
+            'agent_id' => '',
+            'email' => $email,
+            'phone' => '9876543203',
+            'rank_id' => $this->rank->id,
+            'joining_date' => '2027-03-10',
+        ]);
+        $storeResponse->assertRedirect(route('agent.agents.index'));
+
+        $this->assertDatabaseHas('agents', [
+            'email' => $email,
+            'agent_id' => 'PAG03272',
+            'member_code' => 'PAG03272',
+        ]);
+    }
 }

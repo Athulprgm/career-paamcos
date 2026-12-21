@@ -95,6 +95,83 @@
             </div>
         </div>
     </div>
+
+    <!-- Live Branch Login Portal Preview Panel -->
+    <div class="col-lg-5">
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-link-45deg me-1"></i> Dedicated Login Portal</span>
+                <span class="badge bg-success-subtle text-success">Live Link Preview</span>
+            </div>
+            <div class="card-body p-4">
+                <p class="text-muted small mb-3">
+                    Every branch automatically gets a dedicated login portal with branch branding, branch name, and isolated authentication.
+                </p>
+
+                <div class="p-3 mb-3 rounded-3 border" style="background: var(--surface-subtle, #f8fafc);">
+                    <div class="text-xs text-muted mb-1 text-uppercase fw-semibold">Branch Name</div>
+                    <div class="fw-bold fs-15 mb-2.5 text-truncate" id="previewBranchName" style="color: var(--text-heading, #0f172a);">Main Central Branch</div>
+
+                    <div class="text-xs text-muted mb-1 text-uppercase fw-semibold">Branch Portal URL</div>
+                    <div class="input-group input-group-sm">
+                        <input type="text" readonly class="form-control font-monospace" id="previewLoginUrl" value="{{ url('/branch/BR001/login') }}">
+                        <button type="button" class="btn btn-outline-dark" id="btnCopyPreviewUrl">
+                            <i class="bi bi-clipboard"></i> Copy
+                        </button>
+                    </div>
+                </div>
+
+                <div class="small text-muted d-flex align-items-start gap-2">
+                    <i class="bi bi-info-circle text-muted mt-0.5 shrink-0"></i>
+                    <div>
+                        Once created, this link will be presented in a popup modal, shown on the branches table, and dispatched in the welcome email to the branch admin.
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
+
+@push('scripts')
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const nameInput = document.getElementById('name');
+    const codeInput = document.getElementById('code');
+    const previewName = document.getElementById('previewBranchName');
+    const previewUrl = document.getElementById('previewLoginUrl');
+    const btnCopy = document.getElementById('btnCopyPreviewUrl');
+    const baseUrl = "{{ url('/branch') }}";
+
+    function updatePreview() {
+        const nameVal = nameInput ? nameInput.value.trim() : '';
+        const codeVal = codeInput ? codeInput.value.trim().toUpperCase() : '';
+
+        if (previewName) {
+            previewName.textContent = nameVal || 'Branch Name Preview';
+        }
+
+        const safeCode = codeVal ? encodeURIComponent(codeVal) : 'BR001';
+        if (previewUrl) {
+            previewUrl.value = `${baseUrl}/${safeCode}/login`;
+        }
+    }
+
+    if (nameInput) nameInput.addEventListener('input', updatePreview);
+    if (codeInput) codeInput.addEventListener('input', updatePreview);
+
+    if (btnCopy && previewUrl) {
+        btnCopy.addEventListener('click', function () {
+            navigator.clipboard.writeText(previewUrl.value).then(() => {
+                const originalHtml = btnCopy.innerHTML;
+                btnCopy.innerHTML = '<i class="bi bi-check2 text-success"></i> Copied!';
+                setTimeout(() => { btnCopy.innerHTML = originalHtml; }, 2000);
+            });
+        });
+    }
+
+    updatePreview();
+});
+</script>
+@endpush
 
 @endsection

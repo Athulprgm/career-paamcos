@@ -40,6 +40,10 @@
        class="btn btn-sm {{ $typeFilter === 'promotions' ? 'btn-dark' : 'btn-outline-dark' }}">
         <i class="bi bi-award-fill me-1 text-success"></i> Promotion Requests ({{ $counts['promotions'] }})
     </a>
+    <a href="{{ route('branch-admin.notifications', ['type' => 'shares']) }}"
+       class="btn btn-sm {{ $typeFilter === 'shares' ? 'btn-dark' : 'btn-outline-dark' }}">
+        <i class="bi bi-pie-chart-fill me-1 text-success"></i> Share Purchases ({{ $counts['shares'] ?? 0 }})
+    </a>
     <a href="{{ route('branch-admin.notifications', ['type' => 'notices']) }}"
        class="btn btn-sm {{ $typeFilter === 'notices' ? 'btn-dark' : 'btn-outline-dark' }}">
         <i class="bi bi-info-circle-fill me-1 text-secondary"></i> Admin Notices ({{ $counts['notices'] }})
@@ -184,6 +188,48 @@
                                         <a href="{{ route('admin.career.requests.show', $req) }}" class="btn btn-sm btn-dark">
                                             Review
                                         </a>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    @endif
+
+    {{-- ── 5b. Pending Share Purchases ───────────────────────────────────── --}}
+    @if(in_array($typeFilter, ['all', 'shares']) && ($pendingSharePurchases ?? collect())->isNotEmpty())
+    <div class="col-12">
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-pie-chart me-2 text-success"></i>Pending Share Purchase Verifications &amp; Approvals</span>
+                <span class="badge-pending">{{ $pendingSharePurchases->count() }} pending</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table mb-0 align-middle">
+                        <thead>
+                            <tr>
+                                <th>Txn #</th>
+                                <th>Shareholder</th>
+                                <th>Shares</th>
+                                <th>Amount</th>
+                                <th>Status</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($pendingSharePurchases as $shareTx)
+                                <tr>
+                                    <td class="font-monospace fw-semibold">{{ $shareTx->transaction_number }}</td>
+                                    <td>{{ $shareTx->holder_name }} ({{ $shareTx->holder_type }})</td>
+                                    <td class="fw-bold">{{ number_format($shareTx->shares_count) }}</td>
+                                    <td class="fw-bold">₹{{ number_format((float) $shareTx->amount, 2) }}</td>
+                                    <td><span class="{{ $shareTx->getStatusBadgeClass() }}">{{ str_replace('_', ' ', $shareTx->status) }}</span></td>
+                                    <td class="text-end">
+                                        <a href="{{ route('admin.shares.transactions.show', $shareTx) }}" class="btn btn-sm btn-dark">Review</a>
                                     </td>
                                 </tr>
                             @endforeach

@@ -28,6 +28,14 @@ class Branch extends Model
         'is_active' => 'boolean',
     ];
 
+    /**
+     * Get the dedicated login URL for this branch.
+     */
+    public function getLoginUrlAttribute(): string
+    {
+        return route('branch.login', ['code' => $this->code]);
+    }
+
     // ─── Relationships ───────────────────────────────────────────────────────
 
     public function admins()
@@ -78,6 +86,16 @@ class Branch extends Model
     public function promotionRequests()
     {
         return $this->hasMany(PromotionRequest::class);
+    }
+
+    public function shareAccounts()
+    {
+        return $this->hasMany(ShareAccount::class);
+    }
+
+    public function shareTransactions()
+    {
+        return $this->hasMany(ShareTransaction::class);
     }
 
     // ─── Scopes ──────────────────────────────────────────────────────────────

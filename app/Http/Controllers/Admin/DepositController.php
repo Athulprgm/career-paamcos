@@ -385,7 +385,12 @@ class DepositController extends Controller
             ];
         })->values();
 
+        $preselectedAgentId = $request->query('agent_id');
+        $isSelfDepositRequested = $request->boolean('self');
+
         return view('admin.deposits.create', compact(
+            'preselectedAgentId',
+            'isSelfDepositRequested',
             'branches',
             'agentLeads',
             'leadsJson',
@@ -415,6 +420,11 @@ class DepositController extends Controller
 
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
+
+        $isSelfDeposit = $request->boolean('is_agent_self_deposit');
+        if ($isSelfDeposit) {
+            $this->applyAgentAsAccountHolder($request);
+        }
 
         // Resolve lead conversion if lead_id or customer_id format "lead_X" is sent
         $rawCustomerId = $request->input('customer_id');
@@ -457,6 +467,7 @@ class DepositController extends Controller
             'manual_customer_name' => ['nullable', 'string', 'max:255'],
             'manual_customer_mobile' => ['nullable', 'string', 'max:20'],
             'manual_customer_email' => ['nullable', 'email', 'max:255'],
+            'manual_customer_address' => ['nullable', 'string', 'max:500'],
             'branch_id' => ['nullable', 'integer', 'exists:branches,id'],
             'agent_id' => ['nullable', 'integer', 'exists:agents,id'],
             'deposit_scheme_id' => ['required', 'integer', 'exists:deposit_schemes,id'],
@@ -688,7 +699,7 @@ class DepositController extends Controller
         }
 
         // 8. Create Customer (if new) and Deposit atomically inside transaction
-        [$deposit, $commission, $convertedLead] = DB::transaction(function () use ($validated, $customer, $lead, $agent, $scheme, $startDate, $tenure, $tenureUnit, $interestRate, $depositInterestRateId, $maturityDate, $maturityAmount, $initialStatus, $canDirectActivate, $isDouble, $isSeniorCitizen, $payoutFrequency, $isKsp, $kspProjection) {
+        [$deposit, $commission, $convertedLead] = DB::transaction(function () use ($validated, $isSelfDeposit, $customer, $lead, $agent, $scheme, $startDate, $tenure, $tenureUnit, $interestRate, $depositInterestRateId, $maturityDate, $maturityAmount, $initialStatus, $canDirectActivate, $isDouble, $isSeniorCitizen, $payoutFrequency, $isKsp, $kspProjection) {
             if (! $customer) {
                 $customer = $this->createDepositCustomer($validated, $lead, $agent);
             }
@@ -738,6 +749,7 @@ class DepositController extends Controller
                 'lead_id' => $validated['lead_id'] ?? null,
                 'branch_id' => $validated['branch_id'],
                 'agent_id' => $agent->id,
+                'self_agent_id' => $isSelfDeposit ? $agent->id : null,
                 'deposit_scheme_id' => $scheme->id,
                 'deposit_interest_rate_id' => $depositInterestRateId,
                 'deposit_type' => $scheme->scheme_type ?? DepositScheme::TYPE_FD,
@@ -779,7 +791,7 @@ class DepositController extends Controller
                 event: 'deposit_created',
                 description: "Created deposit [{$deposit->deposit_number}] ({$deposit->deposit_type}) for customer [{$customer->name}] under scheme [{$scheme->name}] with amount ₹".number_format($deposit->amount, 2).' (Maturity ₹'.number_format($deposit->maturity_amount, 2).$auditSuffix."). Payment: {$paymentMode}. Status: {$initialStatus}.",
                 auditable: $deposit,
-                newValues: $deposit->only(['deposit_number', 'customer_id', 'lead_id', 'branch_id', 'agent_id', 'deposit_scheme_id', 'deposit_type', 'amount', 'start_date', 'tenure', 'is_double', 'maturity_date', 'maturity_amount', 'payment_mode', 'status']),
+                newValues: $deposit->only(['deposit_number', 'customer_id', 'lead_id', 'branch_id', 'agent_id', 'self_agent_id', 'deposit_scheme_id', 'deposit_type', 'amount', 'start_date', 'tenure', 'is_double', 'maturity_date', 'maturity_amount', 'payment_mode', 'status']),
                 amount: (float) $deposit->amount
             );
 
@@ -1035,6 +1047,20 @@ class DepositController extends Controller
             throw ValidationException::withMessages([
                 'agent_id' => 'The selected sourcing advisor / agent is inactive or not found.',
             ]);
+        }
+
+        if ($deposit->self_agent_id) {
+            if ((int) $deposit->self_agent_id !== (int) $agent->id) {
+                throw ValidationException::withMessages([
+                    'agent_id' => "This is the agent's own deposit, so its agent cannot be changed.",
+                ]);
+            }
+
+            if (! empty($validated['lead_id'])) {
+                throw ValidationException::withMessages([
+                    'lead_id' => "An agent's own deposit cannot be linked to a lead.",
+                ]);
+            }
         }
 
         if ($agent->branch_id !== null && (int) $agent->branch_id !== (int) $deposit->branch_id) {
@@ -2341,6 +2367,30 @@ class DepositController extends Controller
     }
 
     /**
+     * Fill the account holder from the selected agent for the agent's own deposit.
+     * Submitted customer and lead details are discarded.
+     */
+    protected function applyAgentAsAccountHolder(Request $request): void
+    {
+        $agent = Agent::find($request->input('agent_id'));
+        if (! $agent) {
+            throw ValidationException::withMessages([
+                'agent_id' => "Select the agent for the agent's own deposit.",
+            ]);
+        }
+
+        $request->merge([
+            'customer_id' => null,
+            'lead_id' => null,
+            'manual_customer_name' => $agent->name,
+            'manual_customer_mobile' => $agent->phone,
+            'manual_customer_email' => $agent->email,
+            'manual_customer_address' => $agent->address,
+            'branch_id' => $agent->branch_id ?? $request->input('branch_id'),
+        ]);
+    }
+
+    /**
      * Find an existing customer from explicit selection, converted lead, or matching branch/name/mobile.
      *
      * @param  array<string, mixed>  $validated
@@ -2420,7 +2470,7 @@ class DepositController extends Controller
             'mobile' => $mobile,
             'email' => trim((string) ($validated['manual_customer_email'] ?? '')) ?: $lead?->email,
             'date_of_birth' => null,
-            'address' => $lead?->address,
+            'address' => $lead?->address ?? $validated['manual_customer_address'] ?? null,
             'pin_code' => null,
             'branch_id' => $validated['branch_id'],
             'agent_id' => $agent->id,

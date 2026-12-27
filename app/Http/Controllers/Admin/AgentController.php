@@ -82,7 +82,11 @@ class AgentController extends Controller
     {
         $restrictedBranchId = $this->getRestrictedBranchId();
 
-        $query = Agent::normalAgents()->with(['branch', 'rank', 'reportingStaff', 'parentAgent', 'user.roles']);
+        $countOwnDeposits = ['selfDeposits' => fn ($q) => $q->where('status', '!=', Deposit::STATUS_REJECTED)];
+
+        $query = Agent::normalAgents()
+            ->with(['branch', 'rank', 'reportingStaff', 'parentAgent', 'user.roles'])
+            ->withCount($countOwnDeposits);
 
         // Structural branch restriction: branch-bound users only see agents in their assigned branch
         if ($restrictedBranchId !== null) {
@@ -121,7 +125,7 @@ class AgentController extends Controller
             $hasActiveFilter = $request->filled('search') || $request->filled('rank_id') || $request->filled('status') || $request->filled('branch_id');
             $ddAgent = Agent::getDeputyDirectorAgent();
             if ($ddAgent && ! $agents->contains('id', $ddAgent->id) && $restrictedBranchId === null && ! $hasActiveFilter) {
-                $agents->prepend($ddAgent);
+                $agents->prepend($ddAgent->loadCount($countOwnDeposits));
             }
             $agentTree = $this->buildAgentTree($agents);
         }

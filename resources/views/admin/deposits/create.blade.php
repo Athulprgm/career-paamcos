@@ -98,6 +98,17 @@
                 </div>
                 <div class="card-body p-3">
                     <div class="row g-3">
+                        <div class="col-12">
+                            <div class="form-check m-0">
+                                <input class="form-check-input" type="checkbox" name="is_agent_self_deposit" value="1" id="is_agent_self_deposit"
+                                       {{ old('is_agent_self_deposit', $isSelfDepositRequested) ? 'checked' : '' }} onchange="onSelfDepositToggle(this)">
+                                <label class="form-check-label fw-medium" for="is_agent_self_deposit">Creating this deposit for the agent</label>
+                                <small class="text-muted d-block" style="font-size: 0.74rem;">
+                                    The deposit is opened in the selected agent's own name. On the agent's first such deposit, Year 1 commission is paid at the Facilitator rate.
+                                </small>
+                            </div>
+                        </div>
+
                         <div class="col-md-6">
                             <label for="lead_id" class="form-label small fw-medium mb-1">Lead (Optional)</label>
                             <select name="lead_id" id="lead_id" class="form-select @error('lead_id') is-invalid @enderror" onchange="onLeadSelect(this)">
@@ -136,11 +147,13 @@
                                         $agCode = $ag->member_code ?? $ag->agent_id;
                                         $agBranch = $ag->branch?->name ?? 'All Branches / Head Office';
                                         $agRank = $ag->rank?->name ?? $ag->careerLevel?->name;
-                                        $defaultSelectedAgentId = old('agent_id', $selectedLead?->agent_id ?? $selectedCustomer?->agent_id ?? (auth()->check() && auth()->user()->isSuperAdmin() ? auth()->user()->agentProfile?->id : null));
+                                        $defaultSelectedAgentId = old('agent_id', $preselectedAgentId ?? $selectedLead?->agent_id ?? $selectedCustomer?->agent_id ?? (auth()->check() && auth()->user()->isSuperAdmin() ? auth()->user()->agentProfile?->id : null));
                                     @endphp
                                     <option value="{{ $ag->id }}"
                                             data-id="{{ $ag->id }}"
                                             data-name="{{ $ag->name }}"
+                                            data-phone="{{ $ag->phone }}"
+                                            data-email="{{ $ag->email }}"
                                             data-code="{{ $agCode }}"
                                             data-branch-id="{{ $ag->branch_id ?? '' }}"
                                             data-branch-name="{{ $agBranch }}"
@@ -680,7 +693,11 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    if (leadSelect && leadSelect.value) {
+    const selfDepositToggle = document.getElementById('is_agent_self_deposit');
+
+    if (selfDepositToggle && selfDepositToggle.checked) {
+        onSelfDepositToggle(selfDepositToggle);
+    } else if (leadSelect && leadSelect.value) {
         onLeadSelect(leadSelect, true);
     } else if (agentSelect && agentSelect.value) {
         onAgentSelect(agentSelect);
@@ -1043,6 +1060,53 @@ function onAgentSelect(selectEl) {
     const branchInput = document.getElementById('branch_id');
     if (branchInput && branchId) {
         branchInput.value = branchId;
+    }
+
+    if (document.getElementById('is_agent_self_deposit')?.checked) {
+        fillHolderFromAgent(opt);
+    }
+}
+
+function fillHolderFromAgent(opt) {
+    const fields = {
+        manual_customer_name: 'data-name',
+        manual_customer_mobile: 'data-phone',
+        manual_customer_email: 'data-email',
+    };
+
+    Object.entries(fields).forEach(([id, attribute]) => {
+        const input = document.getElementById(id);
+        if (input) {
+            input.value = opt && opt.value ? (opt.getAttribute(attribute) || '') : '';
+        }
+    });
+}
+
+function onSelfDepositToggle(toggle) {
+    const leadSelect = document.getElementById('lead_id');
+    const agentSelect = document.getElementById('agent_id');
+
+    ['manual_customer_name', 'manual_customer_mobile', 'manual_customer_email'].forEach((id) => {
+        const input = document.getElementById(id);
+        if (input) {
+            input.readOnly = toggle.checked;
+            input.classList.toggle('bg-light', toggle.checked);
+        }
+    });
+
+    if (leadSelect) {
+        leadSelect.disabled = toggle.checked;
+        leadSelect.value = '';
+    }
+
+    const opt = agentSelect ? agentSelect.options[agentSelect.selectedIndex] : null;
+    if (toggle.checked) {
+        fillHolderFromAgent(opt);
+        if (agentSelect) {
+            onAgentSelect(agentSelect);
+        }
+    } else {
+        fillHolderFromAgent(null);
     }
 }
 

@@ -26,6 +26,15 @@ class AgentRank extends Model
         'min_performance_score',
     ];
 
+    /**
+     * The entry rank of the career ladder.
+     */
+    public static function facilitator(): ?self
+    {
+        return static::where('code', 'FACILITATOR')->first()
+            ?? static::where('level', '>=', 1)->orderBy('level')->first();
+    }
+
     protected static function booted(): void
     {
         static::creating(function (AgentRank $rank) {

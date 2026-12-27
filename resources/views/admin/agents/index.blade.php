@@ -553,6 +553,7 @@
                                             title="Agent Portal Login Link">
                                         <i class="bi bi-key-fill"></i>
                                     </button>
+                                    @include('admin.agents._own-deposit-button', ['ownDepositAgent' => $agent])
                                     <a href="{{ route('admin.agents.show', $agent) }}"
                                        class="btn btn-action" title="View Details">
                                         <i class="bi bi-eye"></i>

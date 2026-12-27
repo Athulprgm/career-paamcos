@@ -916,6 +916,9 @@
                 <div class="border-top pt-2">
                     <div class="text-muted small">Sourcing Business Facilitator / Agent</div>
                     <div class="fw-semibold">{{ $deposit->agent?->name ?? 'N/A' }}</div>
+                    @if($deposit->self_agent_id)
+                        <span class="badge bg-light text-primary border">Agent's own deposit</span>
+                    @endif
                     <small class="text-muted">{{ $deposit->agent?->agent_id }} | {{ $deposit->agent?->rank?->name ?? 'Advisor' }}</small>
                     @if($deposit->agent)
                         <div class="mt-2 pt-2 border-top d-flex flex-wrap gap-1">

@@ -11,6 +11,7 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 
@@ -68,6 +69,7 @@ class Deposit extends Model
         'lead_id',
         'branch_id',
         'agent_id',
+        'self_agent_id',
         'deposit_scheme_id',
         'deposit_interest_rate_id',
         'scheme_id',
@@ -342,6 +344,34 @@ class Deposit extends Model
     public function agent()
     {
         return $this->belongsTo(Agent::class, 'agent_id');
+    }
+
+    /**
+     * The agent who holds this deposit in their own name, if any.
+     */
+    public function selfAgent(): BelongsTo
+    {
+        return $this->belongsTo(Agent::class, 'self_agent_id');
+    }
+
+    /**
+     * Whether this is the agent's own joining deposit: the first of their own deposits to be approved.
+     */
+    public function isJoiningDepositOf(Agent $agent): bool
+    {
+        if ((int) $this->self_agent_id !== (int) $agent->id) {
+            return false;
+        }
+
+        $joiningDepositId = static::query()
+            ->where('self_agent_id', $agent->id)
+            ->whereNotNull('approved_at')
+            ->where('status', '!=', self::STATUS_REJECTED)
+            ->orderBy('approved_at')
+            ->orderBy('id')
+            ->value('id');
+
+        return $joiningDepositId === null || (int) $joiningDepositId === (int) $this->id;
     }
 
     public function scheme()

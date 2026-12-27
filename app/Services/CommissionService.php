@@ -105,14 +105,16 @@ class CommissionService
         $today = Carbon::today()->toDateString();
         $policyYear = $payoutYear ?? $this->determinePolicyYear($deposit, $subject->installment_number ?? 1, $subject->collection_date?->toDateString());
         $tenureMonths = $deposit->getTenureInMonths();
+        $rateRank = $this->directRateRank($deposit, $agent, $policyYear, $agent->rank);
+        $rankId = $rateRank?->id ?? $rankId;
 
         // 0. Check dynamic scheme commission rules first (dynamic frequency & policy year)
         if ($deposit->scheme) {
-            if ($this->isRankExplicitlyIneligibleForYear($deposit->scheme, $policyYear, $agent->rank)) {
+            if ($this->isRankExplicitlyIneligibleForYear($deposit->scheme, $policyYear, $rateRank)) {
                 return null;
             }
 
-            $dynRule = $this->resolveDynamicRule($deposit->scheme, $policyYear, $tenureMonths, $agent->rank, $subject->collection_date?->toDateString());
+            $dynRule = $this->resolveDynamicRule($deposit->scheme, $policyYear, $tenureMonths, $rateRank, $subject->collection_date?->toDateString());
             if ($dynRule) {
                 $effectiveRate = ($policyYear === 1 && (float) $dynRule->spot_commission_rate > 0)
                     ? (float) $dynRule->spot_commission_rate
@@ -270,9 +272,15 @@ class CommissionService
         }
 
         $schemeId = $deposit->deposit_scheme_id;
-        $targetRank = $effectiveRank ?? $this->getEffectiveRankForAgent($targetAgent, $deposit->deposit_date ?? $deposit->start_date);
-        $rankId = $targetRank?->id ?? $targetAgent->rank_id;
         $year = $payoutYear ?? 1;
+        // A rank passed by the caller is looked up as is: upline and gap rank lookups must not be substituted.
+        $targetRank = $effectiveRank ?? $this->directRateRank(
+            $deposit,
+            $targetAgent,
+            $year,
+            $this->getEffectiveRankForAgent($targetAgent, $deposit->deposit_date ?? $deposit->start_date)
+        );
+        $rankId = $targetRank?->id ?? $targetAgent->rank_id;
         $today = Carbon::today()->toDateString();
 
         $rulesQuery = CommissionRule::active()
@@ -441,8 +449,39 @@ class CommissionService
     }
 
     /**
+     * The rank whose rate pays the direct commission of a deposit.
+     * On an agent's own joining deposit, Year 1 pays at the Facilitator rate; later years pay at the agent's own rank.
+     */
+    public function directRateRank(Deposit $deposit, Agent $agent, int $year, ?AgentRank $ownRank): ?AgentRank
+    {
+        if ($year !== 1 || ! $deposit->scheme || ! $deposit->isJoiningDepositOf($agent)) {
+            return $ownRank;
+        }
+
+        $facilitator = AgentRank::facilitator();
+        if (! $facilitator) {
+            return $ownRank;
+        }
+
+        $facilitatorRate = $this->resolveRankRateForSlot(
+            scheme: $deposit->scheme,
+            deposit: $deposit,
+            year: 1,
+            tenureMonths: $deposit->getTenureInMonths(),
+            rank: $facilitator,
+            transactionDate: ($deposit->deposit_date ?? $deposit->start_date)?->toDateString(),
+            commissionType: Commission::TYPE_SPOT,
+            isDirectSlot: true,
+            allowSpotFallbackToRegular: true
+        );
+
+        return $facilitatorRate['eligible'] ? $facilitator : $ownRank;
+    }
+
+    /**
      * Identify the correct lead-generating agent for a deposit.
      * Priority:
+     * 0. The agent holding the deposit in their own name
      * 1. Direct lead agent associated with deposit ($deposit->lead->agent)
      * 2. Converted lead agent associated with customer
      * 3. Customer's directly assigned agent ($deposit->customer->agent)
@@ -450,6 +489,11 @@ class CommissionService
      */
     public function resolveLeadGeneratingAgent(Deposit $deposit): ?Agent
     {
+        // 0. An agent's own deposit always belongs to that agent
+        if ($deposit->self_agent_id && $deposit->selfAgent?->isActive()) {
+            return $deposit->selfAgent;
+        }
+
         // 1. Explicit lead associated with the deposit
         if ($deposit->lead && $deposit->lead->agent && $deposit->lead->agent->isActive()) {
             return $deposit->lead->agent;
@@ -538,7 +582,7 @@ class CommissionService
         $baseDate = Carbon::parse($deposit->start_date ?? $deposit->deposit_date ?? now())->startOfDay();
         $totalTenureYears = max(1, (int) ceil($totalMonths / 12));
 
-        $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $effectiveRank, $depositDate) : null;
+        $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $this->directRateRank($deposit, $directAgent, 1, $effectiveRank), $depositDate) : null;
         $year1Rate = 0.0;
         $year1UsedSpotFallback = false;
         if ($ruleYear1) {
@@ -675,7 +719,7 @@ class CommissionService
             $yearLabel = $periodDate->format('Y');
 
             if ($year === 1) {
-                $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $effectiveRank, $depositDate) : null;
+                $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $this->directRateRank($deposit, $directAgent, 1, $effectiveRank), $depositDate) : null;
                 $spotRate = 0.0;
                 $usedSpotFallback = false;
                 if ($ruleYear1) {
@@ -1120,7 +1164,7 @@ class CommissionService
         $year1Period = $baseDate->format('Y-m');
 
         // Resolve dynamic rule for Year 1 (which defines Spot and Year 1 rates)
-        $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $effectiveRank, $depositDate) : null;
+        $ruleYear1 = $scheme ? $this->resolveDynamicRule($scheme, 1, $tenureMonths, $this->directRateRank($deposit, $directAgent, 1, $effectiveRank), $depositDate) : null;
 
         // 1. First-Year Spot Commission (if configured > 0)
         $spotRate = (float) ($ruleYear1?->spot_commission_rate ?? 0);
@@ -1223,7 +1267,7 @@ class CommissionService
 
         $regRule = ($regularYear === 1 && $ruleYear1)
             ? $ruleYear1
-            : ($scheme ? $this->resolveDynamicRule($scheme, $regularYear, $tenureMonths, $effectiveRank, $depositDate) : null);
+            : ($scheme ? $this->resolveDynamicRule($scheme, $regularYear, $tenureMonths, $this->directRateRank($deposit, $directAgent, $regularYear, $effectiveRank), $depositDate) : null);
 
         $regularRate = $regRule ? (float) $regRule->regular_commission_rate : null;
 
@@ -1298,7 +1342,7 @@ class CommissionService
             for ($yr = 1; $yr <= $exactTenureYear; $yr++) {
                 $yrRule = ($yr === 1 && $ruleYear1)
                     ? $ruleYear1
-                    : ($scheme ? $this->resolveDynamicRule($scheme, $yr, $tenureMonths, $effectiveRank, $depositDate) : null);
+                    : ($scheme ? $this->resolveDynamicRule($scheme, $yr, $tenureMonths, $this->directRateRank($deposit, $directAgent, $yr, $effectiveRank), $depositDate) : null);
 
                 $regularRate = $yrRule ? (float) $yrRule->regular_commission_rate : null;
                 $yrPeriod = $baseDate->copy()->addYearsNoOverflow($yr - 1)->format('Y-m');
@@ -1369,11 +1413,11 @@ class CommissionService
 
             $yrRule = ($yr === 1 && $ruleYear1)
                 ? $ruleYear1
-                : ($scheme ? $this->resolveDynamicRule($scheme, $yr, $tenureMonths, $effectiveRank, $depositDate) : null);
+                : ($scheme ? $this->resolveDynamicRule($scheme, $yr, $tenureMonths, $this->directRateRank($deposit, $directAgent, $yr, $effectiveRank), $depositDate) : null);
 
             $annualRate = $yrRule
                 ? (float) $yrRule->regular_commission_rate
-                : (float) ($this->findApplicableRuleForDeposit($deposit, $yr, $directAgent, $effectiveRank, true)?->rate ?? 0);
+                : (float) ($this->findApplicableRuleForDeposit($deposit, $yr, $directAgent, $this->directRateRank($deposit, $directAgent, $yr, $effectiveRank), true)?->rate ?? 0);
 
             if ($annualRate > 0) {
                 $directSlices = $this->splitAndCreateScheduledSlices(
@@ -1699,10 +1743,11 @@ class CommissionService
 
         $effectiveRank = $this->getEffectiveRankForAgent($agent, $transactionDate);
         $allowGenericFallback = ! $isOverride && ! $isGap;
+        $rateRank = $allowGenericFallback ? $this->directRateRank($deposit, $agent, $year, $effectiveRank) : $effectiveRank;
         $rule = null;
 
         if ($customRate === null) {
-            $rule = $this->findApplicableRuleForDeposit($deposit, $year, $agent, $effectiveRank, $allowGenericFallback);
+            $rule = $this->findApplicableRuleForDeposit($deposit, $year, $agent, $rateRank, $allowGenericFallback);
             if (! $rule) {
                 return null;
             }
@@ -1713,8 +1758,12 @@ class CommissionService
                 return null;
             }
             if (! $isGap) {
-                $rule = $this->findApplicableRuleForDeposit($deposit, $year, $agent, $effectiveRank, $allowGenericFallback);
+                $rule = $this->findApplicableRuleForDeposit($deposit, $year, $agent, $rateRank, $allowGenericFallback);
             }
+        }
+
+        if ($rateRank && $rateRank->id !== $effectiveRank?->id) {
+            $allocationReason ??= "Own joining deposit of {$agent->name}: Year 1 paid at the {$rateRank->name} rate.";
         }
 
         $allocationSlot = $this->buildAllocationSlot(
@@ -2162,7 +2211,7 @@ class CommissionService
         $tenureMonths = $deposit->getTenureInMonths();
         $effectiveRank = $this->getEffectiveRankForAgent($agent, $paymentDate);
 
-        $rule = $this->resolveDynamicRule($scheme, $policyYear, $tenureMonths, $effectiveRank, $paymentDate);
+        $rule = $this->resolveDynamicRule($scheme, $policyYear, $tenureMonths, $this->directRateRank($deposit, $agent, $policyYear, $effectiveRank), $paymentDate);
 
         $spotRate = (float) ($rule?->spot_commission_rate ?? 0);
         $regularRate = (float) ($rule?->regular_commission_rate ?? $rule?->rate ?? 0);
@@ -2654,7 +2703,7 @@ class CommissionService
                     $deposit->scheme,
                     $policyYear,
                     $deposit->getTenureInMonths(),
-                    $lockedColl->agent?->rank,
+                    $lockedColl->agent ? $this->directRateRank($deposit, $lockedColl->agent, $policyYear, $lockedColl->agent->rank) : null,
                     $lockedColl->collection_date?->toDateString()
                 )
                 : null;

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Services\NumberingService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
@@ -450,6 +451,14 @@ class Agent extends Model
     public function leads()
     {
         return $this->hasMany(Lead::class);
+    }
+
+    /**
+     * Deposits this agent holds in their own name.
+     */
+    public function selfDeposits(): HasMany
+    {
+        return $this->hasMany(Deposit::class, 'self_agent_id');
     }
 
     public function deposits()

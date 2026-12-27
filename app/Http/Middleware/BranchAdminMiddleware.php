@@ -28,6 +28,22 @@ class BranchAdminMiddleware
             abort(403, 'Access denied. No branch has been assigned to your account. Contact the Super Admin.');
         }
 
+        // Terminate session immediately if the assigned branch has been deactivated
+        if (! $user->isSuperAdmin() && $user->branch && ! $user->branch->is_active) {
+            auth()->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => 'Your assigned branch is currently inactive. Please contact the Super Admin.',
+                ], 403);
+            }
+
+            return redirect()->route('superadmin.login')
+                ->with('error', 'Your assigned branch is currently inactive. Please contact the Super Admin.');
+        }
+
         return $next($request);
     }
 }

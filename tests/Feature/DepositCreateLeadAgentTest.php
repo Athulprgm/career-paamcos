@@ -75,7 +75,16 @@ class DepositCreateLeadAgentTest extends TestCase
 
     public function test_can_fetch_agent_leads_via_ajax_endpoint(): void
     {
-        $superadmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'superadmin'))->first() ?? User::first();
+        $superAdminRole = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
+        $superadmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))->first();
+        if (! $superadmin) {
+            $superadmin = User::create([
+                'name' => 'Super Admin Tester',
+                'email' => 'sa_ajax_'.uniqid().'@test.com',
+                'password' => bcrypt('password'),
+            ]);
+            $superadmin->roles()->syncWithoutDetaching([$superAdminRole->id]);
+        }
         $branch = Branch::first() ?? Branch::create([
             'code' => 'BR_TEST_AJAX',
             'name' => 'Ajax Test Branch',

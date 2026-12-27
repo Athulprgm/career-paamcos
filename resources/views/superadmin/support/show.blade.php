@@ -68,7 +68,7 @@
                 </div>
                 <span class="small text-muted">Replies notify the agent in app &amp; web</span>
             </div>
-            <div class="card-body p-4 d-flex flex-column gap-3" style="background: #f8fafc; max-height: 540px; overflow-y: auto;">
+            <div class="card-body p-4 d-flex flex-column gap-3" style="background: var(--surface-subtle); max-height: 540px; overflow-y: auto;">
                 @foreach($ticket->messages as $msg)
                     @php $isAdmin = $msg->isFromSuperAdmin(); @endphp
                     <div class="d-flex {{ $isAdmin ? 'justify-content-end' : 'justify-content-start' }}">

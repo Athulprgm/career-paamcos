@@ -35,6 +35,7 @@
     --body-bg: #F8FAF9;                /* Crisp Neutral Slate Page Background */
     --bg-page: #F8FAF9;
     --card-bg: #FFFFFF;                /* Crisp Elevated Card Surface */
+    --surface-card: #FFFFFF;           /* Alias for legacy/module views */
     --surface-subtle: #F1F5F3;         /* Soft Subtle Surface */
     --bg-surface-alt: #F8FAF9;         /* Legacy subtle surface alias */
     --color-primary-green: #14532D;    /* Legacy primary brand alias */
@@ -192,6 +193,7 @@ body.dark,
     --body-bg: #090F0C;                /* Deep Forest Obsidian Canvas */
     --bg-page: #090F0C;
     --card-bg: #111A15;                /* Rich Elevated Forest Slate Surface */
+    --surface-card: #111A15;           /* Alias for legacy/module views */
     --surface-subtle: #18241E;
     --bg-surface-alt: #18241E;
     --color-primary-green: #34D399;
@@ -1988,6 +1990,16 @@ html.dark .btn-outline-primary:focus {
 
 .form-select {
     padding-right: 2.25rem;
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23475569' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e") !important;
+    background-repeat: no-repeat !important;
+    background-position: right 0.75rem center !important;
+    background-size: 14px 10px !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 textarea.form-control,
@@ -1997,6 +2009,7 @@ select[size].form-select {
     min-height: 84px;
     padding: 10px 14px;
     line-height: 1.5;
+    background-image: none !important;
 }
 
 .form-control[type="file"] {
@@ -2873,6 +2886,119 @@ html.dark .form-control {
     color: var(--text-heading, #F8FAFC) !important;
 }
 
+html.dark .form-select {
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23CBD5E1' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e") !important;
+}
+
+/* Prevent Flowbite/Tailwind overriding Bootstrap 5 active pill color & modal/tab visibility */
+.nav-pills .nav-link.active,
+.nav-pills .show > .nav-link {
+    background-color: var(--color-primary, #14532D) !important;
+    color: #ffffff !important;
+}
+
+.tab-content > .tab-pane {
+    display: none;
+}
+
+.tab-content > .active {
+    display: block !important;
+    opacity: 1 !important;
+}
+
+.modal.show {
+    display: block !important;
+    opacity: 1 !important;
+}
+
+/* Prevent KPI & stat card currency values from clipping horizontally */
+.stat-card {
+    min-width: 0;
+}
+
+.stat-card > div {
+    min-width: 0;
+}
+
+.stat-value {
+    font-size: clamp(0.88rem, 1.15vw, 1.28rem);
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow-wrap: normal;
+}
+
+.comm-kpi-amount {
+    font-size: clamp(1rem, 1.4vw, 1.45rem) !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+}
+
+/* Dark mode safeguards for light inline backgrounds & icon badges */
+html.dark .comm-kpi-icon-pill[style*="#f0f9ff"] {
+    background: rgba(14, 165, 233, 0.16) !important;
+    border-color: rgba(14, 165, 233, 0.35) !important;
+    color: #7dd3fc !important;
+}
+
+html.dark .card-body[style*="#f8fafc"],
+html.dark .card-body[style*="#F8FAFC"] {
+    background: var(--surface-subtle, #18241E) !important;
+}
+
+/* Hide raw native select arrow and prevent double carets across Flowbite/Bootstrap/Chromium */
+select:not([multiple]):not([size]) {
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    background-repeat: no-repeat !important;
+    background-position: right 0.75rem center !important;
+}
+
+select.form-select:not([multiple]):not([size]) {
+    --bs-form-select-bg-img: none !important;
+    --bs-form-select-bg-icon: none !important;
+    padding-right: 2.25rem !important;
+    background-size: 14px 10px !important;
+}
+
+select.form-select::-ms-expand,
+select.form-select::picker-icon,
+select::-ms-expand,
+select::picker-icon {
+    display: none !important;
+}
+
+.mc-tabs-scroll {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+}
+
+.mc-tabs-scroll .nav-link {
+    white-space: nowrap;
+    margin-bottom: 0;
+}
+
+/* Ensure Bootstrap validation ring stays clearly visible over green focus style */
+.form-control.is-invalid:focus,
+.form-select.is-invalid:focus {
+    border-color: #DC2626 !important;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.22) !important;
+}
+
+/* Prevent toast overlays from blocking header buttons */
+.toast-container,
+#toast-container {
+    top: 72px !important;
+    pointer-events: none;
+}
+
+.toast-container .toast,
+#toast-container .toast {
+    pointer-events: auto;
+}
+
 html.dark .form-select:focus,
 html.dark .form-control:focus {
     background-color: var(--card-bg, #111A15) !important;
@@ -3083,6 +3209,7 @@ i.bi.mc-icon-hydrated::before {
         --body-bg: #ffffff !important;
         --bg-page: #ffffff !important;
         --card-bg: #ffffff !important;
+        --surface-card: #ffffff !important;
         --surface-subtle: #f8fafc !important;
         --surface-elevated: #ffffff !important;
         --surface-muted: #f1f5f9 !important;

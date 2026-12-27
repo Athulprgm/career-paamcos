@@ -29,6 +29,15 @@ class DashboardController extends BaseAgentApiController
     public function index(Request $request): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
+
+        if ($agent->isPigmiOnly()) {
+            return response()->json([
+                'agent_card' => $this->formatAgentUser($agent),
+                'is_pigmi_only' => true,
+                'pigmi_summary' => $this->buildPigmiSummaryPayload($agent),
+            ]);
+        }
+
         $agentId = (int) $agent->id;
 
         // 1. Leads KPIs

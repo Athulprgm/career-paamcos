@@ -170,7 +170,7 @@
                     <tr>
                         <td align="center" bgcolor="#F3F5FB" class="footer-band-pad" style="background-color: #F3F5FB; padding: 32px 44px 36px 44px; text-align: center;">
                             <p style="margin: 0 auto; max-width: 465px; font-size: 12px; line-height: 1.75; color: #4A5568;">
-                                Automated notification from <strong>{{ $bankFullName }}</strong>. Always verify you are accessing the official portal at
+                                Automated notification from <strong>{{ rtrim($bankFullName, '.') }}.</strong> Always verify you are accessing the official portal at
                                 <a href="{{ config('app.url', url('/')) }}" target="_blank" style="color: #0D7A43; text-decoration: underline; font-weight: 600;">{{ $portalDomain }}</a>.
                             </p>
 

@@ -117,7 +117,7 @@
             <div class="stat-card">
                 <div class="stat-icon sky"><i class="bi bi-clock-history"></i></div>
                 <div>
-                    <div class="stat-value">{{ $depositScheme->tenure }} {{ ucfirst(strtolower((string) $depositScheme->tenure_unit)) }}</div>
+                    <div class="stat-value">{{ $depositScheme->tenure }} {{ \Illuminate\Support\Str::plural(ucfirst(rtrim(strtolower((string) $depositScheme->tenure_unit), 's')), (int) $depositScheme->tenure) }}</div>
                     <div class="stat-label">Default Tenure</div>
                 </div>
             </div>

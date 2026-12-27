@@ -52,78 +52,7 @@
                 <i class="bi bi-person-vcard me-1"></i> Normal Agent Profile
             </a>
         @endif
-        @if(auth()->user()?->isSuperAdmin() && $agent->pigmiSetting)
-<div class="card border-0 shadow-sm mb-4">
-    <div class="card-header bg-white py-3">
-        <h6 class="mb-0 fw-bold"><i class="bi bi-shield-lock me-1"></i> Granular Collection & Scheme Permissions (Super Admin)</h6>
-    </div>
-    <div class="card-body">
-        <form method="POST" action="{{ route('admin.pigmi.limits.update', $agent) }}">
-            @csrf
-            <input type="hidden" name="permissions_form_submitted" value="1">
-            <input type="hidden" name="is_pigmi_enabled" value="{{ $agent->pigmiSetting->is_pigmi_enabled ? 1 : 0 }}">
-            <div class="row g-3 mb-3">
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="pigmi_daily_enabled" value="1" id="permPigmiDaily" @checked($agent->pigmiSetting->allowsPigmiDaily())>
-                        <label class="form-check-label fw-semibold" for="permPigmiDaily">Pigmi Daily Collection</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_cash" value="1" id="permCash" @checked($agent->pigmiSetting->allowsCash())>
-                        <label class="form-check-label fw-semibold" for="permCash">Allow Cash Payments</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_upi" value="1" id="permUpi" @checked($agent->pigmiSetting->allowsUpi())>
-                        <label class="form-check-label fw-semibold" for="permUpi">Allow UPI QR Payments</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_new_customer_registration" value="1" id="permReg" @checked($agent->pigmiSetting->allowsCustomerRegistration())>
-                        <label class="form-check-label fw-semibold" for="permReg">Allow New Customer Registration</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="auto_assign_registered_customers" value="1" id="permAutoAssign" @checked($agent->pigmiSetting->allowsAutoAssign())>
-                        <label class="form-check-label fw-semibold" for="permAutoAssign">Auto-Assign Registered Customers</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_all_schemes" value="1" id="permAllSchemes" @checked($agent->pigmiSetting->allowsAllSchemes())>
-                        <label class="form-check-label fw-semibold" for="permAllSchemes">Allow All Active Deposit Schemes</label>
-                    </div>
-                </div>
-            </div>
-
-            @if(isset($schemes) && $schemes->isNotEmpty())
-            <div class="border rounded p-3 bg-light mb-3">
-                <div class="small fw-semibold mb-2 text-muted">Individual Deposit Scheme Permissions (applies when "Allow All Active Deposit Schemes" is unchecked):</div>
-                <div class="row g-2">
-                    @foreach($schemes as $scheme)
-                        <div class="col-md-4">
-                            <div class="form-check">
-                                <input class="form-check-input" type="checkbox" name="scheme_ids[]" value="{{ $scheme->id }}" id="scheme_{{ $scheme->id }}" @checked(in_array($scheme->id, $enabledSchemeIds ?? []))>
-                                <label class="form-check-label small" for="scheme_{{ $scheme->id }}">{{ $scheme->name }} ({{ $scheme->code }})</label>
-                            </div>
-                        </div>
-                    @endforeach
-                </div>
-            </div>
-            @endif
-
-            <button type="submit" class="btn btn-dark btn-sm"><i class="bi bi-check2-circle me-1"></i> Save Agent Permissions</button>
-        </form>
-    </div>
-</div>
-@endif
-
-@if(auth()->user()?->isSuperAdmin())
+        @if(auth()->user()?->isSuperAdmin())
             <a href="{{ route('admin.pigmi.limits', ['agent_id' => $agent->id]) }}" class="btn btn-outline-dark btn-sm">
                 <i class="bi bi-sliders me-1"></i> Limits
             </a>
@@ -286,78 +215,7 @@
         <div class="card h-100">
             <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
                 <h6 class="mb-0 fw-bold"><i class="bi bi-sliders me-1"></i> Collection Limits &amp; Live Usage</h6>
-                @if(auth()->user()?->isSuperAdmin() && $agent->pigmiSetting)
-<div class="card border-0 shadow-sm mb-4">
-    <div class="card-header bg-white py-3">
-        <h6 class="mb-0 fw-bold"><i class="bi bi-shield-lock me-1"></i> Granular Collection & Scheme Permissions (Super Admin)</h6>
-    </div>
-    <div class="card-body">
-        <form method="POST" action="{{ route('admin.pigmi.limits.update', $agent) }}">
-            @csrf
-            <input type="hidden" name="permissions_form_submitted" value="1">
-            <input type="hidden" name="is_pigmi_enabled" value="{{ $agent->pigmiSetting->is_pigmi_enabled ? 1 : 0 }}">
-            <div class="row g-3 mb-3">
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="pigmi_daily_enabled" value="1" id="permPigmiDaily" @checked($agent->pigmiSetting->allowsPigmiDaily())>
-                        <label class="form-check-label fw-semibold" for="permPigmiDaily">Pigmi Daily Collection</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_cash" value="1" id="permCash" @checked($agent->pigmiSetting->allowsCash())>
-                        <label class="form-check-label fw-semibold" for="permCash">Allow Cash Payments</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_upi" value="1" id="permUpi" @checked($agent->pigmiSetting->allowsUpi())>
-                        <label class="form-check-label fw-semibold" for="permUpi">Allow UPI QR Payments</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_new_customer_registration" value="1" id="permReg" @checked($agent->pigmiSetting->allowsCustomerRegistration())>
-                        <label class="form-check-label fw-semibold" for="permReg">Allow New Customer Registration</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="auto_assign_registered_customers" value="1" id="permAutoAssign" @checked($agent->pigmiSetting->allowsAutoAssign())>
-                        <label class="form-check-label fw-semibold" for="permAutoAssign">Auto-Assign Registered Customers</label>
-                    </div>
-                </div>
-                <div class="col-md-4">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" name="allow_all_schemes" value="1" id="permAllSchemes" @checked($agent->pigmiSetting->allowsAllSchemes())>
-                        <label class="form-check-label fw-semibold" for="permAllSchemes">Allow All Active Deposit Schemes</label>
-                    </div>
-                </div>
-            </div>
-
-            @if(isset($schemes) && $schemes->isNotEmpty())
-            <div class="border rounded p-3 bg-light mb-3">
-                <div class="small fw-semibold mb-2 text-muted">Individual Deposit Scheme Permissions (applies when "Allow All Active Deposit Schemes" is unchecked):</div>
-                <div class="row g-2">
-                    @foreach($schemes as $scheme)
-                        <div class="col-md-4">
-                            <div class="form-check">
-                                <input class="form-check-input" type="checkbox" name="scheme_ids[]" value="{{ $scheme->id }}" id="scheme_{{ $scheme->id }}" @checked(in_array($scheme->id, $enabledSchemeIds ?? []))>
-                                <label class="form-check-label small" for="scheme_{{ $scheme->id }}">{{ $scheme->name }} ({{ $scheme->code }})</label>
-                            </div>
-                        </div>
-                    @endforeach
-                </div>
-            </div>
-            @endif
-
-            <button type="submit" class="btn btn-dark btn-sm"><i class="bi bi-check2-circle me-1"></i> Save Agent Permissions</button>
-        </form>
-    </div>
-</div>
-@endif
-
-@if(auth()->user()?->isSuperAdmin())
+                @if(auth()->user()?->isSuperAdmin())
                     <a href="{{ route('admin.pigmi.limits', ['agent_id' => $agent->id]) }}" class="btn btn-outline-dark btn-sm">
                         Configure Limits
                     </a>
@@ -552,6 +410,8 @@
                                         <span class="badge bg-success">Verified</span>
                                     @elseif($col->status === \App\Models\PigmiCollection::STATUS_PENDING)
                                         <span class="badge bg-warning text-dark">Pending</span>
+                                    @elseif($col->status === \App\Models\PigmiCollection::STATUS_REVERSED)
+                                        <span class="badge bg-secondary">Reversed</span>
                                     @else
                                         <span class="badge bg-danger">Rejected</span>
                                     @endif

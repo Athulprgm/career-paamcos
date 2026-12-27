@@ -26,12 +26,80 @@ class AdminMiddleware
             $user->ensureSuperAdminAgentProfile();
         }
 
+        // Branch Admin must have an assigned branch to prevent accidental org-wide access
+        if ($user->isBranchAdmin() && ! $user->isSuperAdmin() && ! $user->branch_id) {
+            abort(403, 'Access denied. No branch has been assigned to your account. Contact the Super Admin.');
+        }
+
+        // Terminate session immediately if a branch-scoped user's branch has been deactivated
+        if (! $user->isSuperAdmin()) {
+            $scopedBranch = $user->branch_id !== null
+                ? $user->branch
+                : ($user->agentProfile?->branch_id !== null ? $user->agentProfile->branch : null);
+
+            if ($scopedBranch && ! $scopedBranch->is_active) {
+                $loginRoute = ($user->isAgent() && ! $user->isAdmin() && ! $user->isStaff())
+                    ? 'agent.login'
+                    : 'superadmin.login';
+
+                auth()->logout();
+                $request->session()->invalidate();
+                $request->session()->regenerateToken();
+
+                if ($request->expectsJson()) {
+                    return response()->json([
+                        'message' => 'Your assigned branch is currently inactive. Please contact the Super Admin.',
+                    ], 403);
+                }
+
+                return redirect()->route($loginRoute)
+                    ->with('error', 'Your assigned branch is currently inactive. Please contact the Super Admin.');
+            }
+        }
+
         // Deactivated staff account check
         if ($user->isStaff() && $user->staffProfile && $user->staffProfile->status === 'inactive') {
             auth()->logout();
 
             return redirect()->route('superadmin.login')
                 ->with('error', 'Your staff account is currently inactive. Please contact the administrator.');
+        }
+
+        // Orphaned agent-role users (no linked agent profile) must fail closed
+        if ($user->isAgent() && ! $user->isAdmin() && ! $user->isStaff() && ! $user->agentProfile) {
+            auth()->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            abort(403, 'Access denied. No agent profile linked to this account.');
+        }
+
+        // Deactivated/pending agent account check
+        if ($user->isAgent() && ! $user->isAdmin() && $user->agentProfile && ! $user->agentProfile->isActive()) {
+            auth()->logout();
+
+            return redirect()->route('agent.login')
+                ->with('error', 'Your agent account is currently inactive or pending approval.');
+        }
+
+        // Pigmi-only collection agents must not load admin dashboards, deposits, commissions, or career routes
+        if ($user->isAgent() && ! $user->isAdmin() && $user->agentProfile?->isPigmiOnly()) {
+            if (
+                $request->is('admin/dashboard*') ||
+                $request->is('admin/commissions*') ||
+                $request->is('admin/deposits*') ||
+                $request->is('admin/deposits-history*') ||
+                $request->is('admin/career*') ||
+                $request->is('admin/targets*') ||
+                $request->is('admin/reports*') ||
+                $request->is('admin/shares*') ||
+                $request->is('admin/leads*') ||
+                $request->is('admin/customers*') ||
+                $request->is('admin/pigmi*') ||
+                $request->is('admin/settings*')
+            ) {
+                abort(403, 'Access denied: Pigmi-only collection agents cannot access this area.');
+            }
         }
 
         // Non-super-admin users (including Branch Admins) cannot access deposit schemes/types or mutate global rules/levels
@@ -45,12 +113,21 @@ class AdminMiddleware
                 $request->is('admin/pigmi/agents/create-collection-agent*') ||
                 $request->is('admin/pigmi/limits*') ||
                 $request->is('admin/pigmi/agents/*/toggle-status*') ||
-                $request->is('admin/pigmi/bank-qr*') ||
                 $request->is('admin/pigmi/interest-rates/default*')
             ) {
-                if (! ($user->hasPermission('manage-pigmi-agents') || $user->hasPermission('manage-pigmi-qr'))) {
-                    abort(403, 'Access denied: Super Admin privileges required to configure Pigmi agents, limits, interest rates, or Bank QR.');
+                if (! $user->hasPermission('manage-pigmi-agents')) {
+                    abort(403, 'Access denied: Super Admin or Pigmi agent management privileges required.');
                 }
+            }
+
+            if ($request->is('admin/pigmi/bank-qr*')) {
+                if (! $user->hasPermission('manage-pigmi-qr')) {
+                    abort(403, 'Access denied: Super Admin or Pigmi QR management privileges required.');
+                }
+            }
+
+            if ($request->is('admin/pigmi/assignments*')) {
+                abort(403, 'Access denied: Super Admin privileges required to manage customer assignments.');
             }
 
             if (
@@ -186,20 +263,73 @@ class AdminMiddleware
                 }
             }
 
+            // Leads: requires view-leads or manage-leads (mutations require manage-leads)
+            if ($request->is('admin/leads*')) {
+                if ($request->isMethod('GET')) {
+                    if (! ($user->hasPermission('view-leads') || $user->hasPermission('manage-leads'))) {
+                        abort(403, 'Access denied: Lead viewing privileges required.');
+                    }
+                } elseif (! $user->hasPermission('manage-leads')) {
+                    abort(403, 'Access denied: Lead management privileges required.');
+                }
+            }
+
+            // Career & Targets: require explicit rank/promotion permissions (no empty-perm access)
+            if ($request->is('admin/career*') || $request->is('admin/targets*')) {
+                if (
+                    $request->is('admin/career/requests/*/approve*') ||
+                    $request->is('admin/career/requests/*/reject*')
+                ) {
+                    abort(403, 'Access denied: Only administrators can approve or reject promotion requests.');
+                }
+
+                if (
+                    $request->is('admin/career/requests/create*') ||
+                    $request->is('admin/career/requests/store*')
+                ) {
+                    if (! ($user->hasPermission('manage-ranks') || $user->hasPermission('approve-promotions'))) {
+                        abort(403, 'Access denied: Promotion submission privileges required.');
+                    }
+                } else {
+                    if (! ($user->hasPermission('view-ranks') || $user->hasPermission('manage-ranks') || $user->hasPermission('approve-promotions'))) {
+                        abort(403, 'Access denied: Career and rank viewing privileges required.');
+                    }
+                }
+            }
+
             // Pigmi Collection: least-privilege staff enforcement
             if ($request->is('admin/pigmi*')) {
-                if ($request->is('admin/pigmi/collections/*/verify*') || $request->is('admin/pigmi/collections/*/reject*')) {
+                if (
+                    $request->is('admin/pigmi/collections/*/verify*') ||
+                    $request->is('admin/pigmi/collections/*/reject*') ||
+                    $request->is('admin/pigmi/collections/*/reverse*') ||
+                    $request->is('admin/pigmi/collections/*/send-email*') ||
+                    $request->is('admin/pigmi/deposit-submissions/*/verify*') ||
+                    $request->is('admin/pigmi/deposit-submissions/*/reject*') ||
+                    $request->is('admin/pigmi/deposit-submissions/*/reverse*') ||
+                    $request->is('admin/pigmi/deposit-submissions/*/send-email*')
+                ) {
                     if (! $user->hasPermission('verify-pigmi-payments')) {
                         abort(403, 'Access denied: Pigmi payment verification privileges required.');
                     }
-                } elseif ($request->is('admin/pigmi/customers*') && $request->isMethod('POST', 'PUT', 'PATCH')) {
+                } elseif ($request->is('admin/pigmi/settlements*') && in_array($request->method(), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+                    if (! ($user->hasPermission('create-settlements') || $user->hasPermission('verify-pigmi-payments'))) {
+                        abort(403, 'Access denied: Settlement recording privileges required.');
+                    }
+                } elseif ($request->is('admin/pigmi/customers*') && in_array($request->method(), ['POST', 'PUT', 'PATCH'], true)) {
                     if (! $user->hasPermission('manage-pigmi-customers')) {
                         abort(403, 'Access denied: Pigmi customer management privileges required.');
+                    }
+                } elseif ($request->is('admin/pigmi/interest-rates*') && in_array($request->method(), ['POST', 'PUT', 'PATCH'], true)) {
+                    if (! $user->hasPermission('manage-pigmi-agents')) {
+                        abort(403, 'Access denied: Pigmi interest rate management privileges required.');
                     }
                 } elseif ($request->is('admin/pigmi/reports*')) {
                     if (! ($user->hasPermission('view-pigmi-reports') || $user->hasPermission('view-reports'))) {
                         abort(403, 'Access denied: Pigmi report privileges required.');
                     }
+                } elseif (! $request->isMethod('GET') && ! $request->isMethod('HEAD')) {
+                    abort(403, 'Access denied: Read-only Pigmi privileges do not permit this action.');
                 } else {
                     if (! $user->hasPermission('view-pigmi')) {
                         abort(403, 'Access denied: View Pigmi privileges required.');

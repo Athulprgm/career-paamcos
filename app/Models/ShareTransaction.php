@@ -119,6 +119,13 @@ class ShareTransaction extends Model
                 $tx->created_by = auth()->id();
             }
         });
+
+        static::saving(function (ShareTransaction $tx): void {
+            if (array_key_exists('certificate_number', $tx->attributes)) {
+                $cleanCert = strtoupper(trim((string) ($tx->attributes['certificate_number'] ?? '')));
+                $tx->attributes['certificate_number'] = $cleanCert !== '' ? $cleanCert : null;
+            }
+        });
     }
 
     public static function generateTransactionNumber(): string
@@ -214,7 +221,7 @@ class ShareTransaction extends Model
 
     public function canBeApproved(): bool
     {
-        return in_array($this->status, [self::STATUS_PENDING_VERIFICATION, self::STATUS_VERIFIED], true);
+        return $this->status === self::STATUS_VERIFIED;
     }
 
     public function canBeRejected(): bool

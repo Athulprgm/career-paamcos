@@ -1,6 +1,6 @@
 @extends('superadmin.layouts.app')
 
-@section('title', 'Customer Assignments — Collection Module')
+@section('page-title', 'Customer Assignments')
 
 @section('content')
 <div class="container-fluid py-3">

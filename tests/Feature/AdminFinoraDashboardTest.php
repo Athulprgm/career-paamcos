@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -33,10 +34,17 @@ class AdminFinoraDashboardTest extends TestCase
 
     public function test_authenticated_admin_can_view_finora_dashboard_with_structured_data(): void
     {
+        $branch = Branch::first() ?? Branch::create([
+            'name' => 'Finora Test Branch',
+            'code' => 'BR_FIN_'.uniqid(),
+            'is_active' => true,
+        ]);
+
         $admin = User::create([
             'name' => 'David Miller',
             'email' => 'finora_admin_'.uniqid().'@multicred.com',
             'password' => Hash::make('password123'),
+            'branch_id' => $branch->id,
         ]);
         $admin->roles()->attach($this->adminRole->id);
 

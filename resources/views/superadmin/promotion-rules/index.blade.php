@@ -701,7 +701,21 @@ document.addEventListener('DOMContentLoaded', function () {
 
                 const chip = document.createElement('span');
                 chip.className = 'filter-chip';
-                chip.innerHTML = `<span><strong>${field.label}:</strong> ${displayVal}</span><span class="filter-chip-remove" data-field="${field.name}" title="Remove filter">&times;</span>`;
+
+                const labelWrap = document.createElement('span');
+                const labelStrong = document.createElement('strong');
+                labelStrong.textContent = `${field.label}:`;
+                labelWrap.appendChild(labelStrong);
+                labelWrap.appendChild(document.createTextNode(` ${displayVal}`));
+
+                const removeBtn = document.createElement('span');
+                removeBtn.className = 'filter-chip-remove';
+                removeBtn.setAttribute('data-field', field.name);
+                removeBtn.setAttribute('title', 'Remove filter');
+                removeBtn.textContent = '\u00d7';
+
+                chip.appendChild(labelWrap);
+                chip.appendChild(removeBtn);
                 activeChipsList.appendChild(chip);
                 count++;
             });

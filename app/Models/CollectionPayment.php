@@ -20,6 +20,7 @@ class CollectionPayment extends Model
         'branch_id',
         'agent_id',
         'amount',
+        'penalty_amount',
         'payment_date',
         'payment_method',
         'reference_number',
@@ -30,6 +31,7 @@ class CollectionPayment extends Model
     protected $casts = [
         'payment_date' => 'date',
         'amount' => 'decimal:2',
+        'penalty_amount' => 'decimal:2',
     ];
 
     protected static function booted(): void

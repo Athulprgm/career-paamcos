@@ -24,6 +24,10 @@
     </div>
 
     <div class="receipt-sheet">
+        <div class="d-flex justify-content-between align-items-center pb-2 mb-3 border-bottom small">
+            <span class="badge bg-success-subtle text-success border border-success-subtle text-uppercase">Pride Authorized Collection Voucher</span>
+            <span class="font-monospace text-muted">DD / Pigmy Category &bull; {{ $pigmiCollection->receipt_number ?? $pigmiCollection->collection_number }}</span>
+        </div>
         <div class="brand-bar d-flex justify-content-between align-items-start gap-3">
             <div>
                 <h4 class="fw-bold mb-1" style="color: #14532d;">Pristine Agro Co-operative Society</h4>
@@ -93,12 +97,17 @@
         </div>
 
         <div class="row pt-3 mt-4 border-top small text-muted">
-            <div class="col-6">
+            <div class="col-4">
+                <div>Collected By: <strong class="text-dark">{{ $pigmiCollection->agent?->name ?? 'Field Agent' }}</strong></div>
                 <div>Verified By: {{ $pigmiCollection->verifier?->name ?? 'Pending Admin Verification' }}</div>
-                <div>Verified At: {{ $pigmiCollection->verified_at?->format('d M Y, h:i A') ?? '—' }}</div>
             </div>
-            <div class="col-6 text-end">
+            <div class="col-4 text-center">
+                <div class="fw-semibold text-dark mt-2">Depositor Acknowledgement</div>
+                <div>{{ $pigmiCollection->customer?->name }}</div>
+            </div>
+            <div class="col-4 text-end">
                 <div class="fw-semibold text-dark mt-2">Authorized Signatory</div>
+                <div>Verified At: {{ $pigmiCollection->verified_at?->format('d M Y, h:i A') ?? '—' }}</div>
                 <div>Pristine Agro Co-operative Society</div>
             </div>
         </div>

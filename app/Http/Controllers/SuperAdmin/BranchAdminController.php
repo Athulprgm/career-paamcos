@@ -18,7 +18,19 @@ class BranchAdminController extends Controller
 {
     private function adminRoleId(): int
     {
-        return Role::where('slug', 'admin')->value('id');
+        return (int) Role::firstOrCreate(
+            ['slug' => 'admin'],
+            ['name' => 'Admin', 'status' => 'active']
+        )->id;
+    }
+
+    private function authorizeBranchAdminTarget(User $user): void
+    {
+        $user->loadMissing('roles');
+
+        if ($user->isSuperAdmin() || ! $user->hasRole('admin')) {
+            abort(404, 'Branch Admin account not found.');
+        }
     }
 
     public function index(Request $request)
@@ -28,8 +40,7 @@ class BranchAdminController extends Controller
         $query = User::whereHas('roles', fn ($q) => $q->where('role_id', $adminRoleId))
             ->where(function ($q) {
                 $q->whereDoesntHave('branch', function ($bq) {
-                    $bq->whereColumn('branches.email', 'users.email')
-                        ->orWhereRaw('LOWER(users.name) = LOWER(CONCAT(branches.name, " Admin"))');
+                    $bq->whereColumn('branches.email', 'users.email');
                 })
                     ->where('users.email', 'not like', '%@branch.multicred.com');
             })
@@ -48,8 +59,11 @@ class BranchAdminController extends Controller
         }
 
         if ($request->filled('status')) {
-            // Users don't have a status column; we filter by email_verified_at proxy
-            // actual status will be managed via branch_id nullability
+            if ($request->status === 'active') {
+                $query->whereNotNull('branch_id');
+            } elseif ($request->status === 'inactive' || $request->status === 'unassigned') {
+                $query->whereNull('branch_id');
+            }
         }
 
         $admins = $query->orderBy('name')->paginate(15)->withQueryString();
@@ -87,7 +101,7 @@ class BranchAdminController extends Controller
                 $userPassword = Hash::make($rawGenerated);
                 $branch->update(['password' => $userPassword]);
             }
-            $rawPasswordForMail = 'Branch Login Password ('.$branch->code.')';
+            $rawPasswordForMail = 'Your existing Branch Login Password for '.$branch->code;
         }
 
         $user = new User([
@@ -146,6 +160,7 @@ class BranchAdminController extends Controller
 
     public function edit(User $branchAdmin)
     {
+        $this->authorizeBranchAdminTarget($branchAdmin);
         $branches = Branch::active()->orderBy('name')->get();
 
         return view('superadmin.branch-admins.edit', compact('branchAdmin', 'branches'));
@@ -153,6 +168,8 @@ class BranchAdminController extends Controller
 
     public function update(Request $request, User $branchAdmin)
     {
+        $this->authorizeBranchAdminTarget($branchAdmin);
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'unique:users,email,'.$branchAdmin->id],
@@ -172,11 +189,6 @@ class BranchAdminController extends Controller
         $rawPassword = $request->filled('password') ? (string) $request->input('password') : null;
         if ($rawPassword !== null) {
             $data['password'] = Hash::make($rawPassword);
-        } elseif ((int) $branchAdmin->branch_id !== (int) $validated['branch_id']) {
-            $newBranch = Branch::find($validated['branch_id']);
-            if ($newBranch && ! empty($newBranch->password)) {
-                $branchAdmin->setRawAttributes(array_merge($branchAdmin->getAttributes(), ['password' => $newBranch->password]));
-            }
         }
 
         $branchAdmin->update($data);
@@ -221,17 +233,31 @@ class BranchAdminController extends Controller
 
     public function destroy(User $branchAdmin)
     {
+        $this->authorizeBranchAdminTarget($branchAdmin);
+
         $oldBranch = $branchAdmin->branch_id;
-        // Detach all roles then nullify branch — soft deactivation
-        $branchAdmin->update(['branch_id' => null]);
-        $branchAdmin->roles()->detach();
+        $adminRoleId = $this->adminRoleId();
+
+        // Detach only the Branch Admin role; preserve other roles and branch binding if still needed
+        $branchAdmin->roles()->detach($adminRoleId);
+        $branchAdmin->unsetRelation('roles');
+        $branchAdmin->load(['roles', 'staffProfile', 'agentProfile']);
+
+        $hasOtherBranchBoundRole = $branchAdmin->isStaff()
+            || $branchAdmin->staffProfile !== null
+            || $branchAdmin->isAgent()
+            || $branchAdmin->agentProfile !== null;
+
+        if (! $hasOtherBranchBoundRole) {
+            $branchAdmin->update(['branch_id' => null]);
+        }
 
         AuditLog::record(
             event: 'branch_admin_removed',
-            description: "Deactivated Branch Admin [{$branchAdmin->name}] from branch #{$oldBranch}.",
+            description: "Removed Branch Admin role from [{$branchAdmin->name}] (branch #{$oldBranch}).",
             auditable: $branchAdmin,
             oldValues: ['branch_id' => $oldBranch],
-            newValues: ['branch_id' => null]
+            newValues: ['branch_id' => $branchAdmin->branch_id]
         );
 
         return redirect()->route('superadmin.branch-admins.index')

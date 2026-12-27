@@ -506,7 +506,23 @@ class PromotionRuleFixesTest extends TestCase
             'requires_approval' => false,
         ]);
 
-        $response = $this->actingAs($superAdmin)->put(route('admin.deposits.update', $deposit), [
+        // BUG-0068: ACTIVE deposits cannot be edited directly; test rejection cleanly
+        $activeResponse = $this->actingAs($superAdmin)->put(route('admin.deposits.update', $deposit), [
+            'deposit_scheme_id' => $scheme->id,
+            'agent_id' => $targetAgent->id,
+            'amount' => 120000.00,
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'start_date' => now()->toDateString(),
+            'is_senior_citizen' => 0,
+            'is_double' => 0,
+            'payment_mode' => Deposit::PAYMENT_MODE_CASH,
+        ]);
+        $activeResponse->assertRedirect(route('admin.deposits.show', $deposit));
+        $activeResponse->assertSessionHas('error');
+
+        $pendingDeposit = $this->createDeposit($branch, $customer, $originalAgent, $scheme, $superAdmin, 40000.00, Deposit::STATUS_PENDING_APPROVAL);
+        $response = $this->actingAs($superAdmin)->put(route('admin.deposits.update', $pendingDeposit), [
             'deposit_scheme_id' => $scheme->id,
             'agent_id' => $targetAgent->id,
             'amount' => 120000.00,
@@ -518,8 +534,12 @@ class PromotionRuleFixesTest extends TestCase
             'payment_mode' => Deposit::PAYMENT_MODE_CASH,
         ]);
 
-        $response->assertRedirect(route('admin.deposits.show', $deposit));
+        $response->assertRedirect(route('admin.deposits.show', $pendingDeposit));
         $response->assertSessionHasNoErrors();
+
+        // Approve and activate the pending deposit so it counts toward auto-promotion
+        $this->actingAs($superAdmin)->post(route('admin.deposits.approve', $pendingDeposit));
+        $this->actingAs($superAdmin)->post(route('admin.deposits.activate', $pendingDeposit));
 
         $this->assertSame($ranks['from']->id, $originalAgent->fresh()->rank_id);
         $this->assertSame($ranks['to']->id, $targetAgent->fresh()->rank_id);

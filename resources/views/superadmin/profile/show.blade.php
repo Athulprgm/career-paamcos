@@ -83,7 +83,7 @@
     width: 36px;
     height: 36px;
     border-radius: 10px;
-    background: #ffffff;
+    background: var(--card-bg, #ffffff);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -152,7 +152,7 @@
     border: 3.5px solid var(--card-bg, #ffffff);
     box-shadow: 0 4px 16px rgba(15, 23, 42, 0.1);
     object-fit: cover;
-    background: #ffffff;
+    background: var(--card-bg, #ffffff);
 }
 
 .profile-avatar-placeholder {
@@ -868,10 +868,19 @@ html.dark .id-spec-val {
                                     <span class="text-muted">—</span>
                                 @endif
                                 @if($req->supporting_link)
+                                    @php
+                                        $safeLink = trim((string) $req->supporting_link);
+                                        $isSafeHttpLink = filter_var($safeLink, FILTER_VALIDATE_URL) !== false
+                                            && \Illuminate\Support\Str::startsWith(strtolower($safeLink), ['http://', 'https://']);
+                                    @endphp
                                     <div class="mt-1">
-                                        <a href="{{ $req->supporting_link }}" target="_blank" class="text-decoration-none small text-primary d-inline-flex align-items-center gap-1">
-                                            <i class="bi bi-link-45deg"></i> Link Attached
-                                        </a>
+                                        @if($isSafeHttpLink)
+                                            <a href="{{ $safeLink }}" target="_blank" rel="noopener noreferrer" class="text-decoration-none small text-primary d-inline-flex align-items-center gap-1">
+                                                <i class="bi bi-link-45deg"></i> Link Attached
+                                            </a>
+                                        @else
+                                            <span class="small text-muted">{{ \Illuminate\Support\Str::limit($safeLink, 48) }}</span>
+                                        @endif
                                     </div>
                                 @endif
                             </td>

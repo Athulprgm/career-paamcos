@@ -29,7 +29,7 @@
     <div class="card-body">
         <form method="POST" action="{{ route('superadmin.promotion-management.weightages.store') }}" class="row g-3">
             @csrf
-            <div class="col-md-3">
+            <div class="col-12 col-md-4">
                 <label class="form-label small fw-semibold">Target Rank Scope</label>
                 <select name="target_rank_id" class="form-select form-select-sm">
                     <option value="">Standard (All Ranks)</option>
@@ -38,7 +38,7 @@
                     @endforeach
                 </select>
             </div>
-            <div class="col-md-3">
+            <div class="col-12 col-md-5">
                 <label class="form-label small fw-semibold">Specific Scheme (Optional)</label>
                 <select name="deposit_scheme_id" class="form-select form-select-sm">
                     <option value="">Apply by Type + Tenure</option>
@@ -47,7 +47,7 @@
                     @endforeach
                 </select>
             </div>
-            <div class="col-md-2">
+            <div class="col-6 col-md-3">
                 <label class="form-label small fw-semibold">Scheme Type</label>
                 <select name="scheme_type" class="form-select form-select-sm" required>
                     <option value="FD">FD</option>
@@ -57,23 +57,24 @@
                     <option value="OTHER">OTHER</option>
                 </select>
             </div>
-            <div class="col-md-1">
+            <div class="col-6 col-md-2">
                 <label class="form-label small fw-semibold">Years</label>
                 <input type="number" name="tenure_years" class="form-control form-control-sm" min="0" max="50" placeholder="1..7">
             </div>
-            <div class="col-md-1">
+            <div class="col-6 col-md-2">
                 <label class="form-label small fw-semibold">Weight %</label>
                 <input type="number" step="0.01" name="weightage_percentage" class="form-control form-control-sm" min="0" max="200" required placeholder="40">
             </div>
-            <div class="col-md-2">
+            <div class="col-6 col-md-3">
                 <label class="form-label small fw-semibold">Effective From</label>
                 <input type="date" name="effective_from" class="form-control form-control-sm" value="{{ now()->toDateString() }}" required>
             </div>
-            <div class="col-md-9">
-                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Audit note / reason for version change...">
+            <div class="col-12 col-md-3">
+                <label class="form-label small fw-semibold">Audit Note</label>
+                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Reason for change...">
             </div>
-            <div class="col-md-3 text-end">
-                <button type="submit" class="btn btn-primary btn-sm w-100">Save New Version</button>
+            <div class="col-12 col-md-2 d-flex align-items-end">
+                <button type="submit" class="btn btn-primary btn-sm w-100">Save Version</button>
             </div>
         </form>
     </div>

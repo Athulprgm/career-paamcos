@@ -1169,28 +1169,23 @@ class FdCommissionManagementTest extends TestCase
 
         $this->assertEquals(5, $deposit->getTenureInYears());
 
-        // Calculate deposit commission (exact 5-year tenure commission only)
+        // Calculate deposit commissions across all configured payout years (Year 1 to Year 5)
         $commissions = app(CommissionService::class)->calculateAndCreateForDeposit($deposit, $this->superAdmin);
-
-        // Verify that commission is calculated ONLY for the exact deposit tenure (Year 5 only, never accumulating Years 1-4)
-        $this->assertCount(1, $commissions);
 
         $savedCommissions = Commission::where('deposit_id', $deposit->id)
             ->where('agent_id', $agent->id)
             ->orderBy('payout_year')
             ->get();
 
-        $this->assertCount(1, $savedCommissions);
+        $this->assertCount(5, $commissions);
+        $this->assertCount(5, $savedCommissions);
 
-        $comm = $savedCommissions->first();
-        $this->assertEquals(5, $comm->payout_year);
-        $this->assertEquals(1.00, (float) $comm->rate);
-        $this->assertEquals(1000.00, (float) $comm->commission_amount);
-        $this->assertEquals(Commission::STATUS_PENDING, $comm->status);
-
-        // Verify Year 1 to 4 were NEVER accumulated
-        for ($prevYear = 1; $prevYear <= 4; $prevYear++) {
-            $this->assertEquals(0, Commission::where('deposit_id', $deposit->id)->where('payout_year', $prevYear)->count());
+        foreach ($yearRates as $yr => $expectedRate) {
+            $comm = $savedCommissions->firstWhere('payout_year', $yr);
+            $this->assertNotNull($comm, "Missing commission record for Year {$yr}");
+            $this->assertEquals($expectedRate, (float) $comm->rate);
+            $this->assertEquals(round(100000.00 * ($expectedRate / 100), 2), (float) $comm->commission_amount);
+            $this->assertEquals(Commission::STATUS_PENDING, $comm->status);
         }
     }
 

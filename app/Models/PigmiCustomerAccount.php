@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Services\DepositSettlementService;
 use App\Services\NumberingService;
+use App\Support\DecimalMath;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -30,6 +32,10 @@ class PigmiCustomerAccount extends Model
         'assigned_agent_id',
         'branch_id',
         'deposit_id',
+        'deposit_scheme_id',
+        'tenure_years',
+        'start_date',
+        'maturity_date',
         'target_amount',
         'total_verified_deposits',
         'outstanding_balance',
@@ -48,6 +54,9 @@ class PigmiCustomerAccount extends Model
         'outstanding_balance' => 'decimal:2',
         'daily_expected_amount' => 'decimal:2',
         'interest_rate' => 'decimal:2',
+        'tenure_years' => 'integer',
+        'start_date' => 'date',
+        'maturity_date' => 'date',
         'last_collection_date' => 'date',
         'assigned_at' => 'datetime',
     ];
@@ -79,6 +88,130 @@ class PigmiCustomerAccount extends Model
     public function deposit(): BelongsTo
     {
         return $this->belongsTo(Deposit::class, 'deposit_id');
+    }
+
+    public function depositScheme(): BelongsTo
+    {
+        return $this->belongsTo(DepositScheme::class, 'deposit_scheme_id');
+    }
+
+    public function getDepositCategoryAttribute(): string
+    {
+        return 'DD_PIGMY';
+    }
+
+    /**
+     * Resolve the unified DD/Pigmy maturity interest rate based on tenure (1Y=6%, 2Y=6.5%, 3Y=7%).
+     */
+    public static function standardRateForTenureYears(int $tenureYears): string
+    {
+        return match ($tenureYears) {
+            1 => '6.00',
+            2 => '6.50',
+            3 => '7.00',
+            default => '6.00',
+        };
+    }
+
+    /**
+     * Preview DD/Pigmy pre-closure payout using unified DD pre-closure policies
+     * (before 7m/18m/24m deduct 4%/5%; after holding period before maturity return principal only).
+     *
+     * @return array<string, mixed>
+     */
+    public function previewPreclosure(?CarbonInterface $closureDate = null): array
+    {
+        if ($this->deposit !== null) {
+            return app(DepositSettlementService::class)->previewSettlement($this->deposit, $closureDate);
+        }
+
+        $closure = ($closureDate ? Carbon::parse($closureDate) : Carbon::today())->startOfDay();
+        $tenureYears = max(1, min(3, (int) ($this->tenure_years ?: $this->depositScheme?->tenure ?: 1)));
+        $startDate = Carbon::parse($this->start_date ?? $this->created_at ?? Carbon::today())->startOfDay();
+        $maturityDate = $this->maturity_date
+            ? Carbon::parse($this->maturity_date)->startOfDay()
+            : $startDate->copy()->addYearsNoOverflow($tenureYears)->startOfDay();
+
+        $policy = DepositPreclosurePolicy::resolveFor(
+            DepositPreclosurePolicy::CATEGORY_DD,
+            $tenureYears,
+            $startDate,
+            $this->deposit_scheme_id ? (int) $this->deposit_scheme_id : null
+        );
+
+        $holdingMonths = $policy ? (int) $policy->holding_period_months : match ($tenureYears) {
+            1 => 7,
+            2 => 18,
+            default => 24,
+        };
+        $deductionPercent = $policy
+            ? DecimalMath::round((string) $policy->pre_eligibility_deduction_percent, 2)
+            : ($tenureYears === 1 ? '4.00' : '5.00');
+
+        $eligibilityDate = $startDate->copy()->addMonthsNoOverflow($holdingMonths)->startOfDay();
+        $principalDec = DecimalMath::round((string) ($this->total_verified_deposits ?? '0.00'), 2);
+
+        if ($closure->gte($maturityDate)) {
+            $interestDec = DecimalMath::round((string) $this->calculateAccruedInterest($maturityDate), 2);
+            $payoutDec = DecimalMath::add($principalDec, $interestDec, 2);
+
+            return [
+                'is_premature' => false,
+                'allowed' => true,
+                'settlement_type' => DepositSettlement::TYPE_MATURITY,
+                'category' => 'DD',
+                'deposit_category' => 'DD_PIGMY',
+                'tenure_years' => $tenureYears,
+                'holding_period_months' => $holdingMonths,
+                'eligibility_date' => $eligibilityDate->toDateString(),
+                'maturity_date' => $maturityDate->toDateString(),
+                'principal_amount' => (float) $principalDec,
+                'accrued_interest' => (float) $interestDec,
+                'deduction_percent' => '0.00',
+                'deduction_amount' => '0.00',
+                'payout_amount' => (float) $payoutDec,
+            ];
+        }
+
+        if ($closure->lt($eligibilityDate)) {
+            $deductionDec = DecimalMath::percent($principalDec, $deductionPercent, 2);
+            $payoutDec = DecimalMath::maxZero(DecimalMath::sub($principalDec, $deductionDec, 2), 2);
+
+            return [
+                'is_premature' => true,
+                'allowed' => true,
+                'settlement_type' => DepositSettlement::TYPE_PREMATURE_BEFORE_ELIGIBILITY,
+                'category' => 'DD',
+                'deposit_category' => 'DD_PIGMY',
+                'tenure_years' => $tenureYears,
+                'holding_period_months' => $holdingMonths,
+                'eligibility_date' => $eligibilityDate->toDateString(),
+                'maturity_date' => $maturityDate->toDateString(),
+                'principal_amount' => (float) $principalDec,
+                'accrued_interest' => 0.00,
+                'deduction_percent' => $deductionPercent,
+                'deduction_amount' => $deductionDec,
+                'payout_amount' => (float) $payoutDec,
+            ];
+        }
+
+        // On or after holding period, before maturity -> return principal only
+        return [
+            'is_premature' => true,
+            'allowed' => true,
+            'settlement_type' => DepositSettlement::TYPE_PREMATURE_ELIGIBLE,
+            'category' => 'DD',
+            'deposit_category' => 'DD_PIGMY',
+            'tenure_years' => $tenureYears,
+            'holding_period_months' => $holdingMonths,
+            'eligibility_date' => $eligibilityDate->toDateString(),
+            'maturity_date' => $maturityDate->toDateString(),
+            'principal_amount' => (float) $principalDec,
+            'accrued_interest' => 0.00,
+            'deduction_percent' => '0.00',
+            'deduction_amount' => '0.00',
+            'payout_amount' => (float) $principalDec,
+        ];
     }
 
     public function assignedBy(): BelongsTo
@@ -115,11 +248,35 @@ class PigmiCustomerAccount extends Model
 
         $entries = $this->relationLoaded('ledgers')
             ? $this->getRelation('ledgers')
-            : $this->ledgers()->get(['id', 'entry_type', 'amount', 'collection_date']);
+            : $this->ledgers()->get(['id', 'pigmi_collection_id', 'entry_type', 'amount', 'collection_date']);
+
+        if ($entries->isNotEmpty() && ! array_key_exists('pigmi_collection_id', $entries->first()->getAttributes())) {
+            $entries = $this->ledgers()->get(['id', 'pigmi_collection_id', 'entry_type', 'amount', 'collection_date']);
+        }
+
+        $reversedByCollection = [];
+        foreach ($entries as $entry) {
+            if (
+                strtoupper((string) $entry->entry_type) === PigmiCustomerLedger::ENTRY_REVERSAL
+                && $entry->pigmi_collection_id !== null
+            ) {
+                $collectionId = (int) $entry->pigmi_collection_id;
+                $reversedByCollection[$collectionId] = ($reversedByCollection[$collectionId] ?? 0.0) + (float) $entry->amount;
+            }
+        }
 
         $totalInterest = 0.0;
         foreach ($entries as $entry) {
-            if (strtoupper((string) $entry->entry_type) !== 'CREDIT' || ! $entry->collection_date) {
+            if (strtoupper((string) $entry->entry_type) !== PigmiCustomerLedger::ENTRY_CREDIT || ! $entry->collection_date) {
+                continue;
+            }
+
+            $netPrincipal = (float) $entry->amount;
+            if ($entry->pigmi_collection_id !== null && isset($reversedByCollection[(int) $entry->pigmi_collection_id])) {
+                $netPrincipal = max(0.0, $netPrincipal - $reversedByCollection[(int) $entry->pigmi_collection_id]);
+            }
+
+            if ($netPrincipal <= 0.0) {
                 continue;
             }
 
@@ -129,7 +286,7 @@ class PigmiCustomerAccount extends Model
                 continue;
             }
 
-            $totalInterest += ((float) $entry->amount) * ($rate / 100) * ($days / 365);
+            $totalInterest += $netPrincipal * ($rate / 100) * ($days / 365);
         }
 
         return round($totalInterest, 2);

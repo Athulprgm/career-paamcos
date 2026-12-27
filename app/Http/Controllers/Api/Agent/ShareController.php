@@ -24,7 +24,9 @@ class ShareController extends BaseAgentApiController
     public function summary(): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
-        $account = ShareAccount::where('agent_id', $agent->id)->first();
+        $account = ShareAccount::with(['approvedTransactions:id,share_account_id,certificate_number,approved_at'])
+            ->where('agent_id', $agent->id)
+            ->first();
 
         $totalShares = (int) ($account?->total_shares ?? 0);
         $totalAmount = (float) ($account?->total_amount ?? 0);
@@ -94,6 +96,8 @@ class ShareController extends BaseAgentApiController
                 'total_shares' => $totalShares,
                 'total_amount' => $totalAmount,
                 'status' => (string) $account->status,
+                'latest_certificate_number' => $account->latest_certificate_number,
+                'certificate_numbers' => $account->certificate_numbers,
                 'first_allotted_at' => $account->first_allotted_at?->toISOString(),
                 'last_purchase_at' => $account->last_purchase_at?->toISOString(),
             ] : null,

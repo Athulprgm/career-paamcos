@@ -35,6 +35,10 @@ class TargetManagementController extends Controller
         }
 
         if ($user->isBranchAdmin()) {
+            if (! $user->branch_id) {
+                abort(403, 'Access denied: No branch assigned to your account.');
+            }
+
             return $user->branch_id;
         }
 
@@ -75,6 +79,10 @@ class TargetManagementController extends Controller
         $user = auth()->user();
         if ($user && $user->isAgent() && ! $user->isAdmin()) {
             return redirect()->route('agent.performance');
+        }
+
+        if ($user && $user->isBranchAdmin() && ! $user->isSuperAdmin()) {
+            return redirect()->route('admin.career.overview');
         }
 
         return redirect()->route('superadmin.promotion-rules.index');

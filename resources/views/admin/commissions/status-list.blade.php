@@ -180,10 +180,10 @@
                                                 <i class="bi bi-clock me-1"></i>{{ ($deposit->created_at ?? $firstComm->created_at)->format('d M Y, h:i A') }}
                                             </span>
                                             <span class="text-muted" style="font-size: 0.75rem;">
-                                                &bull; Cust: <strong class="text-dark">{{ $customer->name ?? 'N/A' }}</strong>
+                                                &bull; Cust: <strong class="text-dark">{{ $customer?->name ?? 'N/A' }}</strong>
                                             </span>
                                             <span class="text-muted" style="font-size: 0.75rem;">
-                                                &bull; Sourcing Agent: <strong class="text-dark">{{ $depositSourcingAgent->name ?? 'N/A' }}</strong>
+                                                &bull; Sourcing Agent: <strong class="text-dark">{{ $depositSourcingAgent?->name ?? 'N/A' }}</strong>
                                             </span>
                                         </div>
                                         <div class="d-flex align-items-center gap-3" style="font-size: 0.8rem;">
@@ -269,10 +269,10 @@
                                                 <span class="badge pill-override" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Override</span>
                                             @endif
                                         @endif
-                                        <span class="fw-medium text-dark">{{ $commAgent->name ?? 'N/A' }}</span>
+                                        <span class="fw-medium text-dark">{{ $commAgent?->name ?? 'N/A' }}</span>
                                     </div>
                                     <div class="text-muted" style="font-size: 0.72rem;">
-                                        {{ $commAgent->member_code ?? $commAgent->agent_id ?? '' }}
+                                        {{ $commAgent?->member_code ?? $commAgent?->agent_id ?? $comm->member_code ?? '' }}
                                         @if($comm->recipient_rank_level) &bull; R{{ $comm->recipient_rank_level }} @endif
                                     </div>
                                     @if($hasCombinedSuperAdminGap && $gapSummary)
@@ -338,8 +338,8 @@
                                     <span class="text-muted" style="font-size: 0.75rem;">—</span>
                                 </td>
                                 <td>
-                                    <div class="fw-medium text-dark">{{ $firstComm->agent->name ?? $agent->name ?? 'N/A' }}</div>
-                                    <div class="text-muted" style="font-size: 0.72rem;">{{ $firstComm->agent->member_code ?? $firstComm->agent->agent_id ?? '' }}</div>
+                                    <div class="fw-medium text-dark">{{ $firstComm->agent?->name ?? $agent?->name ?? 'N/A' }}</div>
+                                    <div class="text-muted" style="font-size: 0.72rem;">{{ $firstComm->agent?->member_code ?? $firstComm->agent?->agent_id ?? $firstComm->member_code ?? '' }}</div>
                                 </td>
                                 <td>
                                     <div class="text-dark">{{ $customer->name ?? 'N/A' }}</div>

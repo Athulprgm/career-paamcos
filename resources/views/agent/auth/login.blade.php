@@ -32,6 +32,7 @@
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
 
     <style>
+        [hidden] { display: none !important; }
         :root {
             --bg: #f0efea;
             --tile: #ffffff;
@@ -569,6 +570,37 @@
             margin-top: 3px;
         }
 
+        .login-footer {
+            margin-top: 20px;
+            padding: 12px 4px 0;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 11.5px;
+            color: var(--ink-3);
+        }
+
+        .policy-links {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .policy-links a {
+            color: var(--ink-2);
+            text-decoration: none;
+            font-weight: 500;
+            transition: color 0.15s;
+        }
+
+        .policy-links a:hover {
+            color: var(--accent);
+            text-decoration: underline;
+        }
+
         @media (max-width: 820px) {
             .bento-grid {
                 grid-template-columns: 1fr;
@@ -582,6 +614,10 @@
             .auth-tile {
                 padding: 28px 22px;
             }
+            .login-footer {
+                justify-content: center;
+                text-align: center;
+            }
         }
     </style>
 </head>
@@ -590,7 +626,7 @@
 
         <!-- TOP BAR -->
         <header class="topbar">
-            <div class="brand-row">
+            <a href="{{ route('welcome') }}" class="brand-row" style="text-decoration: none; color: inherit;">
                 @if($logoAsset)
                     <img src="{{ $logoAsset }}" alt="{{ $resolvedSocietyName }}">
                 @endif
@@ -598,7 +634,7 @@
                     <div class="brand-title">{{ $resolvedSocietyName }}</div>
                     <div class="brand-sub">Common Agent Workspace</div>
                 </div>
-            </div>
+            </a>
             <div class="top-actions">
                 @if($resolvedRegNumber)
                     <span class="reg-pill">{{ $resolvedRegNumber }}</span>
@@ -733,6 +769,15 @@
             </aside>
 
         </div>
+
+        <footer class="login-footer">
+            <span>&copy; {{ date('Y') }} {{ $resolvedShortName }}</span>
+            <nav class="policy-links" aria-label="Privacy policies">
+                <a href="{{ route('privacy-policy.software') }}">Software Privacy Policy</a>
+                <span aria-hidden="true">&bull;</span>
+                <a href="{{ route('privacy-policy.app') }}">App Privacy Policy</a>
+            </nav>
+        </footer>
     </div>
 
     <script>
@@ -745,12 +790,24 @@
         function applyTheme(theme) {
             if (theme === 'dark') {
                 root.setAttribute('data-theme', 'dark');
-                if (sunIcon) sunIcon.hidden = false;
-                if (moonIcon) moonIcon.hidden = true;
+                if (sunIcon) {
+                    sunIcon.removeAttribute('hidden');
+                    sunIcon.style.display = 'block';
+                }
+                if (moonIcon) {
+                    moonIcon.setAttribute('hidden', '');
+                    moonIcon.style.display = 'none';
+                }
             } else {
                 root.removeAttribute('data-theme');
-                if (sunIcon) sunIcon.hidden = true;
-                if (moonIcon) moonIcon.hidden = false;
+                if (sunIcon) {
+                    sunIcon.setAttribute('hidden', '');
+                    sunIcon.style.display = 'none';
+                }
+                if (moonIcon) {
+                    moonIcon.removeAttribute('hidden');
+                    moonIcon.style.display = 'block';
+                }
             }
         }
 

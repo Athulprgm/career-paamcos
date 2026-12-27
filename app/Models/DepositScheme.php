@@ -474,6 +474,52 @@ class DepositScheme extends Model
     }
 
     /**
+     * Official Recurring Deposit (RD) annual commission percentages by tenure (1..7 years),
+     * payout year, and rank level (1..12).
+     *
+     * Totals:
+     * - RD 1Y: Y1=16.25% (total 16.25%)
+     * - RD 2Y: Y1=18.00%, Y2=10.25% (total 28.25%)
+     * - RD 3Y: Y1=18.50%, Y2=11.00%, Y3=10.00% (total 39.50%)
+     * - RD 4Y: Y1=20.50%, Y2=13.50%, Y3=12.00%, Y4=10.00% (total 56.00%)
+     * - RD 5Y-7Y: Y1=30.00%, Y2=13.00%, Y3=12.00%, Y4=10.00%, Y5=10.00%, Y6=8.50%, Y7=4.00%
+     *
+     * @return array<int, array<int, float>>
+     */
+    public static function getOfficialRdBenefitMatrix(int $tenureYears = 5): array
+    {
+        return match ($tenureYears) {
+            1 => [
+                1 => [1 => 8.00, 2 => 2.00, 3 => 2.00, 4 => 1.00, 5 => 1.00, 6 => 0.50, 7 => 0.50, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            ],
+            2 => [
+                1 => [1 => 9.00, 2 => 2.00, 3 => 2.00, 4 => 1.00, 5 => 1.00, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.25, 12 => 0.25],
+                2 => [1 => 4.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 1.00, 6 => 0.50, 7 => 0.50, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            ],
+            3 => [
+                1 => [1 => 9.00, 2 => 2.00, 3 => 2.00, 4 => 1.00, 5 => 1.00, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+                2 => [1 => 4.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+                3 => [1 => 4.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            ],
+            4 => [
+                1 => [1 => 10.00, 2 => 2.00, 3 => 2.00, 4 => 1.00, 5 => 1.00, 6 => 1.00, 7 => 1.00, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+                2 => [1 => 4.00, 2 => 2.00, 3 => 2.00, 4 => 1.00, 5 => 1.00, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+                3 => [1 => 4.00, 2 => 2.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+                4 => [1 => 4.00, 2 => 2.00, 3 => 1.00, 4 => 1.00, 5 => 0.25, 6 => 0.25, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+            ],
+            default => array_slice([
+                1 => [1 => 12.00, 2 => 5.00, 3 => 3.00, 4 => 2.00, 5 => 2.00, 6 => 1.00, 7 => 1.00, 8 => 1.00, 9 => 1.00, 10 => 1.00, 11 => 0.50, 12 => 0.50],
+                2 => [1 => 6.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+                3 => [1 => 5.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.50, 6 => 0.50, 7 => 0.50, 8 => 0.50, 9 => 0.50, 10 => 0.50, 11 => 0.50, 12 => 0.50],
+                4 => [1 => 5.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.25, 6 => 0.25, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+                5 => [1 => 5.00, 2 => 1.00, 3 => 1.00, 4 => 1.00, 5 => 0.25, 6 => 0.25, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+                6 => [1 => 5.00, 2 => 0.50, 3 => 0.50, 4 => 0.50, 5 => 0.25, 6 => 0.25, 7 => 0.25, 8 => 0.25, 9 => 0.25, 10 => 0.25, 11 => 0.25, 12 => 0.25],
+                7 => [1 => 4.00, 2 => 0.00, 3 => 0.00, 4 => 0.00, 5 => 0.00, 6 => 0.00, 7 => 0.00, 8 => 0.00, 9 => 0.00, 10 => 0.00, 11 => 0.00, 12 => 0.00],
+            ], 0, min(max($tenureYears, 1), 7), true),
+        };
+    }
+
+    /**
      * Get the resolved KSP configuration with defaults applied.
      *
      * @return array{
@@ -704,31 +750,41 @@ class DepositScheme extends Model
     /**
      * Find duration-based interest rate record for a given tenure and unit on a specific date.
      */
-    public function findInterestRateRecord(int $tenure, ?string $tenureUnit = null, CarbonInterface|string|null $date = null): ?DepositSchemeInterestRate
-    {
+    public function findInterestRateRecord(
+        int $tenure,
+        ?string $tenureUnit = null,
+        CarbonInterface|string|null $date = null,
+        bool $ignoreEffectiveDates = false
+    ): ?DepositSchemeInterestRate {
         $unit = strtoupper(trim((string) ($tenureUnit ?: ($this->tenure_unit ?? self::TENURE_YEARS))));
         $targetDate = $date ? Carbon::parse($date)->toDateString() : Carbon::today()->toDateString();
 
-        $rates = DepositSchemeInterestRate::where('deposit_scheme_id', $this->id)
-            ->where('status', DepositSchemeInterestRate::STATUS_ACTIVE)
-            ->where('effective_from', '<=', $targetDate)
-            ->where(function ($q) use ($targetDate) {
-                $q->whereNull('effective_to')
-                    ->orWhere('effective_to', '>=', $targetDate);
-            })
-            ->get();
+        $query = DepositSchemeInterestRate::where('deposit_scheme_id', $this->id)
+            ->where('status', DepositSchemeInterestRate::STATUS_ACTIVE);
+
+        if (! $ignoreEffectiveDates) {
+            $query->where('effective_from', '<=', $targetDate)
+                ->where(function ($q) use ($targetDate) {
+                    $q->whereNull('effective_to')
+                        ->orWhere('effective_to', '>=', $targetDate);
+                });
+        }
+
+        $rates = $query->get();
 
         if ($rates->isEmpty()) {
             return null;
         }
 
         // 1. Direct match on tenure and unit
-        $exact = $rates->first(function (DepositSchemeInterestRate $r) use ($tenure, $unit) {
+        $exactMatches = $rates->filter(function (DepositSchemeInterestRate $r) use ($tenure, $unit) {
             return (int) $r->tenure === $tenure && strtoupper(trim((string) $r->tenure_unit)) === $unit;
         });
 
-        if ($exact) {
-            return $exact;
+        if ($exactMatches->isNotEmpty()) {
+            return $ignoreEffectiveDates
+                ? $this->pickNearestInterestRate($exactMatches, $targetDate)
+                : $exactMatches->first();
         }
 
         // 2. Normalized duration in months match
@@ -739,9 +795,57 @@ class DepositScheme extends Model
             default => (float) $tenure,
         };
 
-        return $rates->first(function (DepositSchemeInterestRate $r) use ($targetMonths) {
+        $normalizedMatches = $rates->filter(function (DepositSchemeInterestRate $r) use ($targetMonths) {
             return abs($r->getDurationInMonths() - $targetMonths) < 0.2;
         });
+
+        if ($normalizedMatches->isEmpty()) {
+            return null;
+        }
+
+        return $ignoreEffectiveDates
+            ? $this->pickNearestInterestRate($normalizedMatches, $targetDate)
+            : $normalizedMatches->first();
+    }
+
+    /**
+     * Pick the active rate whose effective window is closest to the target date.
+     *
+     * @param  Collection<int, DepositSchemeInterestRate>  $rates
+     */
+    protected function pickNearestInterestRate(Collection $rates, string $targetDate): ?DepositSchemeInterestRate
+    {
+        $target = Carbon::parse($targetDate)->startOfDay();
+
+        return $rates->sort(function (DepositSchemeInterestRate $a, DepositSchemeInterestRate $b) use ($target): int {
+            $distanceA = $this->effectiveWindowDistanceDays($a, $target);
+            $distanceB = $this->effectiveWindowDistanceDays($b, $target);
+
+            if ($distanceA !== $distanceB) {
+                return $distanceA <=> $distanceB;
+            }
+
+            $fromA = $a->effective_from ? Carbon::parse($a->effective_from)->toDateString() : '1970-01-01';
+            $fromB = $b->effective_from ? Carbon::parse($b->effective_from)->toDateString() : '1970-01-01';
+
+            return strcmp($fromA, $fromB);
+        })->first();
+    }
+
+    protected function effectiveWindowDistanceDays(DepositSchemeInterestRate $rate, CarbonInterface $target): int
+    {
+        $from = $rate->effective_from ? Carbon::parse($rate->effective_from)->startOfDay() : Carbon::create(1970, 1, 1)->startOfDay();
+        $to = $rate->effective_to ? Carbon::parse($rate->effective_to)->startOfDay() : null;
+
+        if ($target->lt($from)) {
+            return (int) round(abs($target->diffInDays($from)));
+        }
+
+        if ($to !== null && $target->gt($to)) {
+            return (int) round(abs($to->diffInDays($target)));
+        }
+
+        return 0;
     }
 
     /**
@@ -880,7 +984,32 @@ class DepositScheme extends Model
             $processedIds[] = $record->id;
         }
 
-        // Deactivate or delete records that were removed from the configuration
+        // Deactivate or delete records that were removed from the configuration.
+        // Never allow an empty $processedIds array to wipe out all rates (including the primary rate).
+        if (empty($processedIds)) {
+            $primaryTenure = (int) ($this->tenure ?? 1);
+            $primaryUnit = strtoupper(trim((string) ($this->tenure_unit ?? self::TENURE_YEARS)));
+            $primaryRecord = $this->interestRates()
+                ->where('tenure', $primaryTenure)
+                ->where('tenure_unit', $primaryUnit)
+                ->first();
+
+            if (! $primaryRecord) {
+                $targetMonths = $this->getDurationInMonths();
+                $primaryRecord = $this->interestRates()
+                    ->get()
+                    ->first(fn (DepositSchemeInterestRate $rate): bool => abs($rate->getDurationInMonths() - $targetMonths) < 0.2);
+            }
+
+            if ($primaryRecord) {
+                $this->interestRates()
+                    ->where('id', '!=', $primaryRecord->id)
+                    ->delete();
+            }
+
+            return;
+        }
+
         $this->interestRates()
             ->whereNotIn('id', $processedIds)
             ->delete();

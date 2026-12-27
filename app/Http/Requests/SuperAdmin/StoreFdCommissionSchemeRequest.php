@@ -4,8 +4,11 @@ namespace App\Http\Requests\SuperAdmin;
 
 use App\Enums\PaymentFrequency;
 use App\Models\DepositScheme;
+use App\Services\FdCommissionSchemeService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Illuminate\Validation\Validator;
 
 class StoreFdCommissionSchemeRequest extends FormRequest
 {
@@ -155,6 +158,7 @@ class StoreFdCommissionSchemeRequest extends FormRequest
             'ranks.*.is_eligible' => ['nullable', 'boolean'],
             'ranks.*.commission_percentage' => ['nullable', 'numeric', 'min:0', 'max:100', 'regex:/^\d+(\.\d{1,2})?$/'],
             'ranks.*.spot_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'ranks.*.spot_pct' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'ranks.*.regular_commission_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'years_data' => ['nullable', 'string'],
             'tenure_rates' => ['nullable', 'array'],
@@ -184,5 +188,46 @@ class StoreFdCommissionSchemeRequest extends FormRequest
             'promotion_target_percentage.max' => 'Promotion target credit percentage cannot exceed 100%.',
             'max_amount.gte' => 'Maximum deposit amount must be greater than or equal to minimum amount.',
         ];
+    }
+
+    /**
+     * Configure additional validator checks for multi-year JSON schedules and combined commission caps.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            $rawYearsData = $this->input('years_data');
+            if ($rawYearsData !== null && $rawYearsData !== '') {
+                try {
+                    FdCommissionSchemeService::validateYearsDataPayload($rawYearsData);
+                } catch (ValidationException $e) {
+                    foreach ($e->errors() as $field => $messages) {
+                        foreach ($messages as $message) {
+                            $validator->errors()->add($field, $message);
+                        }
+                    }
+                }
+
+                return;
+            }
+
+            $ranks = $this->input('ranks');
+            if (! is_array($ranks) || $validator->errors()->hasAny(['ranks.*.commission_percentage', 'ranks.*.regular_commission_rate', 'ranks.*.spot_commission_rate', 'ranks.*.spot_pct'])) {
+                return;
+            }
+
+            try {
+                $total = app(FdCommissionSchemeService::class)->calculateTotalCommission($ranks);
+                if ($total > 100.00) {
+                    $validator->errors()->add('ranks', 'The combined total commission percentage cannot exceed 100.00%.');
+                }
+            } catch (ValidationException $e) {
+                foreach ($e->errors() as $field => $messages) {
+                    foreach ($messages as $message) {
+                        $validator->errors()->add($field, $message);
+                    }
+                }
+            }
+        });
     }
 }

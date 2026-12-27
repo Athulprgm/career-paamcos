@@ -1,12 +1,16 @@
 @extends('superadmin.layouts.app')
 
-@section('page-title', 'Promotion Requests')
+@php
+    $isApprovedView = request('view_mode') === 'approved' || request()->routeIs('admin.career.requests.approved');
+    $pageHeading = $isApprovedView ? 'Approved Promotions' : 'Promotion Requests';
+@endphp
+@section('page-title', $pageHeading)
 
 @section('content')
 <div class="page-header">
     <div>
-        <h1 class="page-title">Promotion Requests</h1>
-        <div class="page-breadcrumb">Career / Progression Review & Approval Workflow</div>
+        <h1 class="page-title">{{ $pageHeading }}</h1>
+        <div class="page-breadcrumb">Career / {{ $isApprovedView ? 'Completed Rank Promotions' : 'Progression Review & Approval Workflow' }}</div>
     </div>
     <div class="d-flex gap-2">
         <a href="{{ route('admin.career.overview') }}" class="btn btn-outline-dark btn-sm">
@@ -152,8 +156,10 @@
                     @empty
                     <tr>
                         <td colspan="9" class="text-center py-5 text-muted">
-                            <i class="bi bi-inbox fs-2 d-block mb-2 text-muted"></i>
-                            No promotion requests found matching criteria.
+                            <div class="d-flex flex-column align-items-center justify-content-center">
+                                <i class="bi bi-inbox fs-2 mb-2 text-muted"></i>
+                                <span>No promotion requests found matching criteria.</span>
+                            </div>
                         </td>
                     </tr>
                     @endforelse

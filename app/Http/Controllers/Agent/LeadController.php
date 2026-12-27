@@ -12,6 +12,7 @@ use App\Services\AgentNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class LeadController extends Controller
 {
@@ -48,7 +49,7 @@ class LeadController extends Controller
         $leadsToConvert = Lead::where('agent_id', $agent->id)
             ->where('status', '!=', Lead::STATUS_CONVERTED)
             ->whereHas('deposits', function ($q) {
-                $q->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED, Deposit::STATUS_PENDING_APPROVAL]);
+                $q->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED]);
             })
             ->with(['deposits' => fn ($q) => $q->latest('id')])
             ->get();
@@ -177,8 +178,12 @@ class LeadController extends Controller
             abort(403, 'No agent profile linked.');
         }
 
+        $branchRules = $agent->branch_id === null
+            ? ['required', 'integer', Rule::exists('branches', 'id')->where('is_active', true)]
+            : ['nullable', 'integer', Rule::exists('branches', 'id')->where('is_active', true)];
+
         $validated = $request->validate([
-            'branch_id' => ['nullable', 'integer', 'exists:branches,id'],
+            'branch_id' => $branchRules,
             'name' => ['required', 'string', 'max:255'],
             'mobile' => ['required', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:255'],
@@ -189,7 +194,6 @@ class LeadController extends Controller
                 Lead::STATUS_NEW,
                 Lead::STATUS_CONTACTED,
                 Lead::STATUS_INTERESTED,
-                Lead::STATUS_CONVERTED,
                 Lead::STATUS_NOT_INTERESTED,
             ])],
             'follow_up_date' => ['nullable', 'date'],
@@ -288,6 +292,12 @@ class LeadController extends Controller
 
         $branchId = ! empty($validated['branch_id']) ? (int) $validated['branch_id'] : (int) $lead->branch_id;
 
+        if ($lead->isConverted() && $validated['status'] !== Lead::STATUS_CONVERTED) {
+            throw ValidationException::withMessages([
+                'status' => 'Converted leads cannot be reverted to a non-converted status.',
+            ]);
+        }
+
         $oldValues = $lead->only(['branch_id', 'name', 'mobile', 'email', 'status', 'follow_up_date', 'notes']);
 
         $oldStatus = $lead->status;
@@ -347,6 +357,12 @@ class LeadController extends Controller
         ]);
 
         $oldStatus = $lead->status;
+        if ($lead->isConverted() && $validated['status'] !== Lead::STATUS_CONVERTED) {
+            throw ValidationException::withMessages([
+                'status' => 'Converted leads cannot be reverted to a non-converted status.',
+            ]);
+        }
+
         $updates = ['status' => $validated['status']];
 
         if ($validated['status'] === Lead::STATUS_CONVERTED && ! $lead->converted_at) {
@@ -401,7 +417,7 @@ class LeadController extends Controller
     {
         $this->authorizeLeadAccess($lead);
 
-        if ($lead->isConverted()) {
+        if ($lead->isConverted() || $lead->converted_customer_id !== null || $lead->deposits()->exists()) {
             return redirect()->back()->with('error', 'Converted leads cannot be removed because they are linked to customer and deposit accounts.');
         }
 

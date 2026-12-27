@@ -46,10 +46,19 @@
         </div>
         <div class="page-breadcrumb">Commission / Details & Audit Trail / {{ $commission->commission_number }}</div>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex gap-2 flex-wrap">
+        <a href="{{ route('admin.commissions.voucher', $commission) }}" target="_blank" class="btn btn-outline-success btn-sm">
+            <i class="bi bi-printer me-1"></i> Print Pride Voucher
+        </a>
         <a href="{{ route('admin.commissions.index') }}" class="btn btn-outline-dark btn-sm">
             <i class="bi bi-arrow-left me-1"></i> Back to List
         </a>
+
+        @if(auth()->check() && auth()->user()->isSuperAdmin())
+            <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#sendCommissionEmailModal">
+                <i class="bi bi-envelope me-1"></i> Email Agent
+            </button>
+        @endif
 
         @if(auth()->check() && (auth()->user()->isAdmin() || (!auth()->user()->isAgent() && auth()->user()->hasPermission('approve-commissions'))))
             @if($commission->canBeApproved())
@@ -116,7 +125,7 @@
                     </div>
                 </div>
                 <div class="text-end small">
-                    <div>Rejected By: {{ $commission->rejecter->name ?? 'Admin' }}</div>
+                    <div>Rejected By: {{ $commission->rejecter?->name ?? 'Admin' }}</div>
                     <div>Date: {{ $commission->rejected_at ? $commission->rejected_at->format('d M Y, h:i A') : '—' }}</div>
                 </div>
             </div>
@@ -194,7 +203,7 @@
                 <div class="row g-3 p-3 mb-0" style="background:var(--surface-subtle); border:1px solid var(--border-color);">
                     <div class="col-md-3">
                         <div class="text-muted small">Calculation Basis</div>
-                        <div class="fw-bold">{{ str_replace('_', ' ', $commission->rule->calculation_basis ?? ($commission->deposit_collection_id ? 'COLLECTION AMOUNT' : 'DEPOSIT PRINCIPAL')) }}</div>
+                        <div class="fw-bold">{{ str_replace('_', ' ', $commission->rule?->calculation_basis ?? ($commission->deposit_collection_id ? 'COLLECTION AMOUNT' : 'DEPOSIT PRINCIPAL')) }}</div>
                     </div>
                     <div class="col-md-3">
                         <div class="text-muted small">Base Amount</div>
@@ -203,7 +212,7 @@
                     <div class="col-md-3">
                         <div class="text-muted small">Rule Rate / Flat</div>
                         <div class="fw-bold fs-5">
-                            @if($commission->rule && $commission->rule->commission_type === 'FIXED')
+                            @if($commission->rule?->commission_type === 'FIXED')
                                 Flat ₹{{ number_format($commission->rate, 2) }}
                             @else
                                 {{ $commission->rate }}%
@@ -221,7 +230,7 @@
                     <div class="col-md-3">
                         <div class="text-muted">Allocation Type</div>
                         <div class="mt-1">
-                            <span class="{{ $commission->getAllocationTypeBadgeClass() }}">{{ $commission->getAllocationTypeLabel() }}</span>
+                            <span class="{{ $commission->getAllocationTypeBadgeClass() }} text-wrap text-start lh-sm">{{ $commission->getAllocationTypeLabel() }}</span>
                         </div>
                     </div>
                     <div class="col-md-3">
@@ -492,15 +501,15 @@
                             <tr>
                                 <th class="text-muted">Customer:</th>
                                 <td>
-                                    <strong>{{ $commission->customer->name ?? 'N/A' }}</strong>
-                                    @if($commission->customer && $commission->customer->mobile)
+                                    <strong>{{ $commission->customer?->name ?? 'N/A' }}</strong>
+                                    @if($commission->customer?->mobile)
                                         <span class="text-muted ms-2 font-monospace">({{ $commission->customer->mobile }})</span>
                                     @endif
                                 </td>
                             </tr>
                             <tr>
                                 <th class="text-muted">Branch:</th>
-                                <td>{{ $commission->branch->name ?? 'N/A' }} ({{ $commission->branch->code ?? '' }})</td>
+                                <td>{{ $commission->branch?->name ?? 'N/A' }} ({{ $commission->branch?->code ?? '' }})</td>
                             </tr>
                         </tbody>
                     </table>
@@ -552,26 +561,32 @@
                 </h5>
             </div>
             <div class="card-body">
-                <h6 class="fw-bold mb-1">{{ $commission->agent->name ?? 'N/A' }}</h6>
-                <div class="small text-muted mb-3">{{ $commission->agent->member_code ?? $commission->agent->agent_id }}</div>
+                <h6 class="fw-bold mb-1">{{ $commission->agent?->name ?? 'N/A' }}</h6>
+                <div class="small text-muted mb-3">{{ $commission->agent?->member_code ?? $commission->agent?->agent_id ?? $commission->member_code ?? '—' }}</div>
 
                 <div class="d-flex justify-content-between py-1 border-bottom small">
                     <span class="text-muted">Rank:</span>
-                    <span class="fw-semibold">{{ $commission->agent->rank->name ?? 'Standard' }}</span>
+                    <span class="fw-semibold">{{ $commission->agent?->rank?->name ?? 'Standard' }}</span>
                 </div>
                 <div class="d-flex justify-content-between py-1 border-bottom small">
                     <span class="text-muted">Agent Status:</span>
-                    <span class="{{ $commission->agent && $commission->agent->isActive() ? 'text-success fw-bold' : 'text-danger' }}">
-                        {{ $commission->agent->status ?? 'ACTIVE' }}
-                    </span>
+                    @if($commission->agent?->trashed())
+                        <span class="text-danger fw-bold">DELETED</span>
+                    @elseif($commission->agent)
+                        <span class="{{ $commission->agent->isActive() ? 'text-success fw-bold' : 'text-danger' }}">
+                            {{ $commission->agent->status ?? 'ACTIVE' }}
+                        </span>
+                    @else
+                        <span class="text-muted">N/A</span>
+                    @endif
                 </div>
                 <div class="d-flex justify-content-between py-1 border-bottom small">
                     <span class="text-muted">Phone:</span>
-                    <span>{{ $commission->agent->phone ?? '—' }}</span>
+                    <span>{{ $commission->agent?->phone ?? '—' }}</span>
                 </div>
                 <div class="d-flex justify-content-between py-1 small">
                     <span class="text-muted">Branch:</span>
-                    <span>{{ $commission->agent->branch->name ?? $commission->branch->name ?? '—' }}</span>
+                    <span>{{ $commission->agent?->branch?->name ?? $commission->branch?->name ?? '—' }}</span>
                 </div>
             </div>
         </div>
@@ -635,7 +650,7 @@
                 </div>
                 <div class="d-flex justify-content-between py-1 border-bottom small">
                     <span class="text-muted">Disbursed By:</span>
-                    <span>{{ $commission->payer->name ?? 'Admin' }}</span>
+                    <span>{{ $commission->payer?->name ?? 'Admin' }}</span>
                 </div>
                 @if($commission->notes)
                 <div class="py-2 small">
@@ -672,6 +687,36 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
                     <button type="submit" class="btn btn-danger">Confirm Rejection</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+@endif
+
+@if(auth()->check() && auth()->user()->isSuperAdmin())
+<div class="modal fade" id="sendCommissionEmailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form action="{{ route('superadmin.mail-delivery.commissions.send', $commission) }}" method="POST">
+                @csrf
+                <div class="modal-header">
+                    <h6 class="modal-title fw-bold"><i class="bi bi-envelope text-primary me-1"></i> Email Commission Update — {{ $commission->commission_number }}</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Recipient Email <span class="text-danger">*</span></label>
+                        <input type="email" name="email" value="{{ $commission->agent?->email }}" class="form-control form-control-sm" required placeholder="agent@example.com">
+                    </div>
+                    <div class="mb-0">
+                        <label class="form-label small fw-semibold">Custom Note (Optional)</label>
+                        <textarea name="custom_message" class="form-control form-control-sm" rows="2" maxlength="1000" placeholder="Optional message for the agent..."></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-send me-1"></i> Send Email</button>
                 </div>
             </form>
         </div>

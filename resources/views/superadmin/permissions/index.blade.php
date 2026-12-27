@@ -119,7 +119,7 @@
                         <div class="d-flex align-items-center gap-2">
                             <span class="badge bg-dark px-2.5 py-1 text-uppercase font-monospace" style="font-size: 0.72rem;">{{ $groupName }}</span>
                             <span class="fw-bold text-dark fs-6">{{ ucwords(str_replace(['_', '-'], ' ', $groupName)) }} Module</span>
-                            <span class="text-muted small">({{ $perms->count() }} permissions)</span>
+                            <span class="text-muted small">({{ $perms->count() }} {{ \Illuminate\Support\Str::plural('permission', $perms->count()) }})</span>
                         </div>
                     </div>
                     <div class="table-responsive">
@@ -147,7 +147,7 @@
                                     </td>
                                     <td>
                                         <span class="badge bg-secondary-subtle text-secondary px-2 py-1">
-                                            {{ $perm->roles->count() }} roles
+                                            {{ $perm->roles->count() }} {{ \Illuminate\Support\Str::plural('role', $perm->roles->count()) }}
                                         </span>
                                     </td>
                                     <td class="text-end">
@@ -284,7 +284,7 @@
                         </div>
                         <div class="card-body p-4">
                             <div class="row g-4">
-                                @foreach($groupedPermissions as $category => $items)
+                                @foreach($allGroupedPermissions as $category => $items)
                                 <div class="col-md-6">
                                     <div class="card h-100 border rounded-3">
                                         <div class="card-header bg-light py-2 px-3 border-bottom d-flex justify-content-between align-items-center">
@@ -340,6 +340,10 @@
 
     {{-- ── TAB 3: Role Default Permissions ─────────────────────────────── --}}
     <div class="tab-pane fade {{ request('tab') === 'roles' ? 'show active' : '' }}" id="roles" role="tabpanel">
+        <div class="alert alert-info d-flex align-items-start gap-2 mb-3 py-2 px-3 small">
+            <i class="bi bi-info-circle-fill mt-1"></i>
+            <div><strong>Note:</strong> Staff accounts are strictly controlled by their individual allocation under <em>Staff Permission Allocation</em>; role defaults apply to non-staff roles and serve as templates.</div>
+        </div>
         
         <div class="row g-4">
             {{-- Left: Role Selector --}}
@@ -402,7 +406,7 @@
                         </div>
                         <div class="card-body p-4">
                             <div class="row g-4">
-                                @foreach($groupedPermissions as $category => $items)
+                                @foreach($allGroupedPermissions as $category => $items)
                                 <div class="col-md-6">
                                     <div class="card h-100 border rounded-3">
                                         <div class="card-header bg-light py-2 px-3 border-bottom d-flex justify-content-between align-items-center">
@@ -594,6 +598,46 @@
         const allChecked = Array.from(cbs).every(cb => cb.checked);
         cbs.forEach(cb => cb.checked = !allChecked);
     }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        // Resilient tab switching (works even if CSS/framework collisions intercept Bootstrap tabs)
+        const tabButtons = document.querySelectorAll('#permissionTabs [data-bs-toggle="pill"]');
+        const tabPanes = document.querySelectorAll('#permissionTabsContent > .tab-pane');
+        tabButtons.forEach(function (btn) {
+            btn.addEventListener('click', function (event) {
+                const targetSelector = btn.getAttribute('data-bs-target');
+                const targetPane = targetSelector ? document.querySelector(targetSelector) : null;
+                if (!targetPane) return;
+                event.preventDefault();
+                tabButtons.forEach(function (b) {
+                    b.classList.remove('active');
+                    b.setAttribute('aria-selected', 'false');
+                });
+                tabPanes.forEach(function (p) {
+                    p.classList.remove('show', 'active');
+                });
+                btn.classList.add('active');
+                btn.setAttribute('aria-selected', 'true');
+                targetPane.classList.add('show', 'active');
+            });
+        });
+
+        // Resilient Add New Permission modal trigger
+        document.querySelectorAll('[data-bs-target="#modalAddPermission"]').forEach(function (trigger) {
+            trigger.addEventListener('click', function (event) {
+                const modalEl = document.getElementById('modalAddPermission');
+                if (!modalEl) return;
+                event.preventDefault();
+                if (typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+                    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+                } else {
+                    modalEl.classList.add('show');
+                    modalEl.style.display = 'block';
+                    modalEl.removeAttribute('aria-hidden');
+                }
+            });
+        });
+    });
 
     function editPermissionModal(permission) {
         const form = document.getElementById('formEditPermission');

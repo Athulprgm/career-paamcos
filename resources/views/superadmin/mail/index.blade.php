@@ -1140,6 +1140,211 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
             .replace(/'/g, '&#39;');
     }
 
+    function sanitizeEmailUrl(rawUrl, isImageSrc = false) {
+        let candidate = String(rawUrl ?? '').trim();
+        if (!candidate) return null;
+
+        let decoded = candidate;
+        for (let i = 0; i < 3; i++) {
+            let next = decoded
+                .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+                .replace(/&#([0-9]+);?/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+                .replace(/&colon;/gi, ':')
+                .replace(/&tab;/gi, '\t')
+                .replace(/&newline;/gi, '\n')
+                .replace(/&amp;/gi, '&');
+            try {
+                next = decodeURIComponent(next);
+            } catch (e) {}
+            if (next === decoded) break;
+            decoded = next;
+        }
+
+        const normalized = decoded.replace(/[\x00-\x20\x7F]+/g, '');
+        if (!normalized || normalized.startsWith('//') || normalized.startsWith('\\\\')) {
+            return null;
+        }
+
+        const allowedSchemes = isImageSrc
+            ? ['http', 'https']
+            : ['http', 'https', 'mailto', 'tel'];
+
+        const colonIdx = normalized.indexOf(':');
+        if (colonIdx !== -1) {
+            const firstDelim = normalized.search(/[/?#]/);
+            if (firstDelim === -1 || colonIdx < firstDelim) {
+                const scheme = normalized.slice(0, colonIdx).toLowerCase();
+                if (!allowedSchemes.includes(scheme)) {
+                    return null;
+                }
+            }
+        }
+
+        if (/[\x00-\x1F\x7F]/.test(candidate)) {
+            return null;
+        }
+
+        return candidate;
+    }
+
+    function sanitizeEmailStyle(rawStyle) {
+        const allowedProps = new Set([
+            'color', 'background-color', 'font-size', 'font-family', 'font-weight',
+            'font-style', 'text-align', 'text-decoration', 'line-height', 'letter-spacing',
+            'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+            'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+            'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+            'border-color', 'border-width', 'border-style', 'border-radius',
+            'border-collapse', 'border-spacing', 'width', 'max-width', 'min-width',
+            'height', 'max-height', 'min-height', 'vertical-align', 'white-space',
+            'word-break', 'overflow-wrap', 'display', 'list-style-type',
+        ]);
+        const allowedDisplays = new Set(['block', 'inline', 'inline-block', 'table', 'table-row', 'table-cell', 'none']);
+
+        const safe = [];
+        String(rawStyle ?? '').split(';').forEach(decl => {
+            const colonIdx = decl.indexOf(':');
+            if (colonIdx === -1) return;
+            const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+            const val = decl.slice(colonIdx + 1).trim();
+            if (!prop || !val || !allowedProps.has(prop)) return;
+            const checkVal = val.toLowerCase().replace(/[\x00-\x20\x7F]+/g, '');
+            if (/(?:expression|url\(|javascript|vbscript|data:|behavior|@import|-moz-binding|binding|\\|\/\*|\*\/|<|>)/i.test(checkVal)) {
+                return;
+            }
+            if (prop === 'display' && !allowedDisplays.has(val.toLowerCase())) {
+                return;
+            }
+            safe.push(`${prop}: ${val}`);
+        });
+
+        return safe.join('; ');
+    }
+
+    function sanitizeEmailHtml(rawHtml) {
+        if (!rawHtml || String(rawHtml).trim() === '') return '';
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(String(rawHtml), 'text/html');
+
+        const dropWithChildren = new Set([
+            'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed',
+            'applet', 'svg', 'math', 'form', 'input', 'button', 'select', 'textarea',
+            'option', 'optgroup', 'meta', 'link', 'base', 'title', 'head', 'noscript',
+            'template', 'audio', 'video', 'source', 'track', 'canvas', 'portal',
+        ]);
+
+        const allowedTags = new Set([
+            'a', 'abbr', 'b', 'blockquote', 'br', 'caption', 'center', 'cite', 'code',
+            'col', 'colgroup', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em',
+            'figcaption', 'figure', 'font', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+            'hr', 'i', 'img', 'ins', 'kbd', 'li', 'mark', 'ol', 'p', 'pre', 'q',
+            's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'summary', 'sup',
+            'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul',
+        ]);
+
+        const globalAttrs = new Set(['title', 'dir', 'lang', 'align', 'valign', 'style']);
+        const tagAttrs = {
+            a: new Set(['href', 'target', 'rel', 'name']),
+            img: new Set(['src', 'alt', 'width', 'height', 'border', 'align']),
+            table: new Set(['border', 'cellpadding', 'cellspacing', 'width', 'height', 'align', 'bgcolor', 'summary']),
+            thead: new Set(['align', 'valign', 'bgcolor']),
+            tbody: new Set(['align', 'valign', 'bgcolor']),
+            tfoot: new Set(['align', 'valign', 'bgcolor']),
+            tr: new Set(['align', 'valign', 'bgcolor']),
+            td: new Set(['colspan', 'rowspan', 'width', 'height', 'align', 'valign', 'bgcolor', 'nowrap', 'scope']),
+            th: new Set(['colspan', 'rowspan', 'width', 'height', 'align', 'valign', 'bgcolor', 'nowrap', 'scope']),
+            col: new Set(['span', 'width']),
+            colgroup: new Set(['span', 'width']),
+            font: new Set(['color', 'size', 'face']),
+            ol: new Set(['start', 'type', 'reversed']),
+            hr: new Set(['width', 'size', 'align', 'noshade']),
+        };
+
+        function cleanNode(parent) {
+            const children = Array.from(parent.childNodes);
+            children.forEach(node => {
+                if (node.nodeType === Node.COMMENT_NODE || node.nodeType === Node.PROCESSING_INSTRUCTION_NODE) {
+                    parent.removeChild(node);
+                    return;
+                }
+                if (node.nodeType !== Node.ELEMENT_NODE) {
+                    return;
+                }
+                const tag = node.tagName.toLowerCase();
+                if (dropWithChildren.has(tag)) {
+                    parent.removeChild(node);
+                    return;
+                }
+                cleanNode(node);
+                if (!allowedTags.has(tag)) {
+                    while (node.firstChild) {
+                        parent.insertBefore(node.firstChild, node);
+                    }
+                    parent.removeChild(node);
+                    return;
+                }
+
+                const specific = tagAttrs[tag] || null;
+                let hasSafeHref = false;
+                Array.from(node.attributes).forEach(attr => {
+                    const name = attr.name.toLowerCase();
+                    if (name.startsWith('on') || name === 'srcdoc' || (!globalAttrs.has(name) && !(specific && specific.has(name)))) {
+                        node.removeAttribute(attr.name);
+                        return;
+                    }
+                    if (name === 'style') {
+                        const safeStyle = sanitizeEmailStyle(attr.value);
+                        if (safeStyle) {
+                            node.setAttribute('style', safeStyle);
+                        } else {
+                            node.removeAttribute(attr.name);
+                        }
+                        return;
+                    }
+                    if (name === 'href' && tag === 'a') {
+                        const safeUrl = sanitizeEmailUrl(attr.value, false);
+                        if (safeUrl) {
+                            node.setAttribute('href', safeUrl);
+                            hasSafeHref = true;
+                        } else {
+                            node.removeAttribute(attr.name);
+                        }
+                        return;
+                    }
+                    if (name === 'src' && tag === 'img') {
+                        const safeUrl = sanitizeEmailUrl(attr.value, true);
+                        if (safeUrl) {
+                            node.setAttribute('src', safeUrl);
+                        } else {
+                            node.removeAttribute(attr.name);
+                        }
+                        return;
+                    }
+                    if ((name === 'bgcolor' || name === 'color') && !/^(?:#[0-9a-f]{3,8}|[a-z]{3,20})$/i.test(attr.value.trim())) {
+                        node.removeAttribute(attr.name);
+                    }
+                });
+
+                if (tag === 'a') {
+                    if (hasSafeHref) {
+                        node.setAttribute('rel', 'noopener noreferrer');
+                        const href = (node.getAttribute('href') || '').toLowerCase();
+                        if (href.startsWith('http://') || href.startsWith('https://')) {
+                            node.setAttribute('target', '_blank');
+                        }
+                    } else {
+                        node.removeAttribute('target');
+                        node.removeAttribute('rel');
+                    }
+                }
+            });
+        }
+
+        cleanNode(doc.body);
+        return doc.body.innerHTML;
+    }
+
     function avatarColor(seed) {
         let hash = 0;
         const s = String(seed || 'U');
@@ -1475,7 +1680,7 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
                     lt + 'base target="_blank">',
                     lt + 'style>html,body{margin:0;padding:18px;background:#ffffff;color:#1e293b;font-family:Inter,system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;overflow-wrap:anywhere;word-break:break-word;overflow-x:auto;}img{max-width:100%;height:auto;}table{max-width:100%;}pre{white-space:pre-wrap;overflow-x:auto;}' + lt + '/style>',
                     lt + '/head>' + lt + 'body>',
-                    msg.html,
+                    sanitizeEmailHtml(msg.html),
                     lt + '/body>' + lt + '/html>',
                 ].join('');
                 const syncFrameHeight = function () {
@@ -1785,7 +1990,7 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
             document.getElementById('gmComposeCc').value = prefill.cc || '';
             document.getElementById('gmComposeBcc').value = prefill.bcc || '';
             document.getElementById('gmComposeSubject').value = prefill.subject || '';
-            document.getElementById('gmComposeEditor').innerHTML = prefill.body_html || '';
+            document.getElementById('gmComposeEditor').innerHTML = sanitizeEmailHtml(prefill.body_html || '');
 
             document.getElementById('gmComposeCcRow')?.classList.toggle('d-none', !prefill.cc);
             document.getElementById('gmComposeCcRow')?.classList.toggle('d-flex', !!prefill.cc);
@@ -1875,9 +2080,10 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
                 .filter(e => e && e.toLowerCase() !== selfEmail && e.toLowerCase() !== (msg.from?.email || '').toLowerCase());
 
             const subj = msg.subject || '';
+            const safeBodyHtml = msg.html ? sanitizeEmailHtml(msg.html) : `<pre>${escapeHtml(msg.text || '')}</pre>`;
             const quotedHtml = `<br><br><div style="border-left:2px solid #cbd5e1;padding-left:12px;color:#475569;">` +
                 `<div>On ${escapeHtml(msg.date_human || '')}, ${escapeHtml(msg.from?.display || '')} wrote:</div>` +
-                `<div>${msg.html || `<pre>${escapeHtml(msg.text || '')}</pre>`}</div></div>`;
+                `<div>${safeBodyHtml}</div></div>`;
 
             const refs = [msg.references, msg.message_id].filter(Boolean).join(' ').trim();
 
@@ -1886,7 +2092,7 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
                     title: 'Forward Message',
                     to: '',
                     subject: /^fwd?:/i.test(subj) ? subj : `Fwd: ${subj}`,
-                    body_html: `<br><br>---------- Forwarded message ---------<br>From: ${escapeHtml(msg.from?.display || '')}<br>Date: ${escapeHtml(msg.date_human || '')}<br>Subject: ${escapeHtml(subj)}<br><br>${msg.html || `<pre>${escapeHtml(msg.text || '')}</pre>`}`,
+                    body_html: `<br><br>---------- Forwarded message ---------<br>From: ${escapeHtml(msg.from?.display || '')}<br>Date: ${escapeHtml(msg.date_human || '')}<br>Subject: ${escapeHtml(subj)}<br><br>${safeBodyHtml}`,
                 });
                 return;
             }
@@ -1911,7 +2117,7 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
                 to: (msg.to || []).map(r => r.email).join(', '),
                 cc: (msg.cc || []).map(r => r.email).join(', '),
                 subject: msg.subject === '(No subject)' ? '' : msg.subject,
-                body_html: msg.html || `<p>${escapeHtml(msg.text || '')}</p>`,
+                body_html: msg.html ? sanitizeEmailHtml(msg.html) : `<p>${escapeHtml(msg.text || '')}</p>`,
             });
         },
 

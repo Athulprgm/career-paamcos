@@ -414,23 +414,45 @@ window.showToast = function(message, type = 'success', title = null, duration = 
     const toast = document.createElement('div');
     toast.className = `toast-popup ${cfg.class}`;
     toast.setAttribute('role', 'alert');
-    toast.setAttribute('data-auto-dismiss', duration);
+    toast.setAttribute('data-auto-dismiss', String(duration));
 
-    toast.innerHTML = `
-        <div class="toast-popup-icon"><i class="bi ${cfg.icon}"></i></div>
-        <div class="toast-popup-content">
-            <div class="toast-popup-title">${cfg.title}</div>
-            <div class="toast-popup-message">${message}</div>
-        </div>
-        <button type="button" class="toast-popup-close" aria-label="Close">
-            <i class="bi bi-x"></i>
-        </button>
-        <div class="toast-popup-progress">
-            <div class="toast-popup-progress-bar"></div>
-        </div>
-    `;
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'toast-popup-icon';
+    const iconEl = document.createElement('i');
+    iconEl.className = `bi ${cfg.icon}`;
+    iconWrap.appendChild(iconEl);
 
-    toast.querySelector('.toast-popup-close').addEventListener('click', () => dismissToast(toast));
+    const contentWrap = document.createElement('div');
+    contentWrap.className = 'toast-popup-content';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'toast-popup-title';
+    titleEl.textContent = String(cfg.title ?? '');
+    const messageEl = document.createElement('div');
+    messageEl.className = 'toast-popup-message';
+    messageEl.textContent = String(message ?? '');
+    contentWrap.appendChild(titleEl);
+    contentWrap.appendChild(messageEl);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toast-popup-close';
+    closeBtn.setAttribute('aria-label', 'Close');
+    const closeIcon = document.createElement('i');
+    closeIcon.className = 'bi bi-x';
+    closeBtn.appendChild(closeIcon);
+    closeBtn.addEventListener('click', () => dismissToast(toast));
+
+    const progress = document.createElement('div');
+    progress.className = 'toast-popup-progress';
+    const progressBar = document.createElement('div');
+    progressBar.className = 'toast-popup-progress-bar';
+    progress.appendChild(progressBar);
+
+    toast.appendChild(iconWrap);
+    toast.appendChild(contentWrap);
+    toast.appendChild(closeBtn);
+    toast.appendChild(progress);
+
     container.appendChild(toast);
     initToast(toast);
 };

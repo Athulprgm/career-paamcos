@@ -30,7 +30,7 @@ class TargetFieldsCrossModuleFlowTest extends TestCase
     {
         parent::setUp();
 
-        $role = Role::where('slug', 'super_admin')->firstOrFail();
+        $role = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
         $this->superAdmin = User::create([
             'name' => 'Super Admin User',
             'email' => 'super_'.uniqid().'@example.com',
@@ -62,7 +62,7 @@ class TargetFieldsCrossModuleFlowTest extends TestCase
             ]);
         }
 
-        $agentRole = Role::where('slug', 'agent')->firstOrFail();
+        $agentRole = Role::firstOrCreate(['slug' => 'agent'], ['name' => 'Agent', 'status' => 'active']);
         $agentEmail = 'agent_'.uniqid().'@example.com';
         $agentUser = User::create([
             'name' => 'Agent User '.uniqid(),

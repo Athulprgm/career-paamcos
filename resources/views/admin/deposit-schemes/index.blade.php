@@ -155,7 +155,7 @@
                        placeholder="FD, RD, KSP, MRP...">
             </div>
 
-            <div class="col-md-2">
+            <div class="col-6 col-md-4 col-xl-2">
                 <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Deposit Type</label>
                 <select name="type" class="form-select form-select-sm">
                     <option value="">All Deposit Types</option>
@@ -167,7 +167,7 @@
                 </select>
             </div>
 
-            <div class="col-md-2">
+            <div class="col-6 col-md-4 col-xl-2">
                 <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Commission Duration</label>
                 <select name="commission_duration" class="form-select form-select-sm">
                     <option value="">All</option>
@@ -177,7 +177,7 @@
                 </select>
             </div>
 
-            <div class="col-md-2">
+            <div class="col-6 col-md-4 col-xl-2">
                 <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Payment Pay</label>
                 <select name="payment_frequency" class="form-select form-select-sm">
                     <option value="">All</option>
@@ -187,7 +187,7 @@
                 </select>
             </div>
 
-            <div class="col-md-1">
+            <div class="col-6 col-md-4 col-xl-1">
                 <label class="form-label small fw-semibold mb-1" style="color: var(--text-muted);">Status</label>
                 <select name="status" class="form-select form-select-sm">
                     <option value="">All</option>
@@ -196,7 +196,7 @@
                 </select>
             </div>
 
-            <div class="col-md-2 d-flex gap-2">
+            <div class="col-12 col-md-4 col-xl-2 d-flex gap-2">
                 <button type="submit" class="btn btn-sm btn-primary flex-grow-1 fw-semibold">
                     <i class="bi bi-funnel me-1"></i> Filter
                 </button>

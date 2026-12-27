@@ -58,6 +58,10 @@ class DepositCollection extends Model
         'due_date',
         'due_amount',
         'paid_amount',
+        'penalty_amount',
+        'penalty_paid_amount',
+        'penalty_waived_amount',
+        'penalty_status',
         'collection_date',
         'payment_method',
         'reference_number',
@@ -77,6 +81,9 @@ class DepositCollection extends Model
         'collection_date' => 'date',
         'due_amount' => 'decimal:2',
         'paid_amount' => 'decimal:2',
+        'penalty_amount' => 'decimal:2',
+        'penalty_paid_amount' => 'decimal:2',
+        'penalty_waived_amount' => 'decimal:2',
         'installment_number' => 'integer',
         'verified_at' => 'datetime',
         'is_flagged' => 'boolean',
@@ -116,6 +123,15 @@ class DepositCollection extends Model
         $paid = (float) $this->paid_amount;
 
         return max(0.00, round($due - $paid, 2));
+    }
+
+    public function getOutstandingPenaltyAmountAttribute(): float
+    {
+        $assessed = (float) ($this->penalty_amount ?? 0);
+        $paid = (float) ($this->penalty_paid_amount ?? 0);
+        $waived = (float) ($this->penalty_waived_amount ?? 0);
+
+        return max(0.00, round($assessed - $paid - $waived, 2));
     }
 
     public function isPaid(): bool
@@ -248,6 +264,17 @@ class DepositCollection extends Model
     public function payments()
     {
         return $this->hasMany(CollectionPayment::class, 'deposit_collection_id')->latest();
+    }
+
+    public function installmentPenalty()
+    {
+        return $this->hasOne(DepositInstallmentPenalty::class, 'deposit_collection_id')
+            ->whereNotNull('active_collection_key');
+    }
+
+    public function installmentPenalties()
+    {
+        return $this->hasMany(DepositInstallmentPenalty::class, 'deposit_collection_id')->latest('id');
     }
 
     public function commission()

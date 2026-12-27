@@ -536,12 +536,12 @@ class FdCommissionSchemeController extends Controller
     /**
      * Remove the specified FD scheme from storage.
      */
-    public function destroy(DepositScheme $fdCommissionScheme): RedirectResponse
+    public function destroy(Request $request, DepositScheme $fdCommissionScheme): RedirectResponse
     {
         try {
             $name = $fdCommissionScheme->name;
-            $force = request()->boolean('force');
-            $this->schemeService->deleteScheme($fdCommissionScheme, null, $force);
+            $force = $request->boolean('force', false);
+            $this->schemeService->deleteScheme($fdCommissionScheme, $request->user()?->id, $force);
 
             return redirect()->route('superadmin.fd-commissions.index')
                 ->with('success', "FD Scheme '{$name}' deleted successfully.");

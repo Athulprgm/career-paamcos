@@ -36,12 +36,12 @@
                 <div class="row g-3 py-2 border-top border-bottom mb-3" style="background:var(--surface-subtle);">
                     <div class="col-sm-4">
                         <span class="text-muted small d-block">Agent:</span>
-                        <strong>{{ $commission->agent->name ?? 'N/A' }}</strong>
-                        <div class="small text-muted">{{ $commission->agent->member_code ?? $commission->agent->agent_id }}</div>
+                        <strong>{{ $commission->agent?->name ?? 'N/A' }}</strong>
+                        <div class="small text-muted">{{ $commission->agent?->member_code ?? $commission->agent?->agent_id ?? $commission->member_code ?? '—' }}</div>
                     </div>
                     <div class="col-sm-4">
                         <span class="text-muted small d-block">Branch:</span>
-                        <strong>{{ $commission->branch->name ?? 'N/A' }}</strong>
+                        <strong>{{ $commission->branch?->name ?? 'N/A' }}</strong>
                     </div>
                     <div class="col-sm-4 text-sm-end">
                         <span class="text-muted small d-block">Payout Amount:</span>
@@ -101,7 +101,7 @@
                             Cancel
                         </a>
                         <button type="submit" class="btn btn-success px-4"
-                                data-confirm="Confirm disbursement of ₹{{ number_format($commission->calculated_amount, 2) }} to {{ $commission->agent->name }}? This action cannot be reversed."
+                                data-confirm="Confirm disbursement of ₹{{ number_format($commission->calculated_amount, 2) }} to {{ $commission->agent?->name ?? 'Deleted Agent' }}? This action cannot be reversed."
                                 data-confirm-title="Confirm Commission Disbursement"
                                 data-confirm-type="success"
                                 data-confirm-btn="Disburse Payout">

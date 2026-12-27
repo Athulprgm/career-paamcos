@@ -101,9 +101,11 @@ class DepositInterestRateController extends Controller
         ]);
 
         // Synchronize base scheme rate if this tier matches the scheme's standard duration
-        $isMatchingDuration = (
-            ((int) $rate->tenure === (int) $scheme->tenure && strtoupper(trim((string) $rate->tenure_unit)) === strtoupper(trim((string) $scheme->tenure_unit)))
-            || abs($rate->getDurationInMonths() - $scheme->getDurationInMonths()) < 0.2
+        $isMatchingDuration = DepositSchemeInterestRate::areTenuresEquivalent(
+            (int) $rate->tenure,
+            (string) $rate->tenure_unit,
+            (int) $scheme->tenure,
+            (string) $scheme->tenure_unit
         );
 
         if ($rate->isActive() && $isMatchingDuration) {
@@ -200,9 +202,11 @@ class DepositInterestRateController extends Controller
         ]);
 
         // Synchronize base scheme rate if this tier matches the scheme's standard duration
-        $isMatchingDuration = (
-            ((int) $interestRate->tenure === (int) $scheme->tenure && strtoupper(trim((string) $interestRate->tenure_unit)) === strtoupper(trim((string) $scheme->tenure_unit)))
-            || abs($interestRate->getDurationInMonths() - $scheme->getDurationInMonths()) < 0.2
+        $isMatchingDuration = DepositSchemeInterestRate::areTenuresEquivalent(
+            (int) $interestRate->tenure,
+            (string) $interestRate->tenure_unit,
+            (int) $scheme->tenure,
+            (string) $scheme->tenure_unit
         );
 
         if ($interestRate->isActive() && $isMatchingDuration) {
@@ -273,9 +277,11 @@ class DepositInterestRateController extends Controller
 
         $scheme = $interestRate->scheme;
         if ($scheme) {
-            $isMatchingDuration = (
-                ((int) $interestRate->tenure === (int) $scheme->tenure && strtoupper(trim((string) $interestRate->tenure_unit)) === strtoupper(trim((string) $scheme->tenure_unit)))
-                || abs($interestRate->getDurationInMonths() - $scheme->getDurationInMonths()) < 0.2
+            $isMatchingDuration = DepositSchemeInterestRate::areTenuresEquivalent(
+                (int) $interestRate->tenure,
+                (string) $interestRate->tenure_unit,
+                (int) $scheme->tenure,
+                (string) $scheme->tenure_unit
             );
 
             if ($isMatchingDuration && $newStatus === DepositSchemeInterestRate::STATUS_ACTIVE) {
@@ -364,15 +370,21 @@ class DepositInterestRateController extends Controller
 
     /**
      * Synchronize interest rates between deposit schemes and the interest rates table.
+     * POST-only; validates tenure/date overlap before creating or activating any rate.
      */
     public function syncAll(Request $request): RedirectResponse|JsonResponse
     {
+        if (! $request->isMethod('post')) {
+            abort(405, 'Method Not Allowed. Use POST to synchronize interest rates.');
+        }
+
         $schemes = DepositScheme::with('interestRates')->get();
         $syncedCount = 0;
         $createdCount = 0;
         $updatedCount = 0;
+        $skippedConflicts = [];
 
-        DB::transaction(function () use ($schemes, &$syncedCount, &$createdCount, &$updatedCount) {
+        DB::transaction(function () use ($schemes, &$syncedCount, &$createdCount, &$updatedCount, &$skippedConflicts): void {
             foreach ($schemes as $scheme) {
                 $syncedCount++;
                 $tenure = (int) ($scheme->tenure ?? 1);
@@ -382,20 +394,30 @@ class DepositInterestRateController extends Controller
                 $status = $scheme->isActive() ? DepositSchemeInterestRate::STATUS_ACTIVE : DepositSchemeInterestRate::STATUS_INACTIVE;
                 $effectiveDate = $scheme->created_at ? $scheme->created_at->toDateString() : '2020-01-01';
 
-                // Find matching primary rate record for this scheme duration
+                // Find matching primary rate record for this scheme duration (exact or equivalent unit)
                 $matchingRate = $scheme->interestRates()
                     ->where('tenure', $tenure)
                     ->where('tenure_unit', $unit)
                     ->first();
 
                 if (! $matchingRate) {
-                    $targetMonths = $scheme->getDurationInMonths();
-                    $matchingRate = $scheme->interestRates->first(function (DepositSchemeInterestRate $r) use ($targetMonths) {
-                        return abs($r->getDurationInMonths() - $targetMonths) < 0.2;
-                    });
+                    $matchingRate = $scheme->interestRates->first(
+                        fn (DepositSchemeInterestRate $r): bool => DepositSchemeInterestRate::areTenuresEquivalent(
+                            (int) $r->tenure,
+                            (string) $r->tenure_unit,
+                            $tenure,
+                            $unit
+                        )
+                    );
                 }
 
                 if (! $matchingRate) {
+                    if ($status === DepositSchemeInterestRate::STATUS_ACTIVE && DepositSchemeInterestRate::hasOverlap($scheme->id, $tenure, $unit, $effectiveDate, null)) {
+                        $skippedConflicts[] = "{$scheme->name} ({$tenure} {$unit})";
+
+                        continue;
+                    }
+
                     // Create missing record for this scheme's duration
                     $scheme->interestRates()->create([
                         'tenure' => $tenure,
@@ -423,6 +445,22 @@ class DepositInterestRateController extends Controller
                         $changed = true;
                     }
                     if ($matchingRate->status !== $status) {
+                        if ($status === DepositSchemeInterestRate::STATUS_ACTIVE) {
+                            $hasOverlap = DepositSchemeInterestRate::hasOverlap(
+                                $scheme->id,
+                                (int) $matchingRate->tenure,
+                                (string) $matchingRate->tenure_unit,
+                                $matchingRate->effective_from?->toDateString() ?? $effectiveDate,
+                                $matchingRate->effective_to?->toDateString(),
+                                $matchingRate->id
+                            );
+
+                            if ($hasOverlap) {
+                                $skippedConflicts[] = "{$scheme->name} ({$matchingRate->formatted_tenure})";
+
+                                continue;
+                            }
+                        }
                         $updates['status'] = $status;
                         $changed = true;
                     }
@@ -444,17 +482,21 @@ class DepositInterestRateController extends Controller
 
             AuditLog::record(
                 event: 'deposit_interest_rates_synced',
-                description: "Synchronized interest rates across {$syncedCount} deposit schemes ({$createdCount} created, {$updatedCount} updated).",
+                description: "Synchronized interest rates across {$syncedCount} deposit schemes ({$createdCount} created, {$updatedCount} updated, ".count($skippedConflicts).' conflicts skipped).',
                 auditable: null,
                 newValues: [
                     'schemes_count' => $syncedCount,
                     'created_count' => $createdCount,
                     'updated_count' => $updatedCount,
+                    'skipped_conflicts' => $skippedConflicts,
                 ]
             );
         });
 
         $message = "Interest rates synchronized successfully across {$syncedCount} deposit schemes ({$createdCount} new rates registered, {$updatedCount} rates aligned).";
+        if (! empty($skippedConflicts)) {
+            $message .= ' Skipped overlapping active rate(s): '.implode(', ', $skippedConflicts).'.';
+        }
 
         if ($request->wantsJson()) {
             return response()->json([
@@ -463,6 +505,7 @@ class DepositInterestRateController extends Controller
                 'schemes_count' => $syncedCount,
                 'created_count' => $createdCount,
                 'updated_count' => $updatedCount,
+                'skipped_conflicts' => $skippedConflicts,
             ]);
         }
 

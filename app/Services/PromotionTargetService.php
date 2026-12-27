@@ -1106,44 +1106,86 @@ class PromotionTargetService
             throw ValidationException::withMessages(['authorization' => 'Only Super Admin can approve a rank downgrade after post-promotion reversal.']);
         }
 
-        $resolved = DB::transaction(function () use ($contribution, $decision, $cleanNotes, $admin): PromotionContribution {
-            $locked = PromotionContribution::with('agent')->where('id', $contribution->id)->lockForUpdate()->firstOrFail();
+        $targetPeriodKey = null;
+
+        $resolved = DB::transaction(function () use ($contribution, $decision, $cleanNotes, $admin, &$targetPeriodKey): PromotionContribution {
+            $locked = PromotionContribution::with('agent.careerLevel')->where('id', $contribution->id)->lockForUpdate()->firstOrFail();
 
             if (! $locked->requires_post_promotion_review || $locked->post_promotion_review_status !== PromotionContribution::REVIEW_PENDING) {
                 throw ValidationException::withMessages(['status' => 'This contribution is not pending post-promotion review.']);
             }
 
-            $locked->update([
-                'post_promotion_review_status' => $decision,
-                'post_promotion_review_notes' => $cleanNotes,
-                'reviewed_by' => $admin->id,
-                'reviewed_at' => now(),
-            ]);
+            $deductionMode = null;
 
             if ($decision === PromotionContribution::REVIEW_DEDUCTED && $locked->agent) {
-                $bucket = match ($locked->scheme_type) {
-                    'FD' => PromotionAdjustment::BUCKET_FD,
-                    'RD' => PromotionAdjustment::BUCKET_RD,
-                    'DD' => PromotionAdjustment::BUCKET_DD,
-                    default => PromotionAdjustment::BUCKET_GENERAL,
-                };
-                PromotionAdjustment::create([
-                    'adjustment_number' => 'PA-'.now()->format('Ymd').'-'.Str::upper(Str::random(6)),
-                    'agent_id' => $locked->agent_id,
-                    'branch_id' => $locked->branch_id,
-                    'target_rank_id' => $locked->agent->careerLevel?->nextLevel()?->id,
-                    'period_key' => $locked->period_key,
-                    'bucket' => $bucket,
-                    'adjustment_type' => PromotionAdjustment::TYPE_DEBIT,
-                    'amount' => $locked->credited_amount,
-                    'reason' => "Deduction from post-promotion reversal review ({$locked->contribution_number}): {$cleanNotes}",
-                    'status' => PromotionAdjustment::STATUS_ACTIVE,
-                    'created_by' => $admin->id,
-                ]);
+                $activeTarget = $this->resolveRankTarget($locked->agent);
+                $targetPeriodKey = $activeTarget
+                    ? $this->resolvePeriodKey($activeTarget)
+                    : $locked->period_key;
+                $carryMode = $activeTarget?->carry_forward_mode ?: $this->getPolicySettings()['carry_forward_mode'];
+
+                // Under carry_full in the same period, marking the contribution STATUS_REVERSED already excludes it
+                // from totalWeighted — creating a TYPE_DEBIT adjustment in that same period would double-deduct.
+                $alreadyExcludedInActivePeriod = ($carryMode === PromotionRankTarget::CARRY_FULL && $targetPeriodKey === $locked->period_key);
+
+                if ($alreadyExcludedInActivePeriod) {
+                    $deductionMode = 'already_excluded_by_reversal';
+                } else {
+                    $deductionMode = 'adjustment_created';
+                    $bucket = match ($locked->scheme_type) {
+                        'FD' => PromotionAdjustment::BUCKET_FD,
+                        'RD' => PromotionAdjustment::BUCKET_RD,
+                        'DD' => PromotionAdjustment::BUCKET_DD,
+                        default => PromotionAdjustment::BUCKET_GENERAL,
+                    };
+                    PromotionAdjustment::create([
+                        'adjustment_number' => 'PA-'.now()->format('Ymd').'-'.Str::upper(Str::random(6)),
+                        'agent_id' => $locked->agent_id,
+                        'branch_id' => $locked->branch_id,
+                        'target_rank_id' => $activeTarget?->to_rank_id ?? $locked->agent->careerLevel?->nextLevel()?->id,
+                        'period_key' => $targetPeriodKey,
+                        'bucket' => $bucket,
+                        'adjustment_type' => PromotionAdjustment::TYPE_DEBIT,
+                        'amount' => $locked->credited_amount,
+                        'reason' => "Deduction from post-promotion reversal review ({$locked->contribution_number}): {$cleanNotes}",
+                        'status' => PromotionAdjustment::STATUS_ACTIVE,
+                        'created_by' => $admin->id,
+                    ]);
+                }
             }
 
             if ($decision === PromotionContribution::REVIEW_DOWNGRADED && $locked->agent && $locked->current_rank_id) {
                 $agentLocked = Agent::where('id', $locked->agent_id)->lockForUpdate()->firstOrFail();
+
+                if (! $locked->target_rank_id || (int) $agentLocked->rank_id !== (int) $locked->target_rank_id) {
+                    $currentRankName = CareerLevel::find($agentLocked->rank_id)?->name ?? "Rank #{$agentLocked->rank_id}";
+                    $promotedRankName = $locked->target_rank_id
+                        ? (CareerLevel::find($locked->target_rank_id)?->name ?? "Rank #{$locked->target_rank_id}")
+                        : 'unknown rank';
+                    $rollbackRankName = CareerLevel::find($locked->current_rank_id)?->name ?? "Rank #{$locked->current_rank_id}";
+
+                    throw ValidationException::withMessages([
+                        'rank' => "Cannot directly downgrade agent from [{$currentRankName}] to [{$rollbackRankName}] because the agent's current rank does not match the promoted rank [{$promotedRankName}] for this contribution. Manual step-down review is required.",
+                    ]);
+                }
+
+                $hasSubsequentPromotion = AgentPromotionHistory::query()
+                    ->where('agent_id', $agentLocked->id)
+                    ->whereIn('action', [AgentPromotionHistory::ACTION_PROMOTED, AgentPromotionHistory::ACTION_AUTO_PROMOTED])
+                    ->where('from_rank_id', $locked->target_rank_id)
+                    ->exists()
+                    || CareerHistory::query()
+                        ->where('agent_id', $agentLocked->id)
+                        ->where('action', CareerHistory::ACTION_PROMOTION)
+                        ->where('previous_level_id', $locked->target_rank_id)
+                        ->exists();
+
+                if ($hasSubsequentPromotion) {
+                    throw ValidationException::withMessages([
+                        'rank' => 'Cannot directly downgrade agent because subsequent promotion(s) exist after this contribution. Manual step-down review is required.',
+                    ]);
+                }
+
                 $oldRankId = $agentLocked->rank_id;
                 $agentLocked->update(['rank_id' => $locked->current_rank_id]);
 
@@ -1160,6 +1202,25 @@ class PromotionTargetService
                 ]);
             }
 
+            $metadata = $locked->metadata ?? [];
+            if ($deductionMode !== null) {
+                $metadata['reversal_deduction_mode'] = $deductionMode;
+                $metadata['reversal_deduction_period_key'] = $targetPeriodKey;
+            }
+
+            $locked->update([
+                'post_promotion_review_status' => $decision,
+                'post_promotion_review_notes' => $cleanNotes,
+                'reviewed_by' => $admin->id,
+                'reviewed_at' => now(),
+                'metadata' => $metadata,
+            ]);
+
+            $historyReason = "Decision [{$decision}]: {$cleanNotes}";
+            if ($deductionMode === 'already_excluded_by_reversal') {
+                $historyReason .= ' (Reversed contribution already excluded from active period weighted total under carry_full; no duplicate debit adjustment created.)';
+            }
+
             AgentPromotionHistory::create([
                 'agent_id' => $locked->agent_id,
                 'branch_id' => $locked->branch_id,
@@ -1168,7 +1229,7 @@ class PromotionTargetService
                 'to_rank_id' => $decision === PromotionContribution::REVIEW_DOWNGRADED ? $locked->current_rank_id : $locked->target_rank_id,
                 'promotion_rule_id' => $locked->promotion_rule_id,
                 'rule_version' => (int) $locked->rule_version,
-                'period_key' => $locked->period_key,
+                'period_key' => $targetPeriodKey ?? $locked->period_key,
                 'action' => $decision === PromotionContribution::REVIEW_DOWNGRADED
                     ? AgentPromotionHistory::ACTION_DOWNGRADED
                     : AgentPromotionHistory::ACTION_REVERSAL_RESOLVED,
@@ -1176,14 +1237,14 @@ class PromotionTargetService
                 'achieved_weighted_amount' => $locked->credited_amount,
                 'approved_by' => $admin->id,
                 'reviewed_at' => now(),
-                'reason' => "Decision [{$decision}]: {$cleanNotes}",
+                'reason' => $historyReason,
             ]);
 
             AuditLog::record(
                 event: 'promotion_reversal_review_resolved',
                 description: "Resolved post-promotion reversal review for [{$locked->contribution_number}] with decision [{$decision}]. Notes: {$cleanNotes}",
                 auditable: $locked,
-                newValues: ['decision' => $decision, 'notes' => $cleanNotes],
+                newValues: ['decision' => $decision, 'notes' => $cleanNotes, 'deduction_mode' => $deductionMode, 'target_period_key' => $targetPeriodKey],
                 amount: (float) $locked->credited_amount,
                 branchId: $locked->branch_id,
                 user: $admin
@@ -1194,6 +1255,9 @@ class PromotionTargetService
 
         if ($resolved->agent) {
             $this->recalculateAgentProgress($resolved->agent, $resolved->period_key, false, false);
+            if ($targetPeriodKey !== null && $targetPeriodKey !== $resolved->period_key) {
+                $this->recalculateAgentProgress($resolved->agent, $targetPeriodKey, false, false);
+            }
         }
 
         return $resolved;
@@ -1427,9 +1491,10 @@ class PromotionTargetService
         Agent $agent,
         ?string $periodKey = null,
         bool $dispatchNotifications = true,
-        bool $syncMissingDeposits = false
+        bool $syncMissingDeposits = false,
+        bool $persist = true
     ): AgentPromotionProgress {
-        if ($syncMissingDeposits) {
+        if ($syncMissingDeposits && $persist) {
             $this->syncAgentDeposits($agent);
         }
 
@@ -1451,33 +1516,39 @@ class PromotionTargetService
 
         // Top rank (Deputy Director, Rank 12) or no next rank
         if (! $target || ! $target->toRank) {
-            $snapshot = AgentPromotionProgress::updateOrCreate(
-                ['agent_id' => $agent->id, 'period_key' => $resolvedPeriodKey],
-                [
-                    'branch_id' => $agent->branch_id,
-                    'current_rank_id' => $currentRank?->id,
-                    'target_rank_id' => null,
-                    'promotion_rule_id' => null,
-                    'rule_version' => 1,
-                    'required_target_amount' => '0.00',
-                    'total_actual_deposit_amount' => '0.00',
-                    'total_achieved_amount' => '0.00',
-                    'remaining_target_amount' => '0.00',
-                    'progress_percentage' => '100.0000',
-                    'composition_met' => true,
-                    'fd_met' => true,
-                    'rd_met' => true,
-                    'downline_criteria_met' => true,
-                    'is_eligible' => false,
-                    'eligibility_status' => $pendingReviewCount > 0 ? AgentPromotionProgress::STATUS_REVIEW_REQUIRED : AgentPromotionProgress::STATUS_MAX_RANK,
-                    'pending_review_count' => $pendingReviewCount,
-                    'unmet_conditions' => ['Agent is at the highest configured rank.'],
-                    'scheme_breakdown' => [],
-                    'calculated_at' => now(),
-                ]
-            );
+            $snapshotAttributes = [
+                'agent_id' => $agent->id,
+                'period_key' => $resolvedPeriodKey,
+                'branch_id' => $agent->branch_id,
+                'current_rank_id' => $currentRank?->id,
+                'target_rank_id' => null,
+                'promotion_rule_id' => null,
+                'rule_version' => 1,
+                'required_target_amount' => '0.00',
+                'total_actual_deposit_amount' => '0.00',
+                'total_achieved_amount' => '0.00',
+                'remaining_target_amount' => '0.00',
+                'progress_percentage' => '100.0000',
+                'composition_met' => true,
+                'fd_met' => true,
+                'rd_met' => true,
+                'downline_criteria_met' => true,
+                'is_eligible' => false,
+                'eligibility_status' => $pendingReviewCount > 0 ? AgentPromotionProgress::STATUS_REVIEW_REQUIRED : AgentPromotionProgress::STATUS_MAX_RANK,
+                'pending_review_count' => $pendingReviewCount,
+                'unmet_conditions' => ['Agent is at the highest configured rank.'],
+                'scheme_breakdown' => [],
+                'calculated_at' => now(),
+            ];
 
-            return $snapshot;
+            if (! $persist) {
+                return new AgentPromotionProgress($snapshotAttributes);
+            }
+
+            return AgentPromotionProgress::updateOrCreate(
+                ['agent_id' => $agent->id, 'period_key' => $resolvedPeriodKey],
+                $snapshotAttributes
+            );
         }
 
         // Gather credited contributions respecting carry-forward rule
@@ -1693,63 +1764,71 @@ class PromotionTargetService
             $eligibilityStatus = AgentPromotionProgress::STATUS_ELIGIBLE;
         }
 
+        $progressAttributes = [
+            'agent_id' => $agent->id,
+            'period_key' => $resolvedPeriodKey,
+            'branch_id' => $agent->branch_id,
+            'current_rank_id' => $currentRank?->id,
+            'target_rank_id' => $target->to_rank_id,
+            'promotion_rule_id' => $target->promotion_rule_id,
+            'rule_version' => (int) $target->rule_version,
+            'required_target_amount' => $requiredTarget,
+            'total_actual_deposit_amount' => $totalActual,
+            'total_achieved_amount' => $totalAchieved,
+            'remaining_target_amount' => $remaining,
+            'progress_percentage' => $progressPct,
+            'fd_actual_amount' => $fdActual,
+            'fd_weighted_amount' => $fdWeighted,
+            'rd_actual_amount' => $rdActual,
+            'rd_weighted_amount' => $rdWeighted,
+            'dd_actual_amount' => $ddActual,
+            'dd_weighted_amount' => $ddWeighted,
+            'other_actual_amount' => $otherActual,
+            'other_weighted_amount' => $otherWeighted,
+            'personal_weighted_amount' => $personalWeighted,
+            'downline_weighted_amount' => $downlineWeighted,
+            'manual_adjustment_amount' => $manualAdjustmentTotal,
+            'carry_forward_amount' => $carryForwardAmount,
+            'eligible_lead_count' => count($eligibleLeadIds),
+            'eligible_deposit_count' => count($eligibleDepositIds),
+            'composition_enabled' => $composition['enabled'],
+            'composition_basis' => $composition['basis'],
+            'composition_mode' => $composition['mode'],
+            'mandatory_fd_percentage' => $composition['mandatory_fd_percentage'],
+            'mandatory_rd_percentage' => $composition['mandatory_rd_percentage'],
+            'fd_met' => $composition['fd_met'],
+            'rd_met' => $composition['rd_met'],
+            'composition_met' => $composition['composition_met'],
+            'downline_criteria_met' => $downlineCriteriaMet,
+            'is_eligible' => $isEligible,
+            'eligibility_status' => $eligibilityStatus,
+            'last_milestone_notified' => $lastMilestone,
+            'pending_review_count' => $pendingReviewCount,
+            'unmet_conditions' => $unmetConditions,
+            'scheme_breakdown' => array_values($schemeBreakdownMap),
+            'metadata' => [
+                'composition' => $composition,
+                'contribution_scope' => $target->contribution_scope,
+                'rd_calculation_basis' => $target->rd_calculation_basis,
+                'carry_forward_mode' => $carryMode,
+                'auto_promote' => (bool) $target->auto_promote,
+                'target_rank_name' => $target->toRank->name,
+                'target_rank_level' => (int) ($target->toRank->level ?? $target->toRank->sort_order ?? 0),
+                'current_rank_name' => $currentRank?->name,
+                'current_rank_level' => (int) ($currentRank?->level ?? $currentRank?->sort_order ?? 0),
+                'min_personal_target' => $minPersonal,
+                'personal_met' => $personalMet,
+            ],
+            'calculated_at' => now(),
+        ];
+
+        if (! $persist) {
+            return new AgentPromotionProgress($progressAttributes);
+        }
+
         $progress = AgentPromotionProgress::updateOrCreate(
             ['agent_id' => $agent->id, 'period_key' => $resolvedPeriodKey],
-            [
-                'branch_id' => $agent->branch_id,
-                'current_rank_id' => $currentRank?->id,
-                'target_rank_id' => $target->to_rank_id,
-                'promotion_rule_id' => $target->promotion_rule_id,
-                'rule_version' => (int) $target->rule_version,
-                'required_target_amount' => $requiredTarget,
-                'total_actual_deposit_amount' => $totalActual,
-                'total_achieved_amount' => $totalAchieved,
-                'remaining_target_amount' => $remaining,
-                'progress_percentage' => $progressPct,
-                'fd_actual_amount' => $fdActual,
-                'fd_weighted_amount' => $fdWeighted,
-                'rd_actual_amount' => $rdActual,
-                'rd_weighted_amount' => $rdWeighted,
-                'dd_actual_amount' => $ddActual,
-                'dd_weighted_amount' => $ddWeighted,
-                'other_actual_amount' => $otherActual,
-                'other_weighted_amount' => $otherWeighted,
-                'personal_weighted_amount' => $personalWeighted,
-                'downline_weighted_amount' => $downlineWeighted,
-                'manual_adjustment_amount' => $manualAdjustmentTotal,
-                'carry_forward_amount' => $carryForwardAmount,
-                'eligible_lead_count' => count($eligibleLeadIds),
-                'eligible_deposit_count' => count($eligibleDepositIds),
-                'composition_enabled' => $composition['enabled'],
-                'composition_basis' => $composition['basis'],
-                'composition_mode' => $composition['mode'],
-                'mandatory_fd_percentage' => $composition['mandatory_fd_percentage'],
-                'mandatory_rd_percentage' => $composition['mandatory_rd_percentage'],
-                'fd_met' => $composition['fd_met'],
-                'rd_met' => $composition['rd_met'],
-                'composition_met' => $composition['composition_met'],
-                'downline_criteria_met' => $downlineCriteriaMet,
-                'is_eligible' => $isEligible,
-                'eligibility_status' => $eligibilityStatus,
-                'last_milestone_notified' => $lastMilestone,
-                'pending_review_count' => $pendingReviewCount,
-                'unmet_conditions' => $unmetConditions,
-                'scheme_breakdown' => array_values($schemeBreakdownMap),
-                'metadata' => [
-                    'composition' => $composition,
-                    'contribution_scope' => $target->contribution_scope,
-                    'rd_calculation_basis' => $target->rd_calculation_basis,
-                    'carry_forward_mode' => $carryMode,
-                    'auto_promote' => (bool) $target->auto_promote,
-                    'target_rank_name' => $target->toRank->name,
-                    'target_rank_level' => (int) ($target->toRank->level ?? $target->toRank->sort_order ?? 0),
-                    'current_rank_name' => $currentRank?->name,
-                    'current_rank_level' => (int) ($currentRank?->level ?? $currentRank?->sort_order ?? 0),
-                    'min_personal_target' => $minPersonal,
-                    'personal_met' => $personalMet,
-                ],
-                'calculated_at' => now(),
-            ]
+            $progressAttributes
         );
 
         if ($dispatchNotifications) {
@@ -1847,7 +1926,7 @@ class PromotionTargetService
     /**
      * Resolve an active PromotionRankTarget explicitly from source rank ID and destination rank ID.
      */
-    public function resolveRankTargetForTransition(?int $fromRankId, ?int $toRankId): ?PromotionRankTarget
+    public function resolveRankTargetForTransition(?int $fromRankId, ?int $toRankId, ?string $asOfDate = null): ?PromotionRankTarget
     {
         if (! $fromRankId || ! $toRankId) {
             return null;
@@ -1856,6 +1935,7 @@ class PromotionTargetService
         return PromotionRankTarget::query()
             ->with(['fromRank', 'toRank', 'promotionRule', 'financialYear'])
             ->active()
+            ->effective($asOfDate)
             ->where('from_rank_id', $fromRankId)
             ->where('to_rank_id', $toRankId)
             ->orderByDesc('rule_version')
@@ -1893,15 +1973,20 @@ class PromotionTargetService
             $previousActive = (clone $prevQuery)->where('is_active', true)->orderByDesc('rule_version')->first();
             $nextVersion = ((int) (clone $prevQuery)->max('rule_version')) + 1;
 
+            $isFutureDated = $effectiveFrom > Carbon::today()->toDateString();
+
             if ($previousActive) {
                 $prevEndDate = Carbon::parse($effectiveFrom)->subDay()->toDateString();
-                $previousActive->update([
+                $updates = [
                     'effective_to' => $previousActive->effective_from && $previousActive->effective_from->toDateString() > $prevEndDate
                         ? $previousActive->effective_from->toDateString()
                         : $prevEndDate,
-                    'is_active' => false,
                     'updated_by' => $admin->id,
-                ]);
+                ];
+                if (! $isFutureDated) {
+                    $updates['is_active'] = false;
+                }
+                $previousActive->update($updates);
             }
 
             $rankTag = $targetRankId ? "rank:{$targetRankId}" : 'std';
@@ -1964,15 +2049,20 @@ class PromotionTargetService
             $previousActive = (clone $prevQuery)->where('is_active', true)->orderByDesc('rule_version')->first();
             $nextVersion = ((int) (clone $prevQuery)->max('rule_version')) + 1;
 
+            $isFutureDated = $effectiveFrom > Carbon::today()->toDateString();
+
             if ($previousActive) {
                 $prevEndDate = Carbon::parse($effectiveFrom)->subDay()->toDateString();
-                $previousActive->update([
+                $updates = [
                     'effective_to' => $previousActive->effective_from && $previousActive->effective_from->toDateString() > $prevEndDate
                         ? $previousActive->effective_from->toDateString()
                         : $prevEndDate,
-                    'is_active' => false,
                     'updated_by' => $admin->id,
-                ]);
+                ];
+                if (! $isFutureDated) {
+                    $updates['is_active'] = false;
+                }
+                $previousActive->update($updates);
             }
 
             $newTarget = PromotionRankTarget::create([
@@ -2239,9 +2329,9 @@ class PromotionTargetService
      *
      * @return array<string, mixed>
      */
-    public function getAgentProgressPayload(Agent $agent, ?string $periodKey = null): array
+    public function getAgentProgressPayload(Agent $agent, ?string $periodKey = null, bool $persist = true): array
     {
-        $progress = $this->recalculateAgentProgress($agent, $periodKey, false, false);
+        $progress = $this->recalculateAgentProgress($agent, $periodKey, false, false, $persist);
         $progress->loadMissing(['currentRank', 'targetRank']);
 
         $meta = $progress->metadata ?? [];

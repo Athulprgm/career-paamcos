@@ -138,14 +138,14 @@
                         <td>
                             <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
                                 <span class="{{ $comm->getAllocationTypeBadgeClass() }}" style="font-size:0.64rem;">{{ $comm->isGap() ? 'GAP' : ($comm->is_override ? 'OVERRIDE' : 'DIRECT') }}</span>
-                                <span class="fw-semibold">{{ $comm->agent->name ?? 'N/A' }}</span>
+                                <span class="fw-semibold">{{ $comm->agent?->name ?? 'N/A' }}</span>
                             </div>
                             <div class="small text-muted">
-                                {{ $comm->branch->name ?? 'N/A' }}
+                                {{ $comm->branch?->name ?? 'N/A' }}
                                 @if($comm->recipient_rank_level) &bull; Rank {{ $comm->recipient_rank_level }} @endif
                             </div>
                             @if($comm->sourceAgent && (int) $comm->source_agent_id !== (int) $comm->agent_id)
-                                <div class="small text-muted">From: {{ $comm->sourceAgent->name }}</div>
+                                <div class="small text-muted">From: {{ $comm->sourceAgent?->name ?? 'N/A' }}</div>
                             @endif
                         </td>
                         <td>

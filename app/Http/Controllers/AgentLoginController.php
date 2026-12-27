@@ -108,13 +108,8 @@ class AgentLoginController extends Controller
                     ? User::whereRaw('LOWER(email) = ?', [strtolower((string) $matchedAgent->email)])->first()
                     : null);
             }
-            if ($user) {
-                if (! $matchedAgent->is($user->agentProfile)) {
-                    $matchedAgent->updateQuietly(['user_id' => $user->id]);
-                }
-                if (strtolower((string) $matchedAgent->email) !== strtolower($loginInput)) {
-                    $loginType = 'agent_code';
-                }
+            if ($user && strtolower((string) $matchedAgent->email) !== strtolower($loginInput)) {
+                $loginType = 'agent_code';
             }
         }
 
@@ -122,37 +117,31 @@ class AgentLoginController extends Controller
             $matchedAgent = $user->agentProfile;
         }
 
-        // Strict Agent-only portal enforcement (allow if user has agent role OR an agentProfile)
-        if ($user && ! $user->isAgent()) {
-            if ($matchedAgent) {
-                $agentRole = Role::firstOrCreate(['slug' => 'agent'], ['name' => 'Agent', 'status' => 'active']);
-                $user->roles()->syncWithoutDetaching([$agentRole->id]);
-                $user->load('roles');
-            } else {
-                AuditLog::record(
-                    event: 'login_failed',
-                    description: "Non-agent login attempt for [{$user->email}] blocked on Common Agent Portal.",
-                    auditable: $user,
-                    newValues: ['identifier' => $loginInput, 'login_type' => $loginType]
-                );
+        // Strict Agent-only portal enforcement: reject Super Admin, Branch Admin, and Staff accounts
+        if ($user && ($user->isSuperAdmin() || $user->isBranchAdmin() || $user->isStaff() || (! $user->isAgent() && ! $matchedAgent))) {
+            AuditLog::record(
+                event: 'login_failed',
+                description: "Non-agent login attempt for [{$user->email}] blocked on Common Agent Portal.",
+                auditable: $user,
+                newValues: ['identifier' => $loginInput, 'login_type' => $loginType]
+            );
 
-                return back()
-                    ->withInput($request->only(['login', 'email', 'remember']))
-                    ->withErrors([
-                        $loginField => 'This portal is exclusively for Agents. Please sign in using your designated administrative or branch portal.',
-                    ]);
-            }
+            return back()
+                ->withInput($request->only(['login', 'email', 'remember']))
+                ->withErrors([
+                    $loginField => 'This portal is exclusively for Agents. Please sign in using your designated administrative or branch portal.',
+                ]);
         }
 
-        // Verify password (User password or Agent password, creating linked User if missing)
+        // Verify password BEFORE linking records or attaching roles
         $passwordMatches = false;
         if ($user) {
-            if ($this->verifyPassword($password, (string) $user->password)) {
+            if (! empty($user->password) && $this->verifyPassword($password, (string) $user->password)) {
                 $passwordMatches = true;
                 if (Hash::needsRehash((string) $user->password)) {
                     $user->update(['password' => Hash::make($password)]);
                 }
-            } elseif ($matchedAgent && ! empty($matchedAgent->password) && $this->verifyPassword($password, (string) $matchedAgent->password)) {
+            } elseif (empty($user->password) && $matchedAgent && ! empty($matchedAgent->password) && $this->verifyPassword($password, (string) $matchedAgent->password)) {
                 $passwordMatches = true;
                 $user->update(['password' => Hash::make($password)]);
             }
@@ -166,9 +155,6 @@ class AgentLoginController extends Controller
                     'profile_image' => $matchedAgent->profile_image,
                     'email_verified_at' => now(),
                 ]);
-                $agentRole = Role::firstOrCreate(['slug' => 'agent'], ['name' => 'Agent', 'status' => 'active']);
-                $user->roles()->syncWithoutDetaching([$agentRole->id]);
-                $matchedAgent->updateQuietly(['user_id' => $user->id]);
                 $passwordMatches = true;
             }
         }
@@ -187,7 +173,7 @@ class AgentLoginController extends Controller
                 ]);
         }
 
-        // Agent account status checks
+        // Agent account status checks before session creation or role sync
         if ($matchedAgent) {
             $agentStatus = strtolower((string) $matchedAgent->status);
             if ($agentStatus === 'pending') {
@@ -205,6 +191,16 @@ class AgentLoginController extends Controller
                         $loginField => "Your agent account is currently {$agentStatus}. Please contact Central Administration.",
                     ]);
             }
+        }
+
+        // Safe post-authentication linking & role sync for pure agent accounts
+        if ($matchedAgent && ! $matchedAgent->is($user->agentProfile) && ! $matchedAgent->user_id) {
+            $matchedAgent->updateQuietly(['user_id' => $user->id]);
+        }
+        if (! $user->isAgent() && $matchedAgent) {
+            $agentRole = Role::firstOrCreate(['slug' => 'agent'], ['name' => 'Agent', 'status' => 'active']);
+            $user->roles()->syncWithoutDetaching([$agentRole->id]);
+            $user->load('roles');
         }
 
         Auth::login($user, $request->boolean('remember'));

@@ -57,17 +57,13 @@ class AuthController extends BaseAgentApiController
                     ? User::whereRaw('LOWER(email) = ?', [strtolower($matchedAgent->email)])->first()
                     : null);
             }
-
-            if ($user && ! $matchedAgent->user_id) {
-                $matchedAgent->updateQuietly(['user_id' => $user->id]);
-            }
         }
 
         if ($user && ! $matchedAgent) {
             $matchedAgent = $user->agentProfile;
         }
 
-        // 3. Password Verification (matches web logic: checks User password, Agent password, and linked profile password)
+        // 3. Password Verification (never let stale profile hashes overwrite an active user password)
         $passwordMatches = false;
 
         if ($user) {
@@ -76,10 +72,10 @@ class AuthController extends BaseAgentApiController
                 if (Hash::needsRehash($user->password)) {
                     $user->update(['password' => Hash::make($password)]);
                 }
-            } elseif ($matchedAgent && ! empty($matchedAgent->password) && (password_verify($password, $matchedAgent->password) || Hash::check($password, $matchedAgent->password))) {
+            } elseif (empty($user->password) && $matchedAgent && ! empty($matchedAgent->password) && (password_verify($password, $matchedAgent->password) || Hash::check($password, $matchedAgent->password))) {
                 $passwordMatches = true;
                 $user->update(['password' => Hash::make($password)]);
-            } elseif ($user->agentProfile && ! empty($user->agentProfile->password) && (password_verify($password, $user->agentProfile->password) || Hash::check($password, $user->agentProfile->password))) {
+            } elseif (empty($user->password) && $user->agentProfile && ! empty($user->agentProfile->password) && (password_verify($password, $user->agentProfile->password) || Hash::check($password, $user->agentProfile->password))) {
                 $passwordMatches = true;
                 $user->update(['password' => Hash::make($password)]);
             }
@@ -112,6 +108,10 @@ class AuthController extends BaseAgentApiController
             throw ValidationException::withMessages([
                 'identifier' => ['Invalid credentials provided. Please check your Agent ID / Email and password.'],
             ]);
+        }
+
+        if ($matchedAgent && ! $matchedAgent->user_id) {
+            $matchedAgent->updateQuietly(['user_id' => $user->id]);
         }
 
         // 2. Fetch linked Agent profile

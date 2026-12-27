@@ -33,6 +33,10 @@ class ReportController extends Controller
             return null;
         }
         if ($user && $user->isBranchAdmin()) {
+            if (! $user->branch_id) {
+                abort(403, 'Access denied: No branch assigned to your account.');
+            }
+
             return $user->branch_id;
         }
         if ($user && $user->isAgent()) {
@@ -111,6 +115,30 @@ class ReportController extends Controller
     }
 
     /**
+     * Write a CSV row with spreadsheet formula-injection neutralization.
+     *
+     * @param  resource  $handle
+     * @param  array<int, mixed>  $row
+     */
+    protected function writeSafeCsvRow($handle, array $row): void
+    {
+        $sanitized = array_map(static function (mixed $cell): mixed {
+            if (! is_string($cell) || $cell === '') {
+                return $cell;
+            }
+
+            $first = $cell[0];
+            if (in_array($first, ['=', '+', '-', '@', "\t", "\r"], true) && ! is_numeric($cell)) {
+                return "'".$cell;
+            }
+
+            return $cell;
+        }, $row);
+
+        fputcsv($handle, $sanitized);
+    }
+
+    /**
      * 1. Overview Dashboard
      */
     public function overview(Request $request)
@@ -177,7 +205,7 @@ class ReportController extends Controller
             ]);
 
             foreach ($records as $d) {
-                fputcsv($handle, [
+                $this->writeSafeCsvRow($handle, [
                     $d->deposit_number,
                     $d->customer?->customer_number ?? '-',
                     $d->customer?->name ?? '-',
@@ -256,7 +284,7 @@ class ReportController extends Controller
             ]);
 
             foreach ($records as $com) {
-                fputcsv($handle, [
+                $this->writeSafeCsvRow($handle, [
                     $com->commission_number ?: $com->commission_id,
                     $com->getAllocationTypeLabel(),
                     $com->isGap() ? 'YES' : 'NO',
@@ -331,12 +359,12 @@ class ReportController extends Controller
                 'Deposit Value (INR)',
                 'Collection Count',
                 'Collection Value (INR)',
-                'Commissions Paid (INR)',
+                'Commissions Total (INR)',
                 'Performance Score',
             ]);
 
             foreach ($records as $row) {
-                fputcsv($handle, [
+                $this->writeSafeCsvRow($handle, [
                     $row['agent']->agent_code,
                     $row['agent']->name,
                     $row['agent']->branch?->name ?? '-',
@@ -404,7 +432,7 @@ class ReportController extends Controller
             ]);
 
             foreach ($records as $cust) {
-                fputcsv($handle, [
+                $this->writeSafeCsvRow($handle, [
                     $cust->customer_number,
                     $cust->name,
                     $cust->mobile ?? '-',
@@ -472,7 +500,7 @@ class ReportController extends Controller
             ]);
 
             foreach ($records as $req) {
-                fputcsv($handle, [
+                $this->writeSafeCsvRow($handle, [
                     $req->request_number,
                     $req->agent?->agent_code ?? '-',
                     $req->agent?->name ?? '-',
@@ -541,7 +569,7 @@ class ReportController extends Controller
             ]);
 
             foreach ($records as $log) {
-                fputcsv($handle, [
+                $this->writeSafeCsvRow($handle, [
                     $log->created_at ? $log->created_at->format('Y-m-d H:i:s') : '-',
                     $log->user_name ?? ($log->user?->name ?? 'System'),
                     $log->event,
@@ -612,7 +640,7 @@ class ReportController extends Controller
             ]);
 
             foreach ($records as $tx) {
-                fputcsv($handle, [
+                $this->writeSafeCsvRow($handle, [
                     $tx->transaction_number,
                     $tx->shareAccount?->share_account_number ?? '-',
                     $tx->holder_type,

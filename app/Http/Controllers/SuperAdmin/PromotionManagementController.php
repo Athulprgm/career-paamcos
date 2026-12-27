@@ -45,34 +45,6 @@ class PromotionManagementController extends Controller
         $ranks = CareerLevel::active()->ordered()->get();
         $policy = $this->promotionService->getPolicySettings();
 
-        $agentQuery = Agent::normalAgents()
-            ->with(['branch:id,name,code', 'careerLevel'])
-            ->orderBy('name');
-
-        if ($request->filled('branch_id')) {
-            $agentQuery->where('branch_id', (int) $request->input('branch_id'));
-        }
-        if ($request->filled('rank_id')) {
-            $agentQuery->where('rank_id', (int) $request->input('rank_id'));
-        }
-        if ($request->filled('search')) {
-            $term = trim((string) $request->input('search'));
-            $agentQuery->where(function ($q) use ($term): void {
-                $q->where('name', 'like', "%{$term}%")
-                    ->orWhere('agent_id', 'like', "%{$term}%")
-                    ->orWhere('member_code', 'like', "%{$term}%");
-            });
-        }
-
-        // Sync snapshots for agents visible in current query filter when explicitly requested
-        if ($request->boolean('recalculate_all')) {
-            (clone $agentQuery)->active()->chunkById(50, function ($chunk): void {
-                foreach ($chunk as $ag) {
-                    $this->promotionService->recalculateAgentProgress($ag, null, false, true);
-                }
-            });
-        }
-
         $progressQuery = AgentPromotionProgress::query()
             ->with(['agent:id,name,agent_id,member_code,branch_id,rank_id,status', 'branch:id,name,code', 'currentRank', 'targetRank']);
 
@@ -101,18 +73,6 @@ class PromotionManagementController extends Controller
             ->orderByDesc('progress_percentage')
             ->paginate(20)
             ->withQueryString();
-
-        // Populate snapshots automatically when table is initially empty
-        if ($progressRows->total() === 0 && ! $request->filled('status') && ! $request->boolean('eligible_only')) {
-            $sampleAgents = (clone $agentQuery)->active()->limit(25)->get();
-            foreach ($sampleAgents as $ag) {
-                $this->promotionService->recalculateAgentProgress($ag, null, false, true);
-            }
-            $progressRows = $progressQuery->orderByDesc('is_eligible')
-                ->orderByDesc('progress_percentage')
-                ->paginate(20)
-                ->withQueryString();
-        }
 
         $stats = [
             'monitored_agents' => AgentPromotionProgress::count(),
@@ -377,16 +337,57 @@ class PromotionManagementController extends Controller
     }
 
     /**
+     * Recalculate promotion progress snapshots for active agents (POST-only mutation).
+     */
+    public function recalculateAll(Request $request): RedirectResponse
+    {
+        $agentQuery = Agent::normalAgents()->active()->orderBy('name');
+
+        if ($request->filled('branch_id')) {
+            $agentQuery->where('branch_id', (int) $request->input('branch_id'));
+        }
+        if ($request->filled('rank_id')) {
+            $agentQuery->where('rank_id', (int) $request->input('rank_id'));
+        }
+        if ($request->filled('search')) {
+            $term = trim((string) $request->input('search'));
+            $agentQuery->where(function ($q) use ($term): void {
+                $q->where('name', 'like', "%{$term}%")
+                    ->orWhere('agent_id', 'like', "%{$term}%")
+                    ->orWhere('member_code', 'like', "%{$term}%");
+            });
+        }
+
+        $count = 0;
+        $agentQuery->chunkById(50, function ($chunk) use (&$count): void {
+            foreach ($chunk as $ag) {
+                $this->promotionService->recalculateAgentProgress($ag, null, false, true);
+                $count++;
+            }
+        });
+
+        return redirect()->route('superadmin.promotion-management.index', $request->only(['branch_id', 'rank_id', 'status', 'eligible_only', 'search']))
+            ->with('success', "Recalculated promotion progress snapshots for {$count} active agent(s).");
+    }
+
+    /**
+     * Recalculate a single agent's promotion progress snapshot (POST-only mutation).
+     */
+    public function recalculateAgent(Request $request, Agent $agent): RedirectResponse
+    {
+        $this->promotionService->recalculateAgentProgress($agent, null, false, true);
+
+        return redirect()->route('superadmin.promotion-management.agents.show', $agent)
+            ->with('success', "Promotion progress snapshot recalculated for {$agent->name}.");
+    }
+
+    /**
      * Deep-dive agent promotion breakdown, lead-wise statement, and manual adjustments.
      */
     public function agentBreakdown(Request $request, Agent $agent): View
     {
-        if ($request->boolean('recalculate')) {
-            $this->promotionService->recalculateAgentProgress($agent, null, false, true);
-        }
-
         $agent->loadMissing(['branch', 'careerLevel']);
-        $progressPayload = $this->promotionService->getAgentProgressPayload($agent);
+        $progressPayload = $this->promotionService->getAgentProgressPayload($agent, null, false);
 
         $filters = $request->only(['contribution_type', 'scheme_type', 'status', 'from_date', 'to_date']);
         $contributions = $this->promotionService->getStatementQuery($agent, $filters)

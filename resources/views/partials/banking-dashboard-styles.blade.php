@@ -6,9 +6,9 @@
 
 .mx-shell {
     --mx-series-1: #14532D;
-    --mx-series-2: #059669;
+    --mx-series-2: #0284C7;
     --mx-series-3: #C2410C;
-    --mx-series-4: #15803D;
+    --mx-series-4: #7C3AED;
     --mx-series-5: #D97706;
     display: flex;
     flex-direction: column;
@@ -17,9 +17,9 @@
 
 html.dark .mx-shell {
     --mx-series-1: #10B981;
-    --mx-series-2: #34D399;
+    --mx-series-2: #38BDF8;
     --mx-series-3: #FB923C;
-    --mx-series-4: #6EE7B7;
+    --mx-series-4: #A78BFA;
     --mx-series-5: #FBBF24;
 }
 

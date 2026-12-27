@@ -11,3 +11,11 @@ Artisan::command('inspire', function () {
 Schedule::command('notifications:send-follow-up-reminders')
     ->dailyAt('09:00')
     ->withoutOverlapping();
+
+Schedule::command('mail:send-scheduled-reminders --scheduled')
+    ->everyMinute()
+    ->withoutOverlapping(30);
+
+Schedule::command('deposits:assess-rd-penalties')
+    ->dailyAt('01:00')
+    ->withoutOverlapping();

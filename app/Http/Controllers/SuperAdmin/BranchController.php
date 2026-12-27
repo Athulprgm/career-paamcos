@@ -10,9 +10,12 @@ use App\Models\Role;
 use App\Models\User;
 use App\Services\PasswordGeneratorService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 
 class BranchController extends Controller
 {
@@ -41,13 +44,28 @@ class BranchController extends Controller
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'code' => ['required', 'string', 'max:30', 'unique:branches,code'],
+            'code' => ['required', 'string', 'max:30', 'regex:/^[A-Za-z0-9_-]+$/', 'unique:branches,code'],
             'name' => ['required', 'string', 'max:150'],
             'address' => ['nullable', 'string', 'max:500'],
             'phone' => ['nullable', 'string', 'max:20'],
-            'email' => ['nullable', 'email', 'max:100'],
+            'email' => [
+                'nullable',
+                'email',
+                'max:100',
+                function ($attribute, $value, $fail): void {
+                    if (empty($value)) {
+                        return;
+                    }
+                    $existing = User::whereRaw('LOWER(email) = ?', [strtolower((string) $value)])->with('roles')->first();
+                    if ($existing) {
+                        $fail('This email address is already registered to an existing user account.');
+                    }
+                },
+            ],
             'password' => ['nullable', 'string', 'min:6'],
             'is_active' => ['sometimes', 'boolean'],
+        ], [
+            'code.regex' => 'Branch code may only contain letters, numbers, hyphens, and underscores (slashes are not allowed).',
         ]);
 
         $rawPassword = $request->filled('password')
@@ -57,9 +75,12 @@ class BranchController extends Controller
         $validated['password'] = Hash::make($rawPassword);
         $validated['is_active'] = $request->boolean('is_active', true);
 
-        $branch = Branch::create($validated);
+        [$branch, $adminUser] = DB::transaction(function () use ($validated, $rawPassword) {
+            $branch = Branch::create($validated);
+            $adminUser = $this->syncBranchAdminUser($branch, $rawPassword);
 
-        $adminUser = $this->syncBranchAdminUser($branch, $rawPassword);
+            return [$branch, $adminUser];
+        });
 
         // Dispatch Welcome Credentials Email
         $emailDispatched = false;
@@ -116,13 +137,35 @@ class BranchController extends Controller
     public function update(Request $request, Branch $branch)
     {
         $validated = $request->validate([
-            'code' => ['required', 'string', 'max:30', 'unique:branches,code,'.$branch->id],
+            'code' => ['required', 'string', 'max:30', 'regex:/^[A-Za-z0-9_-]+$/', 'unique:branches,code,'.$branch->id],
             'name' => ['required', 'string', 'max:150'],
             'address' => ['nullable', 'string', 'max:500'],
             'phone' => ['nullable', 'string', 'max:20'],
-            'email' => ['nullable', 'email', 'max:100'],
+            'email' => [
+                'nullable',
+                'email',
+                'max:100',
+                function ($attribute, $value, $fail) use ($branch): void {
+                    if (empty($value)) {
+                        return;
+                    }
+                    $existing = User::whereRaw('LOWER(email) = ?', [strtolower((string) $value)])->with('roles')->first();
+                    if ($existing) {
+                        $isOwnBranchAdmin = (int) $existing->branch_id === (int) $branch->id
+                            && $existing->hasRole('admin')
+                            && ! $existing->isSuperAdmin()
+                            && ! $existing->isStaff()
+                            && ! $existing->isAgent();
+                        if (! $isOwnBranchAdmin) {
+                            $fail('This email address is already registered to another user account.');
+                        }
+                    }
+                },
+            ],
             'password' => ['nullable', 'string', 'min:6'],
             'is_active' => ['sometimes', 'boolean'],
+        ], [
+            'code.regex' => 'Branch code may only contain letters, numbers, hyphens, and underscores (slashes are not allowed).',
         ]);
 
         $rawPassword = $request->filled('password') ? (string) $request->input('password') : null;
@@ -140,11 +183,6 @@ class BranchController extends Controller
         $emailDispatched = false;
         if ($rawPassword !== null) {
             $adminUser = $this->syncBranchAdminUser($branch, $rawPassword);
-
-            // Also keep all existing branch admins' passwords synchronized with the branch password
-            User::where('branch_id', $branch->id)
-                ->whereHas('roles', fn ($q) => $q->where('slug', 'admin'))
-                ->update(['password' => Hash::make($rawPassword)]);
 
             $recipientEmail = ! empty($branch->email) ? $branch->email : ($adminUser->email ?? null);
             if ($request->boolean('send_welcome_email') && ! empty($recipientEmail) && ! str_ends_with($recipientEmail, '@branch.multicred.com')) {
@@ -166,9 +204,11 @@ class BranchController extends Controller
                 }
             }
         } elseif (! empty($branch->email) && $oldValues['email'] !== $branch->email) {
-            // If email changed and a branch admin exists with old email, sync email
-            $adminUser = $branch->admins()->first();
-            if ($adminUser && $adminUser->email === $oldValues['email']) {
+            // Sync email only on the dedicated branch portal admin matching the previous branch email
+            $adminUser = ! empty($oldValues['email'])
+                ? $branch->admins()->whereRaw('LOWER(email) = ?', [strtolower((string) $oldValues['email'])])->first()
+                : null;
+            if ($adminUser && ! $adminUser->isSuperAdmin() && ! $adminUser->isStaff() && ! $adminUser->isAgent()) {
                 $adminUser->update(['email' => $branch->email]);
             }
         }
@@ -191,19 +231,42 @@ class BranchController extends Controller
     }
 
     /**
-     * Ensure a branch admin user account is provisioned or updated for the branch.
+     * Ensure a dedicated branch admin user account is provisioned or updated for the branch.
+     * Never hijacks unrelated users, Super Admins, staff, agents, or admins from other branches.
      */
     protected function syncBranchAdminUser(Branch $branch, string $password): User
     {
         $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Branch Admin']);
+        $placeholderEmail = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $branch->code)).'@branch.multicred.com';
 
-        $user = $branch->admins()->first();
+        $user = null;
+        if (! empty($branch->email)) {
+            $user = $branch->admins()
+                ->whereRaw('LOWER(email) = ?', [strtolower($branch->email)])
+                ->with('roles')
+                ->first();
+        }
 
-        if (! $user && ! empty($branch->email)) {
-            $user = User::where('email', $branch->email)->first();
+        if (! $user) {
+            $user = $branch->admins()
+                ->whereRaw('LOWER(email) = ?', [$placeholderEmail])
+                ->with('roles')
+                ->first();
+        }
+
+        if (! $user) {
+            $user = $branch->admins()
+                ->with('roles')
+                ->first();
         }
 
         if ($user) {
+            if ($user->isSuperAdmin() || $user->isStaff() || $user->isAgent() || (int) $user->branch_id !== (int) $branch->id) {
+                throw ValidationException::withMessages([
+                    'email' => ['Cannot update password: matched account is not a dedicated Branch Admin for this branch.'],
+                ]);
+            }
+
             $user->update([
                 'password' => Hash::make($password),
                 'branch_id' => $branch->id,
@@ -214,18 +277,14 @@ class BranchController extends Controller
         }
 
         $adminEmail = ! empty($branch->email)
-            ? $branch->email
-            : strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $branch->code)).'@branch.multicred.com';
+            ? strtolower(trim($branch->email))
+            : $placeholderEmail;
 
-        $existingByEmail = User::where('email', $adminEmail)->first();
+        $existingByEmail = User::whereRaw('LOWER(email) = ?', [$adminEmail])->first();
         if ($existingByEmail) {
-            $existingByEmail->update([
-                'password' => Hash::make($password),
-                'branch_id' => $branch->id,
+            throw ValidationException::withMessages([
+                'email' => ['This email address is already registered to another user account.'],
             ]);
-            $existingByEmail->roles()->syncWithoutDetaching([$adminRole->id]);
-
-            return $existingByEmail;
         }
 
         $newUser = User::create([
@@ -243,16 +302,62 @@ class BranchController extends Controller
 
     public function destroy(Branch $branch)
     {
-        if ($branch->collections()->exists() || $branch->deposits()->exists()) {
+        $blockers = [];
+
+        if ($branch->collections()->exists() || $branch->deposits()->exists() || $branch->commissions()->exists()) {
+            $blockers[] = 'financial deposits/collections/commissions';
+        }
+        if (Schema::hasTable('collection_payments') && DB::table('collection_payments')->where('branch_id', $branch->id)->exists()) {
+            $blockers[] = 'collection payments';
+        }
+        if ($branch->customers()->exists()) {
+            $blockers[] = 'customers';
+        }
+        if ($branch->leads()->exists()) {
+            $blockers[] = 'leads';
+        }
+        if ($branch->promotionRequests()->exists()) {
+            $blockers[] = 'promotion requests';
+        }
+        if ($branch->staff()->exists()) {
+            $blockers[] = 'staff';
+        }
+        if ($branch->agents()->exists()) {
+            $blockers[] = 'agents';
+        }
+        if ($branch->shareAccounts()->exists() || $branch->shareTransactions()->exists()) {
+            $blockers[] = 'share accounts/transactions';
+        }
+
+        $pigmiTables = [
+            'pigmi_customer_accounts' => 'Pigmi customer accounts',
+            'pigmi_collections' => 'Pigmi collections',
+            'pigmi_customer_ledgers' => 'Pigmi ledgers',
+            'deposit_collection_submissions' => 'deposit collection submissions',
+            'agent_cash_settlements' => 'agent cash settlements',
+            'promotion_contributions' => 'promotion contributions',
+            'agent_promotion_progress' => 'promotion progress records',
+            'agent_promotion_history' => 'promotion history records',
+            'promotion_adjustments' => 'promotion adjustments',
+        ];
+        foreach ($pigmiTables as $table => $label) {
+            if (Schema::hasTable($table) && DB::table($table)->where('branch_id', $branch->id)->exists()) {
+                $blockers[] = $label;
+            }
+        }
+
+        if (! empty($blockers)) {
+            $summary = implode(', ', array_unique($blockers));
+
             return redirect()->route('superadmin.branches.index')
-                ->with('error', "Cannot delete branch [{$branch->code}] because it has existing financial records. You can deactivate it instead.");
+                ->with('error', "Cannot delete branch [{$branch->code}] because it has existing linked records ({$summary}). You can deactivate it instead.");
         }
 
         try {
             $code = $branch->code;
             $name = $branch->name;
 
-            // Nullify branch references for users associated with this branch
+            // Nullify branch references for remaining non-entity users associated with this branch
             User::where('branch_id', $branch->id)->update(['branch_id' => null]);
 
             AuditLog::record(

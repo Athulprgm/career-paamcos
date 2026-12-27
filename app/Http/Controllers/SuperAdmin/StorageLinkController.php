@@ -15,12 +15,13 @@ use Throwable;
 class StorageLinkController extends Controller
 {
     /**
-     * Create or verify application storage symbolic links for private administrative maintenance.
+     * Inspect storage links on GET (strictly read-only) and apply link mutations on POST.
      */
     public function __invoke(Request $request): View|JsonResponse
     {
-        $force = $request->boolean('force');
-        $replaceDirectory = $request->isMethod('post') && $request->boolean('replace_directory');
+        $isMutation = $request->isMethod('post');
+        $force = $isMutation && $request->boolean('force');
+        $replaceDirectory = $isMutation && $request->boolean('replace_directory');
 
         /** @var array<string, string> $links */
         $links = config('filesystems.links', [
@@ -29,16 +30,20 @@ class StorageLinkController extends Controller
 
         $results = [];
         foreach ($links as $link => $target) {
-            $results[] = $this->ensureStorageLink($link, $target, $force, $replaceDirectory);
+            $results[] = $isMutation
+                ? $this->ensureStorageLink($link, $target, $force, $replaceDirectory)
+                : $this->inspectStorageLink($link, $target);
         }
 
-        AuditLog::record(
-            event: 'storage_link_checked',
-            description: 'Super Admin executed the private storage link maintenance route.',
-            auditable: Auth::user(),
-            user: Auth::user(),
-            newValues: ['results' => $results]
-        );
+        if ($isMutation) {
+            AuditLog::record(
+                event: 'storage_link_checked',
+                description: 'Super Admin executed the private storage link maintenance action.',
+                auditable: Auth::user(),
+                user: Auth::user(),
+                newValues: ['results' => $results, 'force' => $force, 'replace_directory' => $replaceDirectory]
+            );
+        }
 
         if ($request->expectsJson()) {
             return response()->json([
@@ -52,6 +57,66 @@ class StorageLinkController extends Controller
             'results' => $results,
             'fallbackUrl' => url('/storage'),
         ]);
+    }
+
+    /**
+     * Read-only inspection of a configured storage link without mutating the filesystem.
+     *
+     * @return array{link: string, target: string, status: string, message: string}
+     */
+    protected function inspectStorageLink(string $link, string $target): array
+    {
+        if ($this->isLinkPath($link)) {
+            if ($this->pointsToTarget($link, $target)) {
+                return [
+                    'link' => $link,
+                    'target' => $target,
+                    'status' => 'already_linked',
+                    'message' => 'Storage link is already configured and valid.',
+                ];
+            }
+
+            return [
+                'link' => $link,
+                'target' => $target,
+                'status' => 'broken_link',
+                'message' => 'A symbolic link exists at the link path but does not point to the expected target directory. Submit a relink action to repair it.',
+            ];
+        }
+
+        if (is_dir($link)) {
+            if ($this->isDirectoryEffectivelyEmpty($link)) {
+                return [
+                    'link' => $link,
+                    'target' => $target,
+                    'status' => 'empty_directory',
+                    'message' => 'An empty directory exists at the link path. Submit the link action to replace it with a symbolic link.',
+                ];
+            }
+
+            return [
+                'link' => $link,
+                'target' => $target,
+                'status' => 'directory_exists',
+                'message' => 'A non-empty directory exists at the link path instead of a symbolic link. Existing files remain untouched; missing files are served automatically via the /storage fallback route, or you can convert this directory into a symlink.',
+            ];
+        }
+
+        if (file_exists($link)) {
+            return [
+                'link' => $link,
+                'target' => $target,
+                'status' => 'conflict',
+                'message' => 'A regular file exists at the link path and cannot be replaced automatically.',
+            ];
+        }
+
+        return [
+            'link' => $link,
+            'target' => $target,
+            'status' => 'missing',
+            'message' => 'Storage symbolic link has not been created yet. Submit the relink action to create it.',
+        ];
     }
 
     /**
@@ -82,7 +147,7 @@ class StorageLinkController extends Controller
             if ($this->isDirectoryEffectivelyEmpty($link)) {
                 File::deleteDirectory($link);
             } elseif ($replaceDirectory) {
-                $this->copyMissingFiles($link, $target);
+                $this->mergeDirectoryFiles($link, $target);
                 File::deleteDirectory($link);
             } else {
                 return [
@@ -233,9 +298,9 @@ class StorageLinkController extends Controller
     }
 
     /**
-     * Copy any files present in a static directory that do not yet exist in the target storage directory.
+     * Safely merge files from a static directory into the target directory, preserving whichever copy is newer.
      */
-    protected function copyMissingFiles(string $sourceDirectory, string $targetDirectory): void
+    protected function mergeDirectoryFiles(string $sourceDirectory, string $targetDirectory): void
     {
         foreach (File::allFiles($sourceDirectory, true) as $file) {
             $relativePath = $file->getRelativePathname();
@@ -243,10 +308,21 @@ class StorageLinkController extends Controller
                 continue;
             }
 
+            $sourcePath = $file->getPathname();
             $destination = $targetDirectory.DIRECTORY_SEPARATOR.$relativePath;
-            if (! file_exists($destination)) {
+
+            $shouldCopy = ! file_exists($destination);
+            if (! $shouldCopy) {
+                $sourceMtime = @filemtime($sourcePath);
+                $destMtime = @filemtime($destination);
+                $shouldCopy = $sourceMtime !== false && ($destMtime === false || $sourceMtime > $destMtime);
+            }
+
+            if ($shouldCopy) {
                 File::ensureDirectoryExists(dirname($destination));
-                File::copy($file->getPathname(), $destination);
+                if (! File::copy($sourcePath, $destination)) {
+                    throw new \RuntimeException("Failed to merge file [{$relativePath}] into target storage directory.");
+                }
             }
         }
     }

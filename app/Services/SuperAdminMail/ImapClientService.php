@@ -755,7 +755,8 @@ class ImapClientService
 
     protected function quoteImapString(string $value): string
     {
-        $escaped = str_replace(['\\', '"'], ['\\\\', '\\"'], $value);
+        $sanitized = str_replace(["\r", "\n", "\0"], ' ', $value);
+        $escaped = str_replace(['\\', '"'], ['\\\\', '\\"'], $sanitized);
 
         return '"'.$escaped.'"';
     }

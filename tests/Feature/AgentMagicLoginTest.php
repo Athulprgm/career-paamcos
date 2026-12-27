@@ -126,8 +126,7 @@ class AgentMagicLoginTest extends TestCase
 
         $response = $this->get($expiredLink);
 
-        $response->assertRedirect(route('login'));
-        $response->assertSessionHasErrors('login');
+        $response->assertForbidden();
         $this->assertGuest();
     }
 
@@ -138,8 +137,7 @@ class AgentMagicLoginTest extends TestCase
 
         $response = $this->get($tamperedLink);
 
-        $response->assertRedirect(route('login'));
-        $response->assertSessionHasErrors('login');
+        $response->assertForbidden();
         $this->assertGuest();
     }
 
@@ -192,7 +190,8 @@ class AgentMagicLoginTest extends TestCase
 
         Mail::assertSent(AgentLoginLinkMail::class, function (AgentLoginLinkMail $mail) {
             return $mail->hasTo($this->agent->email) &&
-                   $mail->loginLink === route('agent.login');
+                   str_contains($mail->loginLink, '/agent/magic-login/'.$this->agent->id) &&
+                   str_contains($mail->loginLink, 'signature=');
         });
 
         $this->assertTrue(
@@ -283,8 +282,9 @@ class AgentMagicLoginTest extends TestCase
 
         $response = $this->get($link);
 
-        $response->assertRedirect(route('agent.dashboard'));
-        $this->assertEquals(Auth::id(), $this->agentUser->id);
+        $response->assertRedirect();
+        $response->assertSessionHasErrors('login');
+        $this->assertEquals(Auth::id(), $this->superAdmin->id);
     }
 
     public function test_agent_login_link_email_renders_minimal_ui_successfully(): void

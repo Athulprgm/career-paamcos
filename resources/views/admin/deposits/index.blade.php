@@ -214,6 +214,20 @@
                                         <i class="bi bi-eye"></i>
                                     </a>
 
+                                    @if(auth()->check() && auth()->user()->isSuperAdmin())
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-primary"
+                                                data-bs-toggle="modal"
+                                                data-bs-target="#depositEmailIndexModal"
+                                                data-deposit-email-trigger="1"
+                                                data-email-url="{{ route('superadmin.mail-delivery.deposits.send', $dep) }}"
+                                                data-deposit-number="{{ $dep->deposit_number }}"
+                                                data-recipient-email="{{ $dep->customer?->email ?? $dep->lead?->email ?? '' }}"
+                                                title="Send Deposit Email">
+                                            <i class="bi bi-envelope"></i>
+                                        </button>
+                                    @endif
+
                                     @if(auth()->check() && !auth()->user()->isAgent())
                                         @if(auth()->user()->isAdmin() || auth()->user()->hasPermission('create-deposits') || auth()->user()->hasPermission('manage-deposits'))
                                             @if(!in_array($dep->status, ['CLOSED', 'MATURED', 'REJECTED'], true) || auth()->user()->isSuperAdmin())
@@ -370,6 +384,93 @@
         }
         modalEl.addEventListener('show.bs.modal', function(event) {
             populateDepositRejectModal(event.relatedTarget);
+        });
+    });
+})();
+</script>
+@endPushOnce
+@endif
+
+@if(auth()->check() && auth()->user()->isSuperAdmin())
+<div class="modal fade" id="depositEmailIndexModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form id="depositEmailIndexModalForm" method="POST" action="">
+            @csrf
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h6 class="modal-title fw-bold">
+                        <i class="bi bi-envelope-paper text-primary me-1"></i>Send Email <span id="depositEmailIndexModalNumber" class="font-monospace"></span>
+                    </h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Email Type</label>
+                        <select name="mail_kind" class="form-select form-select-sm" required>
+                            <option value="details">Deposit Account Details</option>
+                            <option value="due_reminder">Upcoming Payment Due Reminder</option>
+                            <option value="overdue_reminder">Overdue Payment Reminder</option>
+                            <option value="maturity_reminder">Maturity Reminder</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Recipient Email <span class="text-danger">*</span></label>
+                        <input type="email" name="email" id="depositEmailIndexRecipientInput" class="form-control form-control-sm" required placeholder="customer@example.com">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Custom Note (Optional)</label>
+                        <textarea name="custom_message" class="form-control form-control-sm" rows="2" maxlength="1000" placeholder="Optional note for the customer..."></textarea>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="cc_agent" value="1" id="depositEmailIndexCcAgent" checked>
+                        <label class="form-check-label small" for="depositEmailIndexCcAgent">CC sourcing advisor (if email on file)</label>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-send me-1"></i> Send Email</button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+@pushOnce('scripts')
+<script>
+(function() {
+    function populateDepositEmailModal(trigger) {
+        if (!trigger) {
+            return;
+        }
+        const form = document.getElementById('depositEmailIndexModalForm');
+        const numSpan = document.getElementById('depositEmailIndexModalNumber');
+        const emailInput = document.getElementById('depositEmailIndexRecipientInput');
+        if (form) {
+            form.setAttribute('action', trigger.getAttribute('data-email-url') || '');
+        }
+        if (numSpan) {
+            const num = trigger.getAttribute('data-deposit-number') || '';
+            numSpan.textContent = num ? ('— ' + num) : '';
+        }
+        if (emailInput) {
+            emailInput.value = trigger.getAttribute('data-recipient-email') || '';
+        }
+    }
+
+    document.addEventListener('click', function(event) {
+        const trigger = event.target.closest('[data-deposit-email-trigger]');
+        if (trigger) {
+            populateDepositEmailModal(trigger);
+        }
+    });
+
+    document.addEventListener('DOMContentLoaded', function() {
+        const modalEl = document.getElementById('depositEmailIndexModal');
+        if (!modalEl) {
+            return;
+        }
+        modalEl.addEventListener('show.bs.modal', function(event) {
+            populateDepositEmailModal(event.relatedTarget);
         });
     });
 })();

@@ -3,7 +3,10 @@
 namespace App\Models;
 
 use App\Services\CareerPerformanceService;
+use App\Services\DepositSettlementService;
+use App\Services\NomineeKycSanitizer;
 use App\Services\NumberingService;
+use App\Support\DecimalMath;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -96,6 +99,8 @@ class Deposit extends Model
         'payment_reference',
         'nominee_name',
         'nominee_relation',
+        'nominee_gender',
+        'nominee_dob',
         'nominee_phone',
         'nominee_age',
         'auto_renewal',
@@ -166,8 +171,21 @@ class Deposit extends Model
             }
         });
 
+        static::saving(function (Deposit $deposit): void {
+            if (array_key_exists('nominee_gender', $deposit->attributes)) {
+                $deposit->attributes['nominee_gender'] = NomineeKycSanitizer::sanitizeGender($deposit->attributes['nominee_gender']);
+            }
+            if (array_key_exists('nominee_dob', $deposit->attributes)) {
+                $sanitizedDob = NomineeKycSanitizer::sanitizeNomineeDob($deposit->attributes['nominee_dob']);
+                $deposit->attributes['nominee_dob'] = $sanitizedDob?->toDateString();
+                if ($sanitizedDob !== null && empty($deposit->attributes['nominee_age'])) {
+                    $deposit->attributes['nominee_age'] = (int) $sanitizedDob->age;
+                }
+            }
+        });
+
         static::created(function (Deposit $deposit): void {
-            if ($deposit->lead_id) {
+            if ($deposit->lead_id && in_array($deposit->status, [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED], true)) {
                 Lead::where('id', $deposit->lead_id)->update([
                     'status' => Lead::STATUS_CONVERTED,
                     'converted_customer_id' => $deposit->customer_id,
@@ -253,6 +271,57 @@ class Deposit extends Model
         $this->attributes['deposit_scheme_id'] = $value;
     }
 
+    // ─── Sanitized Nominee Accessors / Mutators ──────────────────────────────
+
+    public function setNomineeGenderAttribute(mixed $value): void
+    {
+        $this->attributes['nominee_gender'] = NomineeKycSanitizer::sanitizeGender($value);
+    }
+
+    public function getNomineeGenderAttribute(mixed $value): ?string
+    {
+        return NomineeKycSanitizer::sanitizeGender($value);
+    }
+
+    public function getSanitizedNomineeGenderAttribute(): ?string
+    {
+        return NomineeKycSanitizer::sanitizeGender($this->attributes['nominee_gender'] ?? null);
+    }
+
+    public function getDisplayNomineeGenderAttribute(): string
+    {
+        return NomineeKycSanitizer::formatGenderForDisplay($this->attributes['nominee_gender'] ?? null);
+    }
+
+    public function setNomineeDobAttribute(mixed $value): void
+    {
+        $sanitized = NomineeKycSanitizer::sanitizeNomineeDob($value);
+        $this->attributes['nominee_dob'] = $sanitized?->toDateString();
+    }
+
+    public function getNomineeDobAttribute(mixed $value): ?Carbon
+    {
+        return NomineeKycSanitizer::sanitizeNomineeDob($value);
+    }
+
+    public function getSanitizedNomineeDobAttribute(): ?Carbon
+    {
+        return NomineeKycSanitizer::sanitizeNomineeDob($this->attributes['nominee_dob'] ?? null);
+    }
+
+    public function getDisplayNomineeDobAttribute(): string
+    {
+        return NomineeKycSanitizer::formatNomineeDobForDisplay($this->attributes['nominee_dob'] ?? null);
+    }
+
+    public function getEffectiveNomineeAgeAttribute(): ?int
+    {
+        return NomineeKycSanitizer::resolveNomineeAge(
+            $this->attributes['nominee_dob'] ?? null,
+            $this->attributes['nominee_age'] ?? null
+        );
+    }
+
     // ─── Relationships ────────────────────────────────────────────────────────
 
     public function lead()
@@ -328,6 +397,36 @@ class Deposit extends Model
     public function commissions()
     {
         return $this->hasMany(Commission::class, 'deposit_id')->latest();
+    }
+
+    public function settlements()
+    {
+        return $this->hasMany(DepositSettlement::class, 'deposit_id')->latest('id');
+    }
+
+    public function latestSettlement()
+    {
+        return $this->hasOne(DepositSettlement::class, 'deposit_id')->latestOfMany();
+    }
+
+    public function installmentPenalties()
+    {
+        return $this->hasMany(DepositInstallmentPenalty::class, 'deposit_id')->orderBy('installment_number');
+    }
+
+    public function ledgerEntries()
+    {
+        return $this->hasMany(FinancialLedgerEntry::class, 'deposit_id')->latest('id');
+    }
+
+    public function commissionClawbacks()
+    {
+        return $this->hasMany(CommissionClawback::class, 'deposit_id')->latest('id');
+    }
+
+    public function pigmiAccount()
+    {
+        return $this->hasOne(PigmiCustomerAccount::class, 'deposit_id');
     }
 
     public function auditLogs()
@@ -530,8 +629,8 @@ class Deposit extends Model
         return match ($unit) {
             'DAYS', 'DAY' => $date->addDays($tenure),
             'WEEKS', 'WEEK' => $date->addWeeks($tenure),
-            'YEARS', 'YEAR' => $date->addYears($tenure),
-            default => $date->addMonths($tenure), // MONTHS default
+            'YEARS', 'YEAR' => $date->addYearsNoOverflow($tenure),
+            default => $date->addMonthsNoOverflow($tenure), // MONTHS default
         };
     }
 
@@ -544,8 +643,8 @@ class Deposit extends Model
         if (! empty($this->start_date) && ! empty($this->maturity_date)) {
             try {
                 $years = Carbon::parse($this->start_date)->diffInYears(Carbon::parse($this->maturity_date));
-                if ($years > 0) {
-                    return (int) $years;
+                if ($years >= 0.99) {
+                    return (int) round($years);
                 }
             } catch (\Exception $e) {
                 // Fall back to unit/tenure attributes
@@ -568,8 +667,8 @@ class Deposit extends Model
         if (! empty($this->start_date) && ! empty($this->maturity_date)) {
             try {
                 $months = Carbon::parse($this->start_date)->diffInMonths(Carbon::parse($this->maturity_date));
-                if ($months > 0) {
-                    return (int) $months;
+                if ($months >= 0.95) {
+                    return (int) round($months);
                 }
             } catch (\Exception $e) {
             }
@@ -802,7 +901,8 @@ class Deposit extends Model
     public static function calculateRdHalfYearlyCompound(
         float $P,
         int $n,
-        float $r
+        float $r,
+        float $periodsPerHalfYear = 6.0
     ): array {
         if ($P <= 0 || $n <= 0) {
             return [
@@ -817,6 +917,7 @@ class Deposit extends Model
             ];
         }
 
+        $divisor = $periodsPerHalfYear > 0 ? $periodsPerHalfYear : 6.0;
         $halfYearlyRate = $r > 0 ? ($r / 200.0) : 0.00;
         $totalPrincipal = round($P * $n, 2);
 
@@ -828,12 +929,12 @@ class Deposit extends Model
             $monthsInvested = $n - $month + 1;
 
             $installmentMaturity = $halfYearlyRate > 0
-                ? $P * pow(1.0 + $halfYearlyRate, $monthsInvested / 6.0)
+                ? $P * pow(1.0 + $halfYearlyRate, $monthsInvested / $divisor)
                 : $P;
             $installmentInterest = round($installmentMaturity - $P, 2);
 
             $runningMaturity += $halfYearlyRate > 0
-                ? $P * pow(1.0 + $halfYearlyRate, $month / 6.0)
+                ? $P * pow(1.0 + $halfYearlyRate, $month / $divisor)
                 : $P;
             $closingBalance = ($month === $n && $halfYearlyRate > 0)
                 ? round(round($runningMaturity / 5.0) * 5.0, 2)
@@ -877,20 +978,32 @@ class Deposit extends Model
     {
         $unit = strtoupper(trim((string) ($this->tenure_unit ?? $this->scheme?->tenure_unit ?? 'MONTHS')));
         $rawTenure = (int) ($this->tenure ?? $this->scheme?->tenure ?? 12);
+        $freq = strtoupper(trim((string) ($this->collection_frequency ?? $this->scheme?->collection_frequency ?? 'MONTHLY')));
+        $isWeekly = $freq === DepositScheme::FREQ_WEEKLY;
 
-        $tenureInMonths = match ($unit) {
-            'DAYS', 'DAY' => (int) max(1, round($rawTenure / 30.4167)),
-            'WEEKS', 'WEEK' => (int) max(1, round(($rawTenure * 7) / 30.4167)),
-            'YEARS', 'YEAR' => $rawTenure * 12,
-            default => max(1, $rawTenure),
-        };
+        if ($isWeekly) {
+            $installments = match ($unit) {
+                'WEEKS', 'WEEK' => max(1, $rawTenure),
+                'YEARS', 'YEAR' => max(1, $rawTenure * 52),
+                'DAYS', 'DAY' => max(1, (int) round($rawTenure / 7)),
+                default => max(1, (int) round(($rawTenure * 365.0) / 84.0)),
+            };
+        } else {
+            $installments = match ($unit) {
+                'DAYS', 'DAY' => (int) max(1, round($rawTenure / 30.4167)),
+                'WEEKS', 'WEEK' => (int) max(1, round(($rawTenure * 7) / 30.4167)),
+                'YEARS', 'YEAR' => $rawTenure * 12,
+                default => max(1, $rawTenure),
+            };
+        }
 
         $rate = (float) ($this->interest_rate ?? $this->scheme?->interest_rate ?? 0.00);
 
         return static::calculateRdHalfYearlyCompound(
             P: (float) ($this->amount ?? 0.00),
-            n: $tenureInMonths,
-            r: $rate
+            n: $installments,
+            r: $rate,
+            periodsPerHalfYear: $isWeekly ? 26.0 : 6.0
         );
     }
 
@@ -938,11 +1051,14 @@ class Deposit extends Model
             default => (float) $tenure,
         };
 
-        // Dynamic calculation type from SchemeType model if available
+        // Dynamic calculation type from SchemeType model if available (cached per request)
         $calcType = null;
         if (! empty($type)) {
-            $typeModel = SchemeType::where('code', $type)->first();
-            $calcType = $typeModel?->calculation_type;
+            static $schemeTypeCache = [];
+            if (! array_key_exists($type, $schemeTypeCache)) {
+                $schemeTypeCache[$type] = SchemeType::where('code', $type)->value('calculation_type');
+            }
+            $calcType = $schemeTypeCache[$type];
         }
 
         if (! $calcType) {
@@ -982,30 +1098,51 @@ class Deposit extends Model
         }
 
         if ($calcType === SchemeType::CALC_RECURRING) {
-            $months = max(1, (int) round((float) $tenureInMonths));
-            $breakdown = static::calculateRdHalfYearlyCompound(
-                P: $amount,
-                n: $months,
-                r: $interestRate
-            );
+            if ($freq === DepositScheme::FREQ_WEEKLY) {
+                $installments = match ($unit) {
+                    'WEEKS', 'WEEK' => max(1, $tenure),
+                    'YEARS', 'YEAR' => max(1, $tenure * 52),
+                    'DAYS', 'DAY' => max(1, (int) round($tenure / 7)),
+                    default => max(1, (int) round(($tenure * 365.0) / 84.0)),
+                };
+                $breakdown = static::calculateRdHalfYearlyCompound(
+                    P: $amount,
+                    n: $installments,
+                    r: $interestRate,
+                    periodsPerHalfYear: 26.0
+                );
+            } else {
+                $months = max(1, (int) round((float) $tenureInMonths));
+                $breakdown = static::calculateRdHalfYearlyCompound(
+                    P: $amount,
+                    n: $months,
+                    r: $interestRate
+                );
+            }
             $maturity = $breakdown['maturity_value'];
 
             return $roundToInteger ? round($maturity) : round($maturity, 2);
         }
 
         if ($calcType === SchemeType::CALC_DAILY) {
-            // Daily Pigmy Collection formula
+            // Daily Deposit / Pigmy formula (exact BCMath daily product simple interest):
+            // Day 1 stays invested for N days, ..., Day N for 1 day => average duration = (N + 1) / 2 days.
             $days = match ($unit) {
                 'YEARS', 'YEAR' => $tenure * 365,
-                'MONTHS', 'MONTH' => $tenure * 30,
+                'MONTHS', 'MONTH' => (int) round($tenure * (365.0 / 12.0)),
                 'WEEKS', 'WEEK' => $tenure * 7,
-                default => (float) $tenure,
+                default => (int) $tenure,
             };
-            $totalPrincipal = $amount * $days;
-            $interest = $totalPrincipal * ($interestRate / 100) * ($days / 365);
-            $maturity = $totalPrincipal + $interest;
+            $totalPrincipal = DecimalMath::mul($amount, (string) $days);
+            $averageDays = DecimalMath::div(DecimalMath::add((string) $days, '1'), '2');
+            $interest = DecimalMath::div(
+                DecimalMath::mul(DecimalMath::mul($totalPrincipal, $interestRate), $averageDays),
+                '36500'
+            );
+            $maturityStr = DecimalMath::add($totalPrincipal, $interest);
+            $maturity = (float) DecimalMath::round($maturityStr, 2);
 
-            return $roundToInteger ? round($maturity) : round($maturity, 2);
+            return $roundToInteger ? round($maturity) : $maturity;
         }
 
         // Fixed Deposit (FD) / Lump-Sum: Annual compound interest
@@ -1082,7 +1219,14 @@ class Deposit extends Model
         if ($calcType === SchemeType::CALC_RECURRING) {
             $unit = strtoupper(trim((string) ($this->tenure_unit ?? 'MONTHS')));
             $tenureVal = (int) ($this->tenure ?? 0);
-            $n = match ($unit) {
+            $n = $freq === DepositScheme::FREQ_WEEKLY
+                ? match ($unit) {
+                    'WEEKS', 'WEEK' => max(1, $tenureVal),
+                    'YEARS', 'YEAR' => max(1, $tenureVal * 52),
+                    'DAYS', 'DAY' => max(1, (int) round($tenureVal / 7)),
+                    default => max(1, (int) round(($tenureVal * 365.0) / 84.0)),
+                }
+            : match ($unit) {
                 'YEARS', 'YEAR' => $tenureVal * 12,
                 'WEEKS', 'WEEK' => (int) round(($tenureVal * 7) / 30.4167),
                 'DAYS', 'DAY' => (int) round($tenureVal / 30.4167),
@@ -1098,7 +1242,7 @@ class Deposit extends Model
             $tenureVal = (int) ($this->tenure ?? 0);
             $days = match ($unit) {
                 'YEARS', 'YEAR' => $tenureVal * 365,
-                'MONTHS', 'MONTH' => $tenureVal * 30,
+                'MONTHS', 'MONTH' => (int) round($tenureVal * (365.0 / 12.0)),
                 'WEEKS', 'WEEK' => $tenureVal * 7,
                 default => $tenureVal,
             };
@@ -1135,122 +1279,13 @@ class Deposit extends Model
     }
 
     /**
-     * Calculate premature closure details including lock-in checks, penalty deduction, and payout amount.
+     * Calculate premature closure details using the versioned effective-date policy engine
+     * and exact BCMath decimal arithmetic.
      *
-     * @return array{
-     *     is_premature: bool,
-     *     allowed: bool,
-     *     penalty_percent: float,
-     *     penalty_amount: float,
-     *     principal_amount: float,
-     *     accrued_interest: float,
-     *     payout_amount: float,
-     *     effective_rate: float,
-     *     reason: ?string
-     * }
+     * @return array<string, mixed>
      */
     public function calculatePrematureClosureDetails(?CarbonInterface $closureDate = null): array
     {
-        $closure = $closureDate ? Carbon::parse($closureDate) : now();
-        $maturityDate = Carbon::parse($this->maturity_date);
-        $scheme = $this->scheme;
-
-        $isPremature = $this->status !== self::STATUS_MATURED && $closure->lt($maturityDate);
-
-        if (! $isPremature) {
-            return [
-                'is_premature' => false,
-                'allowed' => true,
-                'penalty_percent' => 0.00,
-                'penalty_amount' => 0.00,
-                'principal_amount' => (float) $this->amount,
-                'accrued_interest' => (float) $this->estimated_interest,
-                'payout_amount' => (float) ($this->maturity_amount ?? $this->amount),
-                'effective_rate' => (float) $this->interest_rate,
-                'reason' => null,
-            ];
-        }
-
-        // Check whether scheme allows premature withdrawal
-        if (($scheme && $scheme->allow_premature_withdrawal === false)
-            || ($this->isKsp() && strcasecmp((string) ($scheme?->getKspConfig()['premature_withdrawal'] ?? ''), 'Not Allowed') === 0)
-        ) {
-            return [
-                'is_premature' => true,
-                'allowed' => false,
-                'penalty_percent' => 0.00,
-                'penalty_amount' => 0.00,
-                'principal_amount' => (float) $this->amount,
-                'accrued_interest' => 0.00,
-                'payout_amount' => 0.00,
-                'effective_rate' => 0.00,
-                'reason' => 'Premature withdrawal is not allowed for this scheme.',
-            ];
-        }
-
-        // Check lock-in period
-        $startDate = Carbon::parse($this->start_date ?? $this->deposit_date ?? $this->created_at);
-        $lockInMonths = (int) ($scheme?->lock_in_months ?? 0);
-        if ($lockInMonths > 0) {
-            $lockInEndDate = $startDate->copy()->addMonths($lockInMonths);
-            if ($closure->lt($lockInEndDate)) {
-                return [
-                    'is_premature' => true,
-                    'allowed' => false,
-                    'penalty_percent' => 0.00,
-                    'penalty_amount' => 0.00,
-                    'principal_amount' => (float) $this->amount,
-                    'accrued_interest' => 0.00,
-                    'payout_amount' => 0.00,
-                    'effective_rate' => 0.00,
-                    'reason' => "Deposit cannot be closed before lock-in period of {$lockInMonths} month(s) expires on {$lockInEndDate->format('Y-m-d')}.",
-                ];
-            }
-        }
-
-        $penaltyPercent = (float) ($scheme?->premature_penalty_percent ?? 0.00);
-        $originalRate = (float) $this->interest_rate;
-        $effectiveRate = max(0.00, $originalRate - $penaltyPercent);
-
-        $daysCompleted = max(1, $startDate->diffInDays($closure));
-        $monthsCompleted = max(0, $startDate->diffInMonths($closure));
-
-        $depositType = strtoupper((string) ($this->deposit_type ?? $scheme?->scheme_type ?? 'FD'));
-        $freq = strtoupper((string) ($this->collection_frequency ?? 'ONE_TIME'));
-
-        $isRecurring = ($depositType === 'RD' || $depositType === 'RECURRING' || $freq === DepositScheme::FREQ_MONTHLY);
-
-        if ($isRecurring) {
-            $totalPrincipal = (float) $this->collections()->where('status', DepositCollection::STATUS_PAID)->sum('paid_amount');
-            if ($totalPrincipal <= 0) {
-                $totalPrincipal = (float) $this->collectionPayments()->sum('amount');
-            }
-            if ($totalPrincipal <= 0) {
-                $totalPrincipal = (float) $this->amount;
-            }
-
-            $n = max(1, (int) round($monthsCompleted));
-            $accruedInterest = $totalPrincipal * (($n * ($n + 1)) / 24) * ($effectiveRate / 100);
-            $penaltyAmount = $totalPrincipal * (($n * ($n + 1)) / 24) * ($penaltyPercent / 100);
-            $payoutAmount = round($totalPrincipal + $accruedInterest, 2);
-        } else {
-            $totalPrincipal = (float) $this->amount;
-            $yearsCompleted = $daysCompleted / 365.25;
-            $accruedInterest = $totalPrincipal * ($effectiveRate / 100) * $yearsCompleted;
-            $penaltyAmount = $totalPrincipal * ($penaltyPercent / 100) * $yearsCompleted;
-            $payoutAmount = round($totalPrincipal + $accruedInterest, 2);
-        }
-
-        return [
-            'is_premature' => true,
-            'allowed' => true,
-            'penalty_percent' => $penaltyPercent,
-            'penalty_amount' => round($penaltyAmount, 2),
-            'principal_amount' => round($totalPrincipal, 2),
-            'accrued_interest' => round($accruedInterest, 2),
-            'payout_amount' => $payoutAmount,
-            'effective_rate' => $effectiveRate,
-            'reason' => null,
-        ];
+        return app(DepositSettlementService::class)->previewSettlement($this, $closureDate);
     }
 }

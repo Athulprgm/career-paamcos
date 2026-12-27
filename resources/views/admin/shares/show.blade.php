@@ -70,6 +70,13 @@
                 <div class="small text-muted">
                     First Allotted: {{ $shareAccount->first_allotted_at?->format('d M Y') ?? 'Pending' }}
                 </div>
+                <div class="small mt-1">
+                    <span class="text-muted">Latest Certificate #:</span>
+                    <span class="fw-bold font-monospace text-success">{{ $shareAccount->latest_certificate_number ?? 'Pending Approval' }}</span>
+                    @if(count($shareAccount->certificate_numbers) > 1)
+                        <span class="text-muted">({{ count($shareAccount->certificate_numbers) }} issued)</span>
+                    @endif
+                </div>
             </div>
         </div>
     </div>

@@ -29,13 +29,39 @@ class CareerController extends Controller
             return null;
         }
 
+        if ($user->isBranchAdmin() && ! $user->branch_id) {
+            abort(403, 'Access denied: No branch assigned to your account.');
+        }
+
         return $user->branch_id ?? $user->staffProfile?->branch_id ?? $user->agentProfile?->branch_id ?? null;
+    }
+
+    protected function ensureCareerAccess(bool $requireMutationPermission = false): void
+    {
+        $user = auth()->user();
+        if (! $user) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        if ($user->isAgent() && ! $user->isAdmin() && $user->agentProfile?->isPigmiOnly()) {
+            abort(403, 'Access denied: Pigmi-only collection agents cannot access career management.');
+        }
+
+        if ($user->isStaff() && ! $user->isAdmin() && ! $user->isAgent()) {
+            $allowed = $requireMutationPermission
+                ? ($user->hasPermission('manage-ranks') || $user->hasPermission('approve-promotions'))
+                : ($user->hasPermission('view-ranks') || $user->hasPermission('manage-ranks') || $user->hasPermission('approve-promotions'));
+
+            if (! $allowed) {
+                abort(403, 'Access denied: Insufficient career management permissions.');
+            }
+        }
     }
 
     protected function getRestrictedAgentId(): ?int
     {
         $user = auth()->user();
-        if ($user->isAgent() && ! $user->isAdmin()) {
+        if ($user && $user->isAgent() && ! $user->isAdmin()) {
             $agent = Agent::where('user_id', $user->id)->first();
 
             return $agent?->id ?? -1;
@@ -44,10 +70,12 @@ class CareerController extends Controller
         return null;
     }
 
-    protected function authorizeAgentAccess(Agent $agent): void
+    protected function authorizeAgentAccess(Agent $agent, bool $requireMutationPermission = false): void
     {
+        $this->ensureCareerAccess($requireMutationPermission);
+
         $restrictedBranchId = $this->getRestrictedBranchId();
-        if ($restrictedBranchId !== null && $agent->branch_id !== null && (int) $agent->branch_id !== (int) $restrictedBranchId) {
+        if ($restrictedBranchId !== null && ($agent->branch_id === null || (int) $agent->branch_id !== (int) $restrictedBranchId)) {
             abort(403, 'Unauthorized access: Cross-branch career data access is strictly prohibited.');
         }
 
@@ -59,8 +87,10 @@ class CareerController extends Controller
 
     protected function authorizeRequestAccess(PromotionRequest $promotionRequest): void
     {
+        $this->ensureCareerAccess();
+
         $restrictedBranchId = $this->getRestrictedBranchId();
-        if ($restrictedBranchId !== null && (int) $promotionRequest->branch_id !== (int) $restrictedBranchId) {
+        if ($restrictedBranchId !== null && ($promotionRequest->branch_id === null || (int) $promotionRequest->branch_id !== (int) $restrictedBranchId)) {
             abort(403, 'Unauthorized access: Cross-branch promotion access is strictly prohibited.');
         }
 
@@ -75,6 +105,7 @@ class CareerController extends Controller
      */
     public function overview(Request $request)
     {
+        $this->ensureCareerAccess();
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 
@@ -152,6 +183,7 @@ class CareerController extends Controller
      */
     public function performance(Request $request)
     {
+        $this->ensureCareerAccess();
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 
@@ -247,6 +279,7 @@ class CareerController extends Controller
      */
     public function promotionRequests(Request $request)
     {
+        $this->ensureCareerAccess();
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 
@@ -291,7 +324,7 @@ class CareerController extends Controller
      */
     public function approvedPromotions(Request $request)
     {
-        $request->merge(['status' => PromotionRequest::STATUS_PROMOTED]);
+        $request->merge(['status' => PromotionRequest::STATUS_PROMOTED, 'view_mode' => 'approved']);
 
         return $this->promotionRequests($request);
     }
@@ -313,7 +346,7 @@ class CareerController extends Controller
      */
     public function createRequest(Agent $agent)
     {
-        $this->authorizeAgentAccess($agent);
+        $this->authorizeAgentAccess($agent, requireMutationPermission: true);
 
         $period = now()->format('Y-m');
         $eligibility = $this->careerService->checkEligibility($agent, null, $period);
@@ -327,7 +360,7 @@ class CareerController extends Controller
      */
     public function storeRequest(Request $request, Agent $agent)
     {
-        $this->authorizeAgentAccess($agent);
+        $this->authorizeAgentAccess($agent, requireMutationPermission: true);
 
         $validated = $request->validate([
             'proposed_level_id' => ['nullable', 'exists:ranks,id'],
@@ -427,6 +460,7 @@ class CareerController extends Controller
      */
     public function history(Request $request)
     {
+        $this->ensureCareerAccess();
         $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
 

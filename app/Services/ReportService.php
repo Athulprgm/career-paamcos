@@ -109,7 +109,7 @@ class ReportService
 
         // Metrics: Collections
         $totalDueCollection = (float) (clone $collectionQuery)->where('status', '!=', DepositCollection::STATUS_CANCELLED)->sum('due_amount');
-        $totalCollected = (float) (clone $collectionQuery)->sum('paid_amount');
+        $totalCollected = (float) (clone $collectionQuery)->where('status', '!=', DepositCollection::STATUS_CANCELLED)->sum('paid_amount');
         $outstandingCollection = max(0.0, $totalDueCollection - $totalCollected);
 
         // Metrics: Commission
@@ -126,18 +126,37 @@ class ReportService
         $branchBreakdown = [];
         if ($restrictedBranchId === null) {
             $branches = Branch::where('is_active', true)->get();
+            $branchIds = $branches->pluck('id');
+
+            $activeDepositStats = Deposit::whereIn('branch_id', $branchIds)
+                ->where('status', Deposit::STATUS_ACTIVE)
+                ->selectRaw('branch_id, COUNT(*) as cnt, COALESCE(SUM(amount), 0) as total_amount')
+                ->groupBy('branch_id')
+                ->get()
+                ->keyBy('branch_id');
+
+            $collectionStats = DepositCollection::whereIn('branch_id', $branchIds)
+                ->where('status', '!=', DepositCollection::STATUS_CANCELLED)
+                ->selectRaw('branch_id, COALESCE(SUM(paid_amount), 0) as total_paid')
+                ->groupBy('branch_id')
+                ->get()
+                ->keyBy('branch_id');
+
+            $customerCounts = Customer::whereIn('branch_id', $branchIds)
+                ->selectRaw('branch_id, COUNT(*) as cnt')
+                ->groupBy('branch_id')
+                ->pluck('cnt', 'branch_id');
+
             foreach ($branches as $branch) {
-                $bDepCount = Deposit::where('branch_id', $branch->id)->where('status', Deposit::STATUS_ACTIVE)->count();
-                $bDepVal = (float) Deposit::where('branch_id', $branch->id)->where('status', Deposit::STATUS_ACTIVE)->sum('amount');
-                $bCollVal = (float) DepositCollection::where('branch_id', $branch->id)->sum('paid_amount');
-                $bCustCount = Customer::where('branch_id', $branch->id)->count();
+                $depStat = $activeDepositStats->get($branch->id);
+                $colStat = $collectionStats->get($branch->id);
 
                 $branchBreakdown[] = [
                     'branch' => $branch,
-                    'active_deposits' => $bDepCount,
-                    'deposit_value' => $bDepVal,
-                    'collections_collected' => $bCollVal,
-                    'customers' => $bCustCount,
+                    'active_deposits' => (int) ($depStat->cnt ?? 0),
+                    'deposit_value' => (float) ($depStat->total_amount ?? 0),
+                    'collections_collected' => (float) ($colStat->total_paid ?? 0),
+                    'customers' => (int) ($customerCounts->get($branch->id) ?? 0),
                 ];
             }
         }
@@ -354,7 +373,7 @@ class ReportService
             $query->where(function ($q) use ($search) {
                 $q->where('commission_number', 'like', "%{$search}%")
                     ->orWhere('commission_id', 'like', "%{$search}%")
-                    ->orWhereHas('agent', fn ($aq) => $aq->where('name', 'like', "%{$search}%")->orWhere('agent_code', 'like', "%{$search}%"))
+                    ->orWhereHas('agent', fn ($aq) => $aq->where('name', 'like', "%{$search}%")->orWhere('agent_id', 'like', "%{$search}%")->orWhere('member_code', 'like', "%{$search}%"))
                     ->orWhereHas('deposit', fn ($dq) => $dq->where('deposit_number', 'like', "%{$search}%"));
             });
         }
@@ -423,8 +442,9 @@ class ReportService
             $search = trim($filters['search']);
             $agentQuery->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('agent_code', 'like', "%{$search}%")
-                    ->orWhere('mobile', 'like', "%{$search}%");
+                    ->orWhere('agent_id', 'like', "%{$search}%")
+                    ->orWhere('member_code', 'like', "%{$search}%")
+                    ->orWhere('phone', 'like', "%{$search}%");
             });
         }
 

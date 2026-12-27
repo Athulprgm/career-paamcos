@@ -43,7 +43,7 @@
                     <label class="form-label small fw-semibold text-muted mb-1">Branch Login Portal Link:</label>
                     <div class="input-group input-group-sm">
                         <input type="text" readonly class="form-control font-monospace" id="createdBranchLoginUrl" value="{{ $cb['login_url'] }}">
-                        <button type="button" class="btn btn-dark" id="btnCopyCreatedBranchUrl" onclick="navigator.clipboard.writeText('{{ $cb['login_url'] }}'); this.innerHTML='<i class=\'bi bi-check2\'></i> Copied!'; setTimeout(() => this.innerHTML='<i class=\'bi bi-clipboard\'></i> Copy Link', 2000);">
+                        <button type="button" class="btn btn-dark" id="btnCopyCreatedBranchUrl" data-copy-url="{{ $cb['login_url'] }}" onclick="window.copyBranchPortalUrl(this.dataset.copyUrl, this, '<i class=\'bi bi-check2\'></i> Copied!', '<i class=\'bi bi-clipboard\'></i> Copy Link');">
                             <i class="bi bi-clipboard"></i> Copy Link
                         </button>
                     </div>
@@ -90,7 +90,7 @@
                         <label class="form-label small fw-bold text-dark mb-1">Dedicated Branch Login Link:</label>
                         <div class="input-group">
                             <input type="text" readonly class="form-control font-monospace fw-semibold" id="modalBranchLoginUrl" value="{{ $cb['login_url'] }}" style="font-size: 0.85rem;">
-                            <button type="button" class="btn btn-dark" id="btnCopyModalBranchUrl" onclick="navigator.clipboard.writeText('{{ $cb['login_url'] }}'); this.innerHTML='<i class=\'bi bi-check2\'></i> Copied!'; setTimeout(() => this.innerHTML='<i class=\'bi bi-clipboard\'></i> Copy Link', 2000);">
+                            <button type="button" class="btn btn-dark" id="btnCopyModalBranchUrl" data-copy-url="{{ $cb['login_url'] }}" onclick="window.copyBranchPortalUrl(this.dataset.copyUrl, this, '<i class=\'bi bi-check2\'></i> Copied!', '<i class=\'bi bi-clipboard\'></i> Copy Link');">
                                 <i class="bi bi-clipboard"></i> Copy Link
                             </button>
                         </div>
@@ -452,19 +452,68 @@ document.addEventListener('DOMContentLoaded', function() {
         createdModal.show();
     }
 
+    // Copy Branch Login URL Helper (supports HTTP via execCommand fallback; never fakes success)
+    window.copyBranchPortalUrl = async function (url, btn, copiedHtml, defaultHtml) {
+        if (!url) {
+            return;
+        }
+
+        let copied = false;
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(url);
+                copied = true;
+            }
+        } catch (e) {
+            copied = false;
+        }
+
+        if (!copied) {
+            let ta = null;
+            try {
+                ta = document.createElement('textarea');
+                ta.value = url;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                ta.setSelectionRange(0, url.length);
+                copied = document.execCommand('copy') === true;
+            } catch (e) {
+                copied = false;
+            } finally {
+                if (ta && ta.parentNode) {
+                    ta.parentNode.removeChild(ta);
+                }
+            }
+        }
+
+        if (copied) {
+            if (btn) {
+                const orig = defaultHtml || btn.innerHTML;
+                btn.innerHTML = copiedHtml || '<i class="bi bi-check2 text-success"></i> Copied!';
+                setTimeout(() => { btn.innerHTML = orig; }, 2000);
+            }
+            return;
+        }
+
+        if (typeof window.showToast === 'function') {
+            window.showToast('Failed to copy link. Please copy it manually: ' + url, 'error');
+        } else if (btn) {
+            const orig = defaultHtml || btn.innerHTML;
+            btn.innerHTML = '<i class="bi bi-x-circle text-danger"></i> Failed';
+            setTimeout(() => { btn.innerHTML = orig; }, 2000);
+        }
+    };
+
     // Copy Branch Login URL Handler
     document.querySelectorAll('.btn-copy-branch-url').forEach(btn => {
         btn.addEventListener('click', function () {
             const url = this.getAttribute('data-url');
-            if (url) {
-                navigator.clipboard.writeText(url).then(() => {
-                    const originalHtml = this.innerHTML;
-                    this.innerHTML = '<i class="bi bi-check2 text-success"></i>';
-                    setTimeout(() => { this.innerHTML = originalHtml; }, 2000);
-                }).catch(() => {
-                    prompt('Copy Branch Portal URL:', url);
-                });
-            }
+            window.copyBranchPortalUrl(url, this, '<i class="bi bi-check2 text-success"></i>', this.innerHTML);
         });
     });
 });

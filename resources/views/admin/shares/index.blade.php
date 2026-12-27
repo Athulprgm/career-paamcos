@@ -149,6 +149,7 @@
                             <th>Shareholder</th>
                             <th>Type</th>
                             <th>Branch</th>
+                            <th>Certificate #(s)</th>
                             <th class="text-end">Approved Shares</th>
                             <th class="text-end">Share Capital (₹)</th>
                             <th>Status</th>
@@ -176,6 +177,17 @@
                                     @endif
                                 </td>
                                 <td class="small">{{ $account->branch?->name ?? 'Free Field' }}</td>
+                                <td class="small font-monospace">
+                                    @php $certList = $account->certificate_numbers; @endphp
+                                    @if(! empty($certList))
+                                        <span class="fw-semibold text-success">{{ $certList[0] }}</span>
+                                        @if(count($certList) > 1)
+                                            <span class="badge bg-light text-dark border ms-1">+{{ count($certList) - 1 }}</span>
+                                        @endif
+                                    @else
+                                        <span class="text-muted">Pending</span>
+                                    @endif
+                                </td>
                                 <td class="text-end fw-bold num-tabular">{{ number_format($account->total_shares) }}</td>
                                 <td class="text-end fw-bold num-tabular">₹{{ \App\Services\CurrencyFormatter::formatIndianNumber($account->total_amount, 2) }}</td>
                                 <td><span class="{{ $account->getStatusBadgeClass() }}">{{ $account->status }}</span></td>

@@ -159,6 +159,17 @@ class User extends Authenticatable
         $agent = Agent::where('user_id', $this->id)->first();
 
         if (! $agent) {
+            $emailConflict = Agent::withTrashed()
+                ->whereRaw('LOWER(email) = ?', [strtolower((string) $this->email)])
+                ->where(function ($q): void {
+                    $q->whereNull('user_id')->orWhere('user_id', '!=', $this->id);
+                })
+                ->exists();
+
+            if ($emailConflict) {
+                return null;
+            }
+
             $code = Agent::generateAgentId($this->name, $this->created_at ?? now(), true);
             $agent = Agent::create([
                 'user_id' => $this->id,

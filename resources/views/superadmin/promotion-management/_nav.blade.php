@@ -1,4 +1,4 @@
-<ul class="nav nav-tabs mb-3 flex-nowrap overflow-auto">
+<ul class="nav nav-tabs mb-3 flex-nowrap mc-tabs-scroll pb-0">
     <li class="nav-item">
         <a class="nav-link text-nowrap {{ request()->routeIs('superadmin.promotion-management.index', 'superadmin.promotion-management.agents.show') ? 'active fw-semibold' : '' }}"
            href="{{ route('superadmin.promotion-management.index') }}">

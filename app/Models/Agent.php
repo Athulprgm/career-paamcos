@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Unique;
 use Illuminate\Validation\ValidationException;
@@ -211,17 +212,45 @@ class Agent extends Model
         return false;
     }
 
+    public const MAGIC_LOGIN_EXPIRY_MINUTES = 60;
+
+    protected bool $viewablePasswordResolved = false;
+
+    protected ?string $resolvedEncryptedCipher = null;
+
+    protected ?string $resolvedViewablePassword = null;
+
     /**
-     * Generate a cryptographically signed direct login link for this agent.
+     * Build the keyed HMAC-SHA256 verification digest for a magic login link.
      */
-    public function generateLoginLink(int $expirationDays = 7): string
+    public function magicLoginHash(string $nonce = ''): string
     {
+        $passwordFingerprint = hash('sha256', (string) ($this->getAttributes()['password'] ?? ''));
+        $payload = implode('|', [
+            (string) $this->id,
+            strtolower((string) $this->email),
+            (string) $this->created_at?->getTimestamp(),
+            $nonce,
+            $passwordFingerprint,
+        ]);
+
+        return hash_hmac('sha256', $payload, (string) config('app.key'));
+    }
+
+    /**
+     * Generate a short-lived, single-use, cryptographically signed direct login link for this agent.
+     */
+    public function generateLoginLink(int $expirationMinutes = self::MAGIC_LOGIN_EXPIRY_MINUTES): string
+    {
+        $nonce = Str::random(32);
+
         return URL::temporarySignedRoute(
             'agent.magic-login',
-            now()->addDays($expirationDays),
+            now()->addMinutes($expirationMinutes),
             [
                 'agent' => $this->id,
-                'hash' => sha1($this->id.$this->email.$this->created_at),
+                'nonce' => $nonce,
+                'hash' => $this->magicLoginHash($nonce),
             ]
         );
     }
@@ -645,29 +674,41 @@ class Agent extends Model
 
         $this->encrypted_password = $plainPassword;
         $this->saveQuietly();
+        $this->resolvedEncryptedCipher = $this->getAttributes()['encrypted_password'] ?? null;
+        $this->resolvedViewablePassword = $plainPassword;
+        $this->viewablePasswordResolved = true;
     }
 
     /**
-     * Decrypt and return the stored agent password if available.
+     * Decrypt and return the stored agent password if available (cached by raw ciphertext).
      */
     public function getViewablePassword(): ?string
     {
         $rawEncrypted = $this->getAttributes()['encrypted_password'] ?? null;
-        if ($rawEncrypted === null || $rawEncrypted === '') {
-            return null;
+
+        if ($this->viewablePasswordResolved && $this->resolvedEncryptedCipher === $rawEncrypted) {
+            return $this->resolvedViewablePassword;
         }
 
-        if ($this->isSuperAdmin()) {
+        if ($rawEncrypted === null || $rawEncrypted === '' || $this->isSuperAdmin()) {
+            $this->resolvedEncryptedCipher = $rawEncrypted;
+            $this->resolvedViewablePassword = null;
+            $this->viewablePasswordResolved = true;
+
             return null;
         }
 
         try {
             $decrypted = $this->encrypted_password;
-
-            return is_string($decrypted) && $decrypted !== '' ? $decrypted : null;
+            $this->resolvedViewablePassword = is_string($decrypted) && $decrypted !== '' ? $decrypted : null;
         } catch (\Throwable) {
-            return null;
+            $this->resolvedViewablePassword = null;
         }
+
+        $this->resolvedEncryptedCipher = $rawEncrypted;
+        $this->viewablePasswordResolved = true;
+
+        return $this->resolvedViewablePassword;
     }
 
     /**

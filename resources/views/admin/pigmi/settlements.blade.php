@@ -1,6 +1,6 @@
 @extends('superadmin.layouts.app')
 
-@section('title', 'Agent Cash Settlements — Collection Module')
+@section('page-title', 'Agent Cash Settlements')
 
 @section('content')
 <div class="container-fluid py-3">
@@ -11,6 +11,16 @@
 
     @if(session('success'))
         <div class="alert alert-success border-0 shadow-sm">{{ session('success') }}</div>
+    @endif
+
+    @if($errors->any())
+        <div class="alert alert-danger border-0 shadow-sm">
+            <ul class="mb-0 ps-3 small">
+                @foreach($errors->all() as $error)
+                    <li>{{ $error }}</li>
+                @endforeach
+            </ul>
+        </div>
     @endif
 
     <div class="row g-3 mb-4">
@@ -31,7 +41,7 @@
                         </div>
                         <div class="col-6">
                             <label class="form-label small fw-semibold">Settled Amount (₹)</label>
-                            <input type="number" step="0.01" min="1" name="settled_amount" class="form-control form-control-sm" required>
+                            <input type="number" step="0.01" min="0.01" name="settled_amount" class="form-control form-control-sm" required>
                         </div>
                         <div class="col-6">
                             <label class="form-label small fw-semibold">Settlement Date</label>

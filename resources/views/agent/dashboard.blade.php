@@ -79,6 +79,14 @@
             </div>
             <span class="small fw-semibold text-primary">Manage <i class="bi bi-chevron-right"></i></span>
         </a>
+        @if($agent->isPigmiEnabled())
+        <a href="{{ route('agent.pigmi.dashboard') }}" class="mt-2 pt-2 border-top d-flex align-items-center justify-content-between text-decoration-none">
+            <span class="badge bg-dark text-white">
+                <i class="bi bi-wallet2 me-1"></i>Pigmi &amp; Deposit Collection Portal
+            </span>
+            <span class="small fw-semibold text-success">Open <i class="bi bi-chevron-right"></i></span>
+        </a>
+        @endif
     </div>
 </div>
 

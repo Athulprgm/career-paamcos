@@ -315,7 +315,11 @@ class ShareManagementModuleTest extends TestCase
         $tx2 = ShareTransaction::where('agent_id', $this->agent1->id)->where('id', '!=', $tx1->id)->firstOrFail();
         $this->assertSame(ShareTransaction::PURCHASE_ADDITIONAL, $tx2->purchase_type);
 
-        $this->actingAs($this->branchAdmin1)
+        $this->actingAs($this->staffVerifier)
+            ->post(route('admin.shares.transactions.verify', $tx2))
+            ->assertRedirect();
+
+        $this->actingAs($this->superAdmin)
             ->post(route('admin.shares.transactions.approve', $tx2))
             ->assertRedirect();
 
@@ -385,10 +389,11 @@ class ShareManagementModuleTest extends TestCase
             ])
             ->assertSessionHasErrors('payment_reference');
 
-        // Double approval does not double credit shares
+        // Double approval does not double credit shares (distinct creator, verifier, approver)
         $tx = ShareTransaction::where('agent_id', $this->agent1->id)->firstOrFail();
-        $this->actingAs($this->superAdmin)->post(route('admin.shares.transactions.approve', $tx));
-        $this->actingAs($this->superAdmin)->post(route('admin.shares.transactions.approve', $tx));
+        $this->actingAs($this->staffVerifier)->post(route('admin.shares.transactions.verify', $tx));
+        $this->actingAs($this->branchAdmin1)->post(route('admin.shares.transactions.approve', $tx));
+        $this->actingAs($this->branchAdmin1)->post(route('admin.shares.transactions.approve', $tx));
 
         $this->assertSame(5, $tx->shareAccount->fresh()->total_shares);
     }
@@ -482,7 +487,8 @@ class ShareManagementModuleTest extends TestCase
             ]);
 
         $tx = ShareTransaction::where('agent_id', $this->agent1->id)->firstOrFail();
-        $this->actingAs($this->superAdmin)->post(route('admin.shares.transactions.approve', $tx));
+        $this->actingAs($this->staffVerifier)->post(route('admin.shares.transactions.verify', $tx));
+        $this->actingAs($this->branchAdmin1)->post(route('admin.shares.transactions.approve', $tx));
 
         $this->actingAs($this->superAdmin)
             ->get(route('superadmin.dashboard'))
@@ -717,7 +723,11 @@ class ShareManagementModuleTest extends TestCase
 
         $tx = ShareTransaction::where('agent_id', $this->agent1->id)->latest('id')->firstOrFail();
 
-        // Super Admin approves share purchase
+        // Distinct verifier verifies before Super Admin approves share purchase
+        $this->actingAs($this->staffVerifier)
+            ->post(route('admin.shares.transactions.verify', $tx))
+            ->assertRedirect();
+
         $this->actingAs($this->superAdmin)
             ->post(route('admin.shares.transactions.approve', $tx))
             ->assertRedirect();

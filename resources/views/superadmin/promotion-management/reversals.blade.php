@@ -33,9 +33,9 @@
                             @csrf
                             <div class="d-flex gap-1">
                                 <select name="decision" class="form-select form-select-sm" required>
-                                    <option value="kept_rank">Keep Rank (Waive)</option>
-                                    <option value="deduct_next_cycle">Deduct Next Cycle</option>
-                                    <option value="downgraded">Approve Downgrade (Super Admin)</option>
+                                    <option value="{{ \App\Models\PromotionContribution::REVIEW_KEPT_RANK }}">Keep Rank (Waive)</option>
+                                    <option value="{{ \App\Models\PromotionContribution::REVIEW_DEDUCTED }}">Deduct Next Cycle</option>
+                                    <option value="{{ \App\Models\PromotionContribution::REVIEW_DOWNGRADED }}">Approve Downgrade (Super Admin)</option>
                                 </select>
                                 <button type="submit" class="btn btn-primary btn-sm text-nowrap">Resolve</button>
                             </div>

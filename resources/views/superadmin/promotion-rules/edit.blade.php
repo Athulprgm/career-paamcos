@@ -166,7 +166,7 @@
     </div>
 </div>
 
-<form method="POST" action="{{ route('superadmin.promotion-rules.update', $promotionRule) }}">
+<form method="POST" action="{{ route('superadmin.promotion-rules.update', $promotionRule) }}" id="promotion-rule-form">
     @csrf
     @method('PUT')
 
@@ -707,7 +707,7 @@
 
                 <!-- Action Card -->
                 <div class="bank-card p-3">
-                    <button type="submit" class="btn btn-primary fw-semibold w-100 mb-2" style="border-radius: 8px; padding: 10px 16px; font-size: 0.925rem; letter-spacing: -0.01em;">
+                    <button type="submit" id="promotion-rule-submit-btn" class="btn btn-primary fw-semibold w-100 mb-2" style="border-radius: 8px; padding: 10px 16px; font-size: 0.925rem; letter-spacing: -0.01em;">
                         <i class="bi bi-check-lg me-1"></i> Update Promotion Rule
                     </button>
                     <a href="{{ route('superadmin.promotion-rules.index') }}" class="btn btn-outline-dark w-100" style="border-radius: 8px; padding: 8px 16px; font-size: 0.85rem; border-color: var(--border-strong);">
@@ -734,8 +734,9 @@ document.addEventListener('DOMContentLoaded', function () {
             ];
         })->values();
     @endphp
-    const ranksData = {!! json_encode($ranksList) !!};
+    const ranksData = @json($ranksList);
 
+    const ruleForm = document.getElementById('promotion-rule-form');
     const fromSelect = document.getElementById('from_rank_id');
     const toSelect = document.getElementById('to_rank_id');
     const nameInput = document.getElementById('name');
@@ -743,7 +744,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const helpTextEl = document.getElementById('to_rank_help_text');
     const maxRankAlert = document.getElementById('max_rank_alert');
     const maxRankMsg = document.getElementById('max_rank_message');
-    const submitBtn = document.querySelector('button[type="submit"]');
+    const submitBtn = document.getElementById('promotion-rule-submit-btn') || ruleForm?.querySelector('button[type="submit"]');
 
     function getNextRank(fromId) {
         if (!fromId) return null;
@@ -761,7 +762,11 @@ document.addEventListener('DOMContentLoaded', function () {
         const currentRank = ranksData.find(r => String(r.id) === String(fromId));
 
         if (!fromId || !currentRank) {
-            toSelect.innerHTML = '<option value="">Select current rank first…</option>';
+            toSelect.textContent = '';
+            const placeholderOption = document.createElement('option');
+            placeholderOption.value = '';
+            placeholderOption.textContent = 'Select current rank first…';
+            toSelect.appendChild(placeholderOption);
             toSelect.classList.remove('is-invalid');
             if (maxRankAlert) maxRankAlert.classList.add('d-none');
             if (submitBtn) submitBtn.disabled = false;
@@ -778,21 +783,39 @@ document.addEventListener('DOMContentLoaded', function () {
         const nextRank = getNextRank(fromId);
 
         if (nextRank) {
-            toSelect.innerHTML = `<option value="${nextRank.id}" selected>${nextRank.name} (Level ${nextRank.level})</option>`;
+            toSelect.textContent = '';
+            const opt = document.createElement('option');
+            opt.value = String(nextRank.id);
+            opt.selected = true;
+            opt.textContent = `${nextRank.name} (Level ${nextRank.level})`;
+            toSelect.appendChild(opt);
             toSelect.classList.remove('is-invalid');
             if (maxRankAlert) maxRankAlert.classList.add('d-none');
             if (submitBtn) submitBtn.disabled = false;
 
             if (badgeEl) {
                 badgeEl.className = 'badge bg-success-subtle text-success border border-success-subtle px-2 py-0.5';
-                badgeEl.innerHTML = '<i class="bi bi-check-circle-fill me-1"></i>Next Rank Fixed';
+                badgeEl.textContent = '';
+                const icon = document.createElement('i');
+                icon.className = 'bi bi-check-circle-fill me-1';
+                badgeEl.appendChild(icon);
+                badgeEl.appendChild(document.createTextNode('Next Rank Fixed'));
             }
 
             if (helpTextEl) {
-                helpTextEl.innerHTML = `Fixed to <strong>${nextRank.name}</strong> (Level ${nextRank.level}).`;
+                helpTextEl.textContent = '';
+                helpTextEl.appendChild(document.createTextNode('Fixed to '));
+                const strong = document.createElement('strong');
+                strong.textContent = String(nextRank.name);
+                helpTextEl.appendChild(strong);
+                helpTextEl.appendChild(document.createTextNode(` (Level ${nextRank.level}).`));
             }
         } else {
-            toSelect.innerHTML = '<option value="">No higher rank available (Max level reached)</option>';
+            toSelect.textContent = '';
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = 'No higher rank available (Max level reached)';
+            toSelect.appendChild(opt);
             toSelect.classList.add('is-invalid');
             if (maxRankAlert) {
                 maxRankMsg.textContent = `${currentRank.name} (Level ${currentRank.level}) is the highest career rank. No promotion rule can be configured beyond this level.`;
@@ -802,7 +825,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
             if (badgeEl) {
                 badgeEl.className = 'badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-0.5';
-                badgeEl.innerHTML = '<i class="bi bi-slash-circle me-1"></i>Max Rank';
+                badgeEl.textContent = '';
+                const icon = document.createElement('i');
+                icon.className = 'bi bi-slash-circle me-1';
+                badgeEl.appendChild(icon);
+                badgeEl.appendChild(document.createTextNode('Max Rank'));
             }
 
             if (helpTextEl) {
@@ -886,7 +913,11 @@ document.addEventListener('DOMContentLoaded', function () {
             const val = parseFloat(input.value);
             if (val > 0) {
                 const text = formatIndianCashText(val);
-                previewEl.innerHTML = `<i class="bi bi-info-circle me-1"></i>${text} (₹${val.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})})`;
+                previewEl.textContent = '';
+                const infoIcon = document.createElement('i');
+                infoIcon.className = 'bi bi-info-circle me-1';
+                previewEl.appendChild(infoIcon);
+                previewEl.appendChild(document.createTextNode(`${text} (₹${val.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})})`));
                 previewEl.style.display = 'block';
             } else {
                 previewEl.style.display = 'none';

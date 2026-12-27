@@ -598,48 +598,101 @@
 </div>
 
 {{-- ── Delete Scheme Modal ─────────────────────────────────────────────── --}}
-<div class="modal fade" id="deleteModal" tabindex="-1" aria-labelledby="deleteModalLabel" aria-hidden="true">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title text-danger" id="deleteModalLabel">
-                    <i class="bi bi-exclamation-triangle-fill me-2"></i>Delete Deposit Scheme
-                </h5>
+@php
+    $linkedDepositsCount = (int) ($scheme->deposits_count ?? $deleteSafety['deposits_count'] ?? 0);
+    $linkedCommissionsCount = (int) ($scheme->commission_ledgers_count ?? $deleteSafety['commissions_count'] ?? 0);
+    $hasLinkedFinancialRecords = ! ($deleteSafety['can_delete'] ?? ($linkedDepositsCount === 0 && $linkedCommissionsCount === 0));
+@endphp
+<div class="modal fade" id="deleteModal" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="deleteModalLabel" aria-describedby="deleteModalDescription" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" style="max-width: 460px;">
+        <div class="modal-content border" style="background: var(--card-bg);">
+            <div class="modal-header border-bottom py-3 px-4">
+                <div class="d-flex align-items-center gap-2">
+                    <div class="bg-danger-subtle text-danger border border-danger-subtle rounded d-flex align-items-center justify-content-center" style="width: 32px; height: 32px; font-size: 1rem;">
+                        <i class="bi bi-trash3-fill"></i>
+                    </div>
+                    <h6 class="modal-title fw-bold text-dark mb-0" id="deleteModalLabel">Delete Deposit Scheme</h6>
+                </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <form action="{{ route('superadmin.fd-commissions.destroy', $scheme) }}" method="POST">
+            <form action="{{ route('superadmin.fd-commissions.destroy', $scheme) }}" method="POST" id="showDeleteSchemeForm">
                 @csrf
                 @method('DELETE')
-                <div class="modal-body">
-                    <p class="mb-2">Are you sure you want to delete scheme <strong>{{ $scheme->name }} ({{ $scheme->code }})</strong>?</p>
-                    
-                    @if($deleteSafety['can_delete'] ?? false)
-                        <div class="alert alert-warning small mb-3">
-                            <i class="bi bi-info-circle me-1"></i>
-                            This scheme has no active deposits or transactions and can be deleted safely.
+                <div class="modal-body px-4 py-3" id="deleteModalDescription">
+                    <div class="p-3 mb-3 rounded border" style="background: var(--surface-subtle); border-color: var(--border-color) !important;">
+                        <div class="d-flex align-items-center justify-content-between mb-2">
+                            <span class="text-muted small">Scheme Name:</span>
+                            <span class="fw-semibold text-dark text-end">{{ $scheme->name }}</span>
+                        </div>
+                        <div class="d-flex align-items-center justify-content-between mb-2">
+                            <span class="text-muted small">Scheme Code:</span>
+                            <code class="border px-2 py-1 text-dark font-monospace" style="font-size: 0.8rem;">{{ $scheme->code }}</code>
+                        </div>
+                        <div class="d-flex align-items-center justify-content-between mb-2">
+                            <span class="text-muted small">Linked Deposits:</span>
+                            <span class="fw-semibold font-monospace {{ $linkedDepositsCount > 0 ? 'text-danger' : 'text-dark' }}">{{ number_format($linkedDepositsCount) }}</span>
+                        </div>
+                        <div class="d-flex align-items-center justify-content-between">
+                            <span class="text-muted small">Commission Ledgers:</span>
+                            <span class="fw-semibold font-monospace {{ $linkedCommissionsCount > 0 ? 'text-danger' : 'text-dark' }}">{{ number_format($linkedCommissionsCount) }}</span>
+                        </div>
+                    </div>
+
+                    @if(! $hasLinkedFinancialRecords)
+                        <div class="alert alert-warning small mb-0 d-flex align-items-start gap-2">
+                            <i class="bi bi-info-circle flex-shrink-0 mt-1"></i>
+                            <div>This scheme has 0 linked deposit accounts and 0 commission ledger records and can be deleted safely. Associated rank commission configurations will be removed.</div>
                         </div>
                     @else
-                        <div class="alert alert-danger small mb-3">
-                            <i class="bi bi-exclamation-circle me-1"></i>
-                            <strong>Warning:</strong> {{ $deleteSafety['reason'] ?? 'This scheme has linked records.' }}
+                        <div class="alert alert-danger small mb-3 d-flex align-items-start gap-2">
+                            <i class="bi bi-exclamation-triangle-fill flex-shrink-0 mt-1"></i>
+                            <div>
+                                <strong>Warning:</strong> {{ $deleteSafety['reason'] ?? "This scheme has {$linkedDepositsCount} linked deposit account(s) and {$linkedCommissionsCount} commission ledger record(s)." }}
+                                Consider deactivating the scheme instead to preserve historical records.
+                            </div>
                         </div>
-                        <div class="form-check mb-2">
+                        <div class="form-check mb-0">
                             <input class="form-check-input" type="checkbox" name="force" value="1" id="confirmForceDelete" required>
                             <label class="form-check-label small text-danger fw-semibold" for="confirmForceDelete">
-                                Confirm force delete: delete this scheme and clean up associated rules/commissions.
+                                Confirm force delete: cascade-delete {{ number_format($linkedDepositsCount) }} deposit(s), {{ number_format($linkedCommissionsCount) }} commission ledger(s), collections, payments, and commission rules.
                             </label>
                         </div>
                     @endif
                 </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-danger btn-sm">
-                        <i class="bi bi-trash me-1"></i> Confirm Delete
+                <div class="modal-footer border-top py-2 px-4 d-flex gap-2 justify-content-end">
+                    <button type="button" class="btn btn-outline-dark btn-sm px-3" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" id="showDeleteSubmitBtn" class="btn btn-danger btn-sm px-3" {{ $hasLinkedFinancialRecords ? 'disabled' : '' }}>
+                        <i class="bi bi-trash me-1"></i> Delete Scheme
                     </button>
                 </div>
             </form>
         </div>
     </div>
 </div>
+
+@if($hasLinkedFinancialRecords)
+@push('scripts')
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const confirmCheckbox = document.getElementById('confirmForceDelete');
+    const submitBtn = document.getElementById('showDeleteSubmitBtn');
+    const deleteModalEl = document.getElementById('deleteModal');
+
+    if (confirmCheckbox && submitBtn) {
+        confirmCheckbox.addEventListener('change', function() {
+            submitBtn.disabled = !this.checked;
+        });
+    }
+
+    if (deleteModalEl && confirmCheckbox && submitBtn) {
+        deleteModalEl.addEventListener('hidden.bs.modal', function() {
+            confirmCheckbox.checked = false;
+            submitBtn.disabled = true;
+        });
+    }
+});
+</script>
+@endpush
+@endif
 
 @endsection

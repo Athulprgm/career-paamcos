@@ -75,8 +75,9 @@ class DepositSchemeCommissionWorkflowTest extends TestCase
         $this->assertEquals(9.75, (float) $scheme->interest_rate);
         $this->assertEquals(0.50, (float) $scheme->senior_citizen_extra_rate);
 
-        // Verify no artificial interest rate tiers were created for single flat rate
-        $this->assertEquals(0, $scheme->interestRates()->count());
+        // BUG-0036: Primary interest rate row must be preserved for single flat rate schemes
+        $this->assertEquals(1, $scheme->interestRates()->count());
+        $this->assertEquals(9.75, (float) $scheme->interestRates()->first()->interest_rate);
 
         return $scheme;
     }
@@ -233,7 +234,9 @@ class DepositSchemeCommissionWorkflowTest extends TestCase
         $scheme->refresh();
         $this->assertEquals(10.25, (float) $scheme->interest_rate);
         $this->assertEquals(0.75, (float) $scheme->senior_citizen_extra_rate);
-        $this->assertEquals(0, $scheme->interestRates()->count(), 'No unintended tiers should be created on scheme update');
+        // BUG-0036: Primary interest rate row must remain preserved on scheme update
+        $this->assertEquals(1, $scheme->interestRates()->count(), 'Primary interest rate row must be preserved on scheme update');
+        $this->assertEquals(10.25, (float) $scheme->interestRates()->first()->interest_rate);
     }
 
     /**

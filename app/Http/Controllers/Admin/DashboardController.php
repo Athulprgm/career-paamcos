@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
@@ -12,9 +13,23 @@ class DashboardController extends Controller
     /**
      * Display the minimalist Finora SaaS Admin Dashboard.
      */
-    public function index(Request $request): View
+    public function index(Request $request): View|RedirectResponse
     {
         $user = $request->user();
+        if ($user && ! $user->isAdmin()) {
+            if ($user->isAgent() && $user->agentProfile?->isPigmiOnly()) {
+                abort(403, 'Access denied: Pigmi-only collection agents cannot access the admin dashboard.');
+            }
+            if ($user->isAgent()) {
+                return redirect()->route('agent.dashboard');
+            }
+            if ($user->isStaff()) {
+                return redirect()->route('staff.dashboard');
+            }
+
+            abort(403, 'Access denied. Administrative privileges required.');
+        }
+
         $adminName = $user?->name
             ? Str::before($user->name, ' ')
             : 'David';

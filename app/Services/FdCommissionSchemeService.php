@@ -22,29 +22,261 @@ class FdCommissionSchemeService
 {
     /**
      * Calculate total commission percentage as the sum of all eligible rank commission percentages.
-     * Uses decimal-safe precision.
+     * Includes regular_commission_rate, commission_percentage, and spot_commission_rate with decimal-safe precision.
+     *
+     * @throws ValidationException
      */
     public function calculateTotalCommission(array $ranksData): float
     {
         $total = '0.00';
 
         foreach ($ranksData as $item) {
-            $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-            if ($isEligible && (isset($item['commission_percentage']) || isset($item['spot_commission_rate']))) {
-                $rawPct = (float) ($item['commission_percentage'] ?? 0);
-                $rawSpot = (float) ($item['spot_commission_rate'] ?? 0);
-                if ($rawPct < 0 || $rawSpot < 0) {
-                    throw ValidationException::withMessages([
-                        'ranks' => 'Commission percentage cannot be negative.',
-                    ]);
-                }
-                $effectivePct = $rawPct > 0 ? $rawPct : $rawSpot;
-                $pct = number_format($effectivePct, 2, '.', '');
-                $total = bcadd($total, $pct, 2);
+            if (! is_array($item)) {
+                continue;
             }
+
+            $hasCommission = isset($item['commission_percentage']) && $item['commission_percentage'] !== '';
+            $hasRegular = isset($item['regular_commission_rate']) && $item['regular_commission_rate'] !== '';
+            $hasSpot = isset($item['spot_commission_rate']) && $item['spot_commission_rate'] !== '';
+            $hasSpotPct = isset($item['spot_pct']) && $item['spot_pct'] !== '';
+
+            if (! $hasCommission && ! $hasRegular && ! $hasSpot && ! $hasSpotPct) {
+                continue;
+            }
+
+            $rawPct = $hasCommission ? (float) $item['commission_percentage'] : 0.0;
+            $rawRegular = $hasRegular ? (float) $item['regular_commission_rate'] : 0.0;
+            $rawSpot = $hasSpot
+                ? (float) $item['spot_commission_rate']
+                : ($hasSpotPct ? (float) $item['spot_pct'] : 0.0);
+
+            if ($rawPct < 0 || $rawRegular < 0 || $rawSpot < 0) {
+                throw ValidationException::withMessages([
+                    'ranks' => 'Commission percentage cannot be negative.',
+                ]);
+            }
+
+            $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            if (! $isEligible) {
+                continue;
+            }
+
+            $effectiveRegular = $rawPct > 0 ? $rawPct : $rawRegular;
+            if ($effectiveRegular > 100.00 || $rawSpot > 100.00) {
+                throw ValidationException::withMessages([
+                    'ranks' => 'Individual rank commission percentage cannot exceed 100.00%.',
+                ]);
+            }
+
+            $rowTotal = bcadd(
+                number_format($effectiveRegular, 2, '.', ''),
+                number_format($rawSpot, 2, '.', ''),
+                2
+            );
+            $total = bcadd($total, $rowTotal, 2);
         }
 
         return (float) $total;
+    }
+
+    /**
+     * Validate and normalize a multi-year years_data payload.
+     * Enforces valid JSON structure, year bounds (1..50), existing rank IDs, boolean eligibility,
+     * non-negative numeric rates, and combined regular + spot <= 100% per payout year.
+     *
+     * @return array{years_data: array<int, array<int, array<string, mixed>>>, total_commission: float}
+     *
+     * @throws ValidationException
+     */
+    public static function validateYearsDataPayload(mixed $rawYearsData): array
+    {
+        if ($rawYearsData === null || $rawYearsData === '') {
+            return [
+                'years_data' => [],
+                'total_commission' => 0.0,
+            ];
+        }
+
+        if (is_array($rawYearsData)) {
+            $yearsData = $rawYearsData;
+        } elseif (is_string($rawYearsData)) {
+            $decoded = json_decode($rawYearsData, true);
+            if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
+                throw ValidationException::withMessages([
+                    'years_data' => 'Invalid multi-year commission schedule format. Must be valid JSON.',
+                ]);
+            }
+            $yearsData = $decoded;
+        } else {
+            throw ValidationException::withMessages([
+                'years_data' => 'Invalid multi-year commission schedule format.',
+            ]);
+        }
+
+        if (empty($yearsData)) {
+            return [
+                'years_data' => [],
+                'total_commission' => 0.0,
+            ];
+        }
+
+        $referencedRankIds = [];
+        foreach ($yearsData as $yr => $rows) {
+            $yearKey = (string) $yr;
+            if (! preg_match('/^\d+$/', $yearKey)) {
+                throw ValidationException::withMessages([
+                    'years_data' => "Invalid payout year '{$yearKey}' in multi-year commission schedule.",
+                ]);
+            }
+
+            $yearNum = (int) $yearKey;
+            if ($yearNum < 1 || $yearNum > 50) {
+                throw ValidationException::withMessages([
+                    'years_data' => "Payout year {$yearNum} must be between 1 and 50.",
+                ]);
+            }
+
+            if (! is_array($rows)) {
+                throw ValidationException::withMessages([
+                    'years_data' => "Year {$yearNum} commission rows must be a valid array.",
+                ]);
+            }
+
+            foreach ($rows as $rowIndex => $item) {
+                if (! is_array($item)) {
+                    throw ValidationException::withMessages([
+                        'years_data' => "Year {$yearNum} row {$rowIndex} must be a valid object.",
+                    ]);
+                }
+
+                if (! array_key_exists('rank_id', $item) || is_bool($item['rank_id']) || filter_var($item['rank_id'], FILTER_VALIDATE_INT) === false) {
+                    throw ValidationException::withMessages([
+                        'years_data' => "Year {$yearNum} row {$rowIndex} must specify a valid integer rank_id.",
+                    ]);
+                }
+
+                $rankId = (int) $item['rank_id'];
+                if ($rankId <= 0) {
+                    throw ValidationException::withMessages([
+                        'years_data' => "Year {$yearNum} row {$rowIndex} must specify a valid positive rank_id.",
+                    ]);
+                }
+
+                $referencedRankIds[$rankId] = $rankId;
+            }
+        }
+
+        $existingRankIds = empty($referencedRankIds)
+            ? []
+            : AgentRank::whereIn('id', array_values($referencedRankIds))
+                ->pluck('id')
+                ->map(fn ($id): int => (int) $id)
+                ->all();
+        $existingRankMap = array_flip($existingRankIds);
+
+        $normalizedYears = [];
+        $cumulativeTotal = '0.00';
+
+        foreach ($yearsData as $yr => $rows) {
+            $yearNum = (int) $yr;
+            $yearTotal = '0.00';
+            $yearSpotTotal = '0.00';
+
+            foreach ($rows as $rowIndex => $item) {
+                $rankId = (int) $item['rank_id'];
+                if (! isset($existingRankMap[$rankId])) {
+                    throw ValidationException::withMessages([
+                        'years_data' => "Year {$yearNum} references invalid rank_id {$rankId}.",
+                    ]);
+                }
+
+                $eligibleField = array_key_exists('eligible', $item) ? 'eligible' : (array_key_exists('is_eligible', $item) ? 'is_eligible' : null);
+                $isEligible = false;
+                if ($eligibleField !== null && $item[$eligibleField] !== null && $item[$eligibleField] !== '') {
+                    $parsedEligible = filter_var($item[$eligibleField], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+                    if ($parsedEligible === null) {
+                        throw ValidationException::withMessages([
+                            'years_data' => "Year {$yearNum} row {$rowIndex} eligibility flag must be a boolean.",
+                        ]);
+                    }
+                    $isEligible = $parsedEligible;
+                }
+
+                $rateFields = ['pct', 'commission_percentage', 'regular_commission_rate', 'spot_pct', 'spot_commission_rate'];
+                foreach ($rateFields as $rateField) {
+                    if (! array_key_exists($rateField, $item) || $item[$rateField] === null || $item[$rateField] === '') {
+                        continue;
+                    }
+                    if (! is_numeric($item[$rateField]) || ! is_finite((float) $item[$rateField])) {
+                        throw ValidationException::withMessages([
+                            'years_data' => "Year {$yearNum} row {$rowIndex} {$rateField} must be a valid number.",
+                        ]);
+                    }
+                    $numericVal = (float) $item[$rateField];
+                    if ($numericVal < 0) {
+                        throw ValidationException::withMessages([
+                            'ranks' => 'Commission percentage cannot be negative.',
+                        ]);
+                    }
+                    if ($numericVal > 100.00) {
+                        throw ValidationException::withMessages([
+                            'ranks' => "Year {$yearNum} individual rank commission percentage cannot exceed 100.00%.",
+                        ]);
+                    }
+                }
+
+                $pct = self::extractFirstNumericRate($item, ['pct', 'commission_percentage', 'regular_commission_rate']);
+                $spotPct = self::extractFirstNumericRate($item, ['spot_pct', 'spot_commission_rate']);
+
+                if ($isEligible) {
+                    $pctDec = number_format($pct, 2, '.', '');
+                    $spotDec = number_format($spotPct, 2, '.', '');
+                    $yearTotal = bcadd($yearTotal, $pctDec, 2);
+                    $yearSpotTotal = bcadd($yearSpotTotal, $spotDec, 2);
+
+                    $effectiveSpot = $yearNum === 1 ? $spotDec : '0.00';
+                    $cumulativeTotal = bcadd($cumulativeTotal, bcadd($pctDec, $effectiveSpot, 2), 2);
+                }
+            }
+
+            if (bccomp(bcadd($yearTotal, $yearSpotTotal, 2), '100.00', 2) > 0) {
+                throw ValidationException::withMessages([
+                    'ranks' => "Year {$yearNum} combined regular and spot commission percentage cannot exceed 100.00%.",
+                ]);
+            }
+
+            $normalizedYears[$yearNum] = array_values($rows);
+        }
+
+        ksort($normalizedYears, SORT_NUMERIC);
+
+        return [
+            'years_data' => $normalizedYears,
+            'total_commission' => (float) $cumulativeTotal,
+        ];
+    }
+
+    /**
+     * Extract the first present non-empty numeric rate from candidate keys, preferring the first non-zero value.
+     *
+     * @param  array<string, mixed>  $item
+     * @param  array<int, string>  $keys
+     */
+    private static function extractFirstNumericRate(array $item, array $keys): float
+    {
+        $firstPresent = null;
+        foreach ($keys as $key) {
+            if (! array_key_exists($key, $item) || $item[$key] === null || $item[$key] === '') {
+                continue;
+            }
+            $val = (float) $item[$key];
+            if ($val > 0) {
+                return $val;
+            }
+            $firstPresent ??= $val;
+        }
+
+        return $firstPresent ?? 0.0;
     }
 
     /**
@@ -56,78 +288,10 @@ class FdCommissionSchemeService
      */
     private function resolveCommissionPayload(array $schemeData, array $ranksData): array
     {
-        $yearsData = [];
-        if (! empty($schemeData['years_data'])) {
-            if (is_array($schemeData['years_data'])) {
-                $yearsData = $schemeData['years_data'];
-            } else {
-                $decoded = json_decode((string) $schemeData['years_data'], true);
-                if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
-                    throw ValidationException::withMessages([
-                        'years_data' => 'Invalid multi-year commission schedule format.',
-                    ]);
-                }
-                $yearsData = $decoded;
-            }
-        }
-
-        if (! empty($yearsData)) {
-            $normalizedYears = [];
-            $cumulativeTotal = 0.0;
-
-            foreach ($yearsData as $yr => $rows) {
-                $yearNum = (int) $yr;
-                if ($yearNum < 1 || $yearNum > 50 || ! is_array($rows)) {
-                    continue;
-                }
-
-                $yearTotal = 0.0;
-                $yearSpotTotal = 0.0;
-                foreach ($rows as $item) {
-                    if (! is_array($item) || empty($item['rank_id'])) {
-                        continue;
-                    }
-                    $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                    if ($isEligible) {
-                        $pct = (float) ($item['pct'] ?? $item['commission_percentage'] ?? $item['regular_commission_rate'] ?? 0.0);
-                        $spotPct = (float) ($item['spot_pct'] ?? $item['spot_commission_rate'] ?? 0.0);
-                        if ($pct < 0 || $spotPct < 0) {
-                            throw ValidationException::withMessages([
-                                'ranks' => 'Commission percentage cannot be negative.',
-                            ]);
-                        }
-                        if ($pct > 100.00 || $spotPct > 100.00) {
-                            throw ValidationException::withMessages([
-                                'ranks' => "Year {$yearNum} individual rank commission percentage cannot exceed 100.00%.",
-                            ]);
-                        }
-                        $yearTotal += $pct;
-                        $yearSpotTotal += $spotPct;
-                        $cumulativeTotal += ($pct > 0 ? $pct : $spotPct);
-                    }
-                }
-
-                if ($yearTotal > 100.00) {
-                    throw ValidationException::withMessages([
-                        'ranks' => "Year {$yearNum} total commission percentage cannot exceed 100.00%.",
-                    ]);
-                }
-                if ($yearSpotTotal > 100.00) {
-                    throw ValidationException::withMessages([
-                        'ranks' => "Year {$yearNum} total spot commission percentage cannot exceed 100.00%.",
-                    ]);
-                }
-
-                $normalizedYears[$yearNum] = array_values($rows);
-            }
-
-            if (! empty($normalizedYears)) {
-                ksort($normalizedYears, SORT_NUMERIC);
-
-                return [
-                    'years_data' => $normalizedYears,
-                    'total_commission' => round($cumulativeTotal, 2),
-                ];
+        if (array_key_exists('years_data', $schemeData) && $schemeData['years_data'] !== null && $schemeData['years_data'] !== '') {
+            $validatedYears = self::validateYearsDataPayload($schemeData['years_data']);
+            if (! empty($validatedYears['years_data'])) {
+                return $validatedYears;
             }
         }
 
@@ -174,9 +338,14 @@ class FdCommissionSchemeService
                         continue;
                     }
                     $rankId = (int) $item['rank_id'];
+                    if (! $ranksById->has($rankId)) {
+                        throw ValidationException::withMessages([
+                            'years_data' => "Year {$yr} references invalid rank_id {$rankId}.",
+                        ]);
+                    }
                     $isEligible = filter_var($item['eligible'] ?? $item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                    $pct = $isEligible ? (float) ($item['pct'] ?? $item['commission_percentage'] ?? $item['regular_commission_rate'] ?? 0.00) : 0.00;
-                    $spotPct = ($isEligible && $yr === 1) ? (float) ($item['spot_pct'] ?? $item['spot_commission_rate'] ?? 0.00) : 0.00;
+                    $pct = $isEligible ? self::extractFirstNumericRate($item, ['pct', 'commission_percentage', 'regular_commission_rate']) : 0.00;
+                    $spotPct = ($isEligible && $yr === 1) ? self::extractFirstNumericRate($item, ['spot_pct', 'spot_commission_rate']) : 0.00;
                     $displayPct = $pct > 0 ? $pct : $spotPct;
 
                     DepositSchemeRankCommission::updateOrCreate(
@@ -226,9 +395,14 @@ class FdCommissionSchemeService
 
             foreach ($ranksData as $item) {
                 $rankId = (int) $item['rank_id'];
+                if (! $ranksById->has($rankId)) {
+                    throw ValidationException::withMessages([
+                        'ranks' => "Invalid rank_id {$rankId} provided.",
+                    ]);
+                }
                 $isEligible = filter_var($item['is_eligible'] ?? false, FILTER_VALIDATE_BOOLEAN);
-                $pct = $isEligible ? (float) ($item['commission_percentage'] ?? $item['regular_commission_rate'] ?? 0.00) : 0.00;
-                $spotPct = $isEligible ? (float) ($item['spot_commission_rate'] ?? $item['spot_pct'] ?? 0.00) : 0.00;
+                $pct = $isEligible ? self::extractFirstNumericRate($item, ['commission_percentage', 'regular_commission_rate']) : 0.00;
+                $spotPct = $isEligible ? self::extractFirstNumericRate($item, ['spot_commission_rate', 'spot_pct']) : 0.00;
                 $displayPct = $pct > 0 ? $pct : $spotPct;
 
                 DepositSchemeRankCommission::updateOrCreate(
@@ -616,89 +790,105 @@ class FdCommissionSchemeService
     /**
      * Determine if an FD scheme can be safely deleted.
      * Prevents deletion when financial records (deposits, collections, commissions) depend on it.
+     *
+     * @return array{can_delete: bool, reason: ?string, deposits_count: int, commissions_count: int}
      */
     public function canDeleteScheme(DepositScheme $scheme): array
     {
         $depositCount = Deposit::where('deposit_scheme_id', $scheme->id)->count();
+        $commissionCount = Commission::where('deposit_scheme_id', $scheme->id)->count();
+
         if ($depositCount > 0) {
             return [
                 'can_delete' => false,
                 'reason' => "Cannot delete scheme '{$scheme->name}' because {$depositCount} deposit account(s) are linked to it. Please deactivate the scheme instead to preserve historical records.",
+                'deposits_count' => $depositCount,
+                'commissions_count' => $commissionCount,
             ];
         }
 
-        $commissionCount = Commission::where('deposit_scheme_id', $scheme->id)->count();
         if ($commissionCount > 0) {
             return [
                 'can_delete' => false,
                 'reason' => "Cannot delete scheme '{$scheme->name}' because {$commissionCount} commission ledger record(s) depend on it. Please deactivate the scheme instead to preserve financial records.",
+                'deposits_count' => $depositCount,
+                'commissions_count' => $commissionCount,
             ];
         }
 
         return [
             'can_delete' => true,
             'reason' => null,
+            'deposits_count' => 0,
+            'commissions_count' => 0,
         ];
     }
 
     /**
-     * Safely delete an FD scheme if no dependent financial records exist, or force delete if requested.
+     * Safely delete an FD scheme if no dependent financial records exist, or force delete if explicitly requested.
+     * Performs safety checks inside a transaction under a row lock to prevent TOCTOU races.
      *
      * @throws ValidationException
      */
     public function deleteScheme(DepositScheme $scheme, ?int $userId = null, bool $force = false): bool
     {
-        if (! $force) {
-            $check = $this->canDeleteScheme($scheme);
-            if (! $check['can_delete']) {
-                throw ValidationException::withMessages([
-                    'scheme' => $check['reason'],
-                ]);
-            }
-        }
-
         $userId = $userId ?? auth()->id();
 
-        return DB::transaction(function () use ($scheme, $userId, $force) {
-            $schemeName = $scheme->name;
-            $schemeCode = $scheme->code;
+        return DB::transaction(function () use ($scheme, $userId, $force): bool {
+            /** @var DepositScheme $lockedScheme */
+            $lockedScheme = DepositScheme::query()
+                ->where('id', $scheme->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! $force) {
+                $check = $this->canDeleteScheme($lockedScheme);
+                if (! $check['can_delete']) {
+                    throw ValidationException::withMessages([
+                        'scheme' => $check['reason'],
+                    ]);
+                }
+            }
+
+            $schemeName = $lockedScheme->name;
+            $schemeCode = $lockedScheme->code;
 
             // Record history before deletion
             DepositSchemeCommissionHistory::create([
-                'deposit_scheme_id' => $scheme->id,
+                'deposit_scheme_id' => $lockedScheme->id,
                 'user_id' => $userId,
                 'action' => 'deleted',
-                'total_commission_percentage' => (float) $scheme->total_commission_percentage,
-                'old_values' => $scheme->toArray(),
+                'total_commission_percentage' => (float) $lockedScheme->total_commission_percentage,
+                'old_values' => $lockedScheme->toArray(),
                 'new_values' => null,
                 'rank_rules_snapshot' => null,
                 'notes' => "FD Scheme [{$schemeName}] ({$schemeCode}) deleted".($force ? ' (forced cleanup).' : '.'),
             ]);
 
             if ($force) {
-                $depositIds = Deposit::where('deposit_scheme_id', $scheme->id)->pluck('id')->all();
+                $depositIds = Deposit::where('deposit_scheme_id', $lockedScheme->id)->pluck('id')->all();
                 if (! empty($depositIds)) {
                     CollectionPayment::whereIn('deposit_id', $depositIds)->delete();
                     DepositCollection::whereIn('deposit_id', $depositIds)->delete();
                     Commission::whereIn('deposit_id', $depositIds)->delete();
                     Deposit::whereIn('id', $depositIds)->delete();
                 }
-                Commission::where('deposit_scheme_id', $scheme->id)->delete();
-                DepositSchemeRankCommission::where('deposit_scheme_id', $scheme->id)->delete();
-                DepositSchemeInterestRate::where('deposit_scheme_id', $scheme->id)->delete();
+                Commission::where('deposit_scheme_id', $lockedScheme->id)->delete();
+                DepositSchemeRankCommission::where('deposit_scheme_id', $lockedScheme->id)->delete();
+                DepositSchemeInterestRate::where('deposit_scheme_id', $lockedScheme->id)->delete();
             }
 
             // Soft-delete or remove associated commission rules
-            CommissionRule::where('deposit_scheme_id', $scheme->id)->delete();
-            SchemeCommissionRule::where('deposit_scheme_id', $scheme->id)->delete();
+            CommissionRule::where('deposit_scheme_id', $lockedScheme->id)->delete();
+            SchemeCommissionRule::where('deposit_scheme_id', $lockedScheme->id)->delete();
 
             // Delete scheme
-            $scheme->delete();
+            $lockedScheme->delete();
 
             AuditLog::record(
                 event: 'fd_scheme_deleted',
                 description: "Deleted FD Scheme [{$schemeName}] ({$schemeCode})".($force ? ' with cascade cleanup.' : '.'),
-                auditable: $scheme,
+                auditable: $lockedScheme,
                 oldValues: ['name' => $schemeName, 'code' => $schemeCode]
             );
 
@@ -788,11 +978,11 @@ class FdCommissionSchemeService
             }
         }
 
+        $deactivateQuery = CommissionRule::where('deposit_scheme_id', $scheme->id);
         if (! empty($syncedRuleIds)) {
-            CommissionRule::where('deposit_scheme_id', $scheme->id)
-                ->whereNotIn('id', $syncedRuleIds)
-                ->update(['status' => CommissionRule::STATUS_INACTIVE]);
+            $deactivateQuery->whereNotIn('id', $syncedRuleIds);
         }
+        $deactivateQuery->update(['status' => CommissionRule::STATUS_INACTIVE]);
     }
 
     /**
@@ -827,11 +1017,11 @@ class FdCommissionSchemeService
             $syncedIds[] = $rule->id;
         }
 
+        $staleQuery = SchemeCommissionRule::where('deposit_scheme_id', $scheme->id);
         if (! empty($syncedIds)) {
-            SchemeCommissionRule::where('deposit_scheme_id', $scheme->id)
-                ->whereNotIn('id', $syncedIds)
-                ->delete();
+            $staleQuery->whereNotIn('id', $syncedIds);
         }
+        $staleQuery->update(['is_active' => false]);
     }
 
     /**

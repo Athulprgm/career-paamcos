@@ -1780,8 +1780,8 @@ function fallbackCopyText(text) {
 
 function copyAgentCode(code, btnEl) {
     const finish = () => {
-        if (window.Toast && typeof window.Toast.success === 'function') {
-            window.Toast.success('Agent ID copied: ' + code);
+        if (typeof window.showToast === 'function') {
+            window.showToast('Agent ID copied: ' + code, 'success');
         }
         if (btnEl) {
             const icon = btnEl.querySelector('.bi-clipboard, .bi-check-lg');
@@ -1832,8 +1832,8 @@ function copyAgentLoginLink(fromTopBtn = false) {
             feedback.classList.add('d-flex');
         }
 
-        if (window.Toast && typeof window.Toast.success === 'function') {
-            window.Toast.success('Agent direct login link copied to clipboard!');
+        if (typeof window.showToast === 'function') {
+            window.showToast('Agent direct login link copied to clipboard!', 'success');
         }
 
         setTimeout(() => {

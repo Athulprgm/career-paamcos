@@ -616,6 +616,20 @@ class CareerPerformanceService
             if ($existingRequest) {
                 /** @var PromotionRequest $promotionRequest */
                 $promotionRequest = PromotionRequest::where('id', $existingRequest->id)->lockForUpdate()->firstOrFail();
+
+                if (! $promotionRequest->canBePromoted()) {
+                    throw ValidationException::withMessages([
+                        'status' => "Invalid promotion state transition. Current status: '{$promotionRequest->status}'.",
+                    ]);
+                }
+
+                $expectedNext = $lockedAgent->careerLevel ? $lockedAgent->careerLevel->nextLevel() : CareerLevel::ordered()->first();
+                if ($expectedNext && (int) $newLevel->id !== (int) $expectedNext->id) {
+                    throw ValidationException::withMessages([
+                        'proposed_level' => "Promotions must be sequential. You cannot skip career ranks. Expected next rank: {$expectedNext->name}.",
+                    ]);
+                }
+
                 $promotionRequest->update([
                     'status' => PromotionRequest::STATUS_PROMOTED,
                     'reviewed_by' => $authorizerId,
@@ -718,57 +732,71 @@ class CareerPerformanceService
      */
     public function approveAndPromote(PromotionRequest $request, User $reviewer, ?string $reason = null): PromotionRequest
     {
-        // Rule 1: Agents cannot approve their own promotion!
-        if ($request->agent->user_id && (int) $request->agent->user_id === (int) $reviewer->id) {
-            throw ValidationException::withMessages([
-                'authorization' => 'Unauthorized action: Agents are strictly prohibited from approving their own promotion.',
-            ]);
-        }
+        $promotedRequest = DB::transaction(function () use ($request, $reviewer, $reason): PromotionRequest {
+            /** @var PromotionRequest $lockedRequest */
+            $lockedRequest = PromotionRequest::with(['agent.careerLevel', 'proposedLevel', 'rule'])
+                ->where('id', $request->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        // Rule 2: Verify rule-specific authorized approval role
-        $rule = $request->rule;
-        if ($rule && $rule->authorized_approval_role === PromotionRule::ROLE_SUPER_ADMIN && ! $reviewer->isSuperAdmin()) {
-            throw ValidationException::withMessages([
-                'authorization' => 'Unauthorized action: This promotion rule strictly requires Super Admin approval.',
-            ]);
-        }
+            /** @var Agent $lockedAgent */
+            $lockedAgent = Agent::with('careerLevel')
+                ->where('id', $lockedRequest->agent_id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        if (! $request->canBePromoted()) {
-            throw ValidationException::withMessages([
-                'status' => "Invalid promotion state transition. Current status: '{$request->status}'.",
-            ]);
-        }
+            // Rule 1: Agents cannot approve their own promotion!
+            if ($lockedAgent->user_id && (int) $lockedAgent->user_id === (int) $reviewer->id) {
+                throw ValidationException::withMessages([
+                    'authorization' => 'Unauthorized action: Agents are strictly prohibited from approving their own promotion.',
+                ]);
+            }
 
-        // Rule 3: Sequential promotion check (cannot skip ranks)
-        $expectedNext = $request->agent->careerLevel ? $request->agent->careerLevel->nextLevel() : CareerLevel::ordered()->first();
-        if ($expectedNext && (int) $request->proposed_level_id !== (int) $expectedNext->id) {
-            throw ValidationException::withMessages([
-                'proposed_level' => "Promotions must be sequential. You cannot skip career ranks. Expected next rank: {$expectedNext->name}.",
-            ]);
-        }
+            // Rule 2: Verify rule-specific authorized approval role
+            $rule = $lockedRequest->rule;
+            if ($rule && $rule->authorized_approval_role === PromotionRule::ROLE_SUPER_ADMIN && ! $reviewer->isSuperAdmin()) {
+                throw ValidationException::withMessages([
+                    'authorization' => 'Unauthorized action: This promotion rule strictly requires Super Admin approval.',
+                ]);
+            }
 
-        // Rule 4: Recheck eligibility at time of approval
-        $recheck = $this->checkEligibility($request->agent, $request->proposedLevel, $request->performance_period, $request->id);
-        if (! $recheck['is_eligible']) {
-            $reasonList = implode(', ', $recheck['reasons'] ?? ['Requirements no longer satisfied']);
-            throw ValidationException::withMessages([
-                'eligibility' => "Agent no longer satisfies the promotion eligibility requirements: {$reasonList}",
-            ]);
-        }
+            if (! $lockedRequest->canBePromoted()) {
+                throw ValidationException::withMessages([
+                    'status' => "Invalid promotion state transition. Current status: '{$lockedRequest->status}'.",
+                ]);
+            }
 
-        $promotedRequest = $this->executePromotionRecord(
-            agent: $request->agent,
-            newLevel: $request->proposedLevel,
-            rule: $request->rule,
-            eligibility: $recheck,
-            reviewer: $reviewer,
-            reason: $reason ?? "Promoted to {$request->proposedLevel->name} via request [{$request->request_number}].",
-            period: $request->performance_period,
-            existingRequest: $request
-        );
+            // Rule 3: Sequential promotion check (cannot skip ranks)
+            $expectedNext = $lockedAgent->careerLevel ? $lockedAgent->careerLevel->nextLevel() : CareerLevel::ordered()->first();
+            if ($expectedNext && (int) $lockedRequest->proposed_level_id !== (int) $expectedNext->id) {
+                throw ValidationException::withMessages([
+                    'proposed_level' => "Promotions must be sequential. You cannot skip career ranks. Expected next rank: {$expectedNext->name}.",
+                ]);
+            }
 
-        // When an agent advances, check upline parent agents
-        $parent = $request->agent->parentAgent;
+            // Rule 4: Recheck eligibility at time of approval
+            $recheck = $this->checkEligibility($lockedAgent, $lockedRequest->proposedLevel, $lockedRequest->performance_period, $lockedRequest->id);
+            if (! $recheck['is_eligible']) {
+                $reasonList = implode(', ', $recheck['reasons'] ?? ['Requirements no longer satisfied']);
+                throw ValidationException::withMessages([
+                    'eligibility' => "Agent no longer satisfies the promotion eligibility requirements: {$reasonList}",
+                ]);
+            }
+
+            return $this->executePromotionRecord(
+                agent: $lockedAgent,
+                newLevel: $lockedRequest->proposedLevel,
+                rule: $lockedRequest->rule,
+                eligibility: $recheck,
+                reviewer: $reviewer,
+                reason: $reason ?? "Promoted to {$lockedRequest->proposedLevel->name} via request [{$lockedRequest->request_number}].",
+                period: $lockedRequest->performance_period,
+                existingRequest: $lockedRequest
+            );
+        });
+
+        // When an agent advances, check upline parent agents after transaction commit
+        $parent = $promotedRequest->agent?->parentAgent;
         $visited = [];
         while ($parent && ! in_array($parent->id, $visited, true)) {
             $visited[] = $parent->id;
@@ -784,21 +812,24 @@ class CareerPerformanceService
      */
     public function rejectPromotion(PromotionRequest $request, string $reason, User $reviewer): PromotionRequest
     {
-        if ($request->agent->user_id && (int) $request->agent->user_id === (int) $reviewer->id) {
-            throw ValidationException::withMessages([
-                'authorization' => 'Unauthorized action: Agents cannot review their own promotion requests.',
-            ]);
-        }
-
-        if (! $request->canBeRejected()) {
-            throw ValidationException::withMessages([
-                'status' => "Only requests in PENDING_REVIEW can be rejected. Current status: '{$request->status}'.",
-            ]);
-        }
-
-        return DB::transaction(function () use ($request, $reviewer, $reason) {
+        return DB::transaction(function () use ($request, $reviewer, $reason): PromotionRequest {
             /** @var PromotionRequest $locked */
-            $locked = PromotionRequest::where('id', $request->id)->lockForUpdate()->firstOrFail();
+            $locked = PromotionRequest::with(['agent', 'rule'])
+                ->where('id', $request->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($locked->agent?->user_id && (int) $locked->agent->user_id === (int) $reviewer->id) {
+                throw ValidationException::withMessages([
+                    'authorization' => 'Unauthorized action: Agents cannot review their own promotion requests.',
+                ]);
+            }
+
+            if (! $locked->canBeRejected()) {
+                throw ValidationException::withMessages([
+                    'status' => "Only requests in PENDING_REVIEW can be rejected. Current status: '{$locked->status}'.",
+                ]);
+            }
 
             $locked->update([
                 'status' => PromotionRequest::STATUS_REJECTED,

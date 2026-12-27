@@ -40,7 +40,7 @@ class DashboardController extends Controller
         $totalDeposits = Deposit::count();
         $activeDeposits = Deposit::where('status', Deposit::STATUS_ACTIVE)->count();
         $pendingDepositsCount = Deposit::where('status', Deposit::STATUS_PENDING_APPROVAL)->count();
-        $totalDepositAmount = (float) Deposit::whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED])->sum('amount');
+        $totalDepositAmount = (float) Deposit::whereIn('status', DashboardAnalyticsService::PORTFOLIO_STATUSES)->sum('amount');
 
         $todayCollectionsCount = DepositCollection::whereDate('due_date', $today)->count();
         $todayCollectionsAmount = (float) DepositCollection::whereDate('due_date', $today)->sum('due_amount');
@@ -58,13 +58,10 @@ class DashboardController extends Controller
             'total_branches' => Branch::count(),
             'active_branches' => Branch::active()->count(),
             'branch_admins' => User::whereHas('roles', fn ($q) => $q->where('slug', 'admin'))
-                ->where(function ($q) {
-                    $q->whereDoesntHave('branch', function ($bq) {
-                        $bq->whereColumn('branches.email', 'users.email')
-                            ->orWhereRaw('LOWER(users.name) = LOWER(CONCAT(branches.name, " Admin"))');
-                    })
-                        ->where('users.email', 'not like', '%@branch.multicred.com');
+                ->whereDoesntHave('branch', function ($bq) {
+                    $bq->whereColumn('branches.email', 'users.email');
                 })
+                ->where('users.email', 'not like', '%@branch.multicred.com')
                 ->count(),
             'staff_positions' => StaffPosition::count(),
             'agent_ranks' => AgentRank::count(),
@@ -121,11 +118,13 @@ class DashboardController extends Controller
             ? round(($paidCount / $totalCollectionTracked) * 100, 1)
             : 100.0;
 
-        // ─── 4. Top Performing Field Agents ─────────────────────────────────────
-        $topAgents = Agent::normalAgents()->with(['branch:id,name,code', 'rank:id,name,level', 'user.roles'])
+        // ─── 4. Top Performing Field Agents (exclude Super Admin profile) ───────
+        $topAgents = Agent::normalAgents()
+            ->excludeSuperAdmin()
+            ->with(['branch:id,name,code', 'rank:id,name,level', 'user.roles'])
             ->withCount(['deposits', 'customers'])
             ->withSum(['deposits' => function ($q) {
-                $q->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED]);
+                $q->whereIn('status', DashboardAnalyticsService::PORTFOLIO_STATUSES);
             }], 'amount')
             ->orderByDesc('deposits_sum_amount')
             ->take(6)
@@ -155,7 +154,7 @@ class DashboardController extends Controller
         // ─── 6. Branch Network & Capital Leaderboard ────────────────────────────
         $branches = Branch::withCount(['staff', 'agents', 'customers', 'deposits'])
             ->withSum(['deposits' => function ($q) {
-                $q->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED]);
+                $q->whereIn('status', DashboardAnalyticsService::PORTFOLIO_STATUSES);
             }], 'amount')
             ->with(['admins' => function ($q) {
                 $q->select('id', 'name', 'email', 'branch_id')

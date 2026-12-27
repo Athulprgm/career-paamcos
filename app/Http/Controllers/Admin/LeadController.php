@@ -7,7 +7,6 @@ use App\Models\Agent;
 use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\Customer;
-use App\Models\Deposit;
 use App\Models\Lead;
 use App\Services\AgentNotificationService;
 use Illuminate\Http\RedirectResponse;
@@ -15,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class LeadController extends Controller
 {
@@ -27,6 +27,9 @@ class LeadController extends Controller
         $user = auth()->user();
         if ($user && $user->isSuperAdmin()) {
             return null;
+        }
+        if ($user && $user->isBranchAdmin() && ! $user->branch_id) {
+            abort(403, 'Access denied: No branch assigned to your account.');
         }
 
         return $user ? ($user->branch_id ?? $user->staffProfile?->branch_id ?? $user->agentProfile?->branch_id) : null;
@@ -163,6 +166,12 @@ class LeadController extends Controller
         ]);
 
         $oldStatus = $lead->status;
+        if ($lead->isConverted() && $validated['status'] !== Lead::STATUS_CONVERTED) {
+            throw ValidationException::withMessages([
+                'status' => 'Converted leads cannot be reverted to a non-converted status.',
+            ]);
+        }
+
         if ($validated['status'] === Lead::STATUS_CONVERTED && ! $lead->converted_at) {
             $validated['converted_at'] = now();
         }
@@ -203,21 +212,33 @@ class LeadController extends Controller
             abort(403, 'Unauthorized: You do not have permission to delete leads.');
         }
 
+        $this->authorizeBranchAccess($lead->branch_id);
+
         $leadName = $lead->name;
         $leadCode = $lead->lead_code ?? '#'.$lead->id;
 
-        DB::transaction(function () use ($lead, $leadName, $leadCode) {
-            Deposit::where('lead_id', $lead->id)->update(['lead_id' => null]);
+        $error = DB::transaction(function () use ($lead, $leadName, $leadCode): ?string {
+            $lockedLead = Lead::whereKey($lead->id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedLead->isConverted() || $lockedLead->converted_customer_id !== null || $lockedLead->deposits()->exists()) {
+                return "Lead '{$leadName}' cannot be deleted because it is converted or linked to customer/deposit records.";
+            }
 
             AuditLog::record(
                 event: 'lead_deleted',
                 description: "Deleted agent lead [{$leadName}] ({$leadCode}).",
-                auditable: $lead,
-                oldValues: $lead->toArray()
+                auditable: $lockedLead,
+                oldValues: $lockedLead->toArray()
             );
 
-            $lead->delete();
+            $lockedLead->delete();
+
+            return null;
         });
+
+        if ($error !== null) {
+            return redirect()->back()->with('error', $error);
+        }
 
         return redirect()->route('admin.leads.index')
             ->with('success', "Lead '{$leadName}' deleted successfully.");

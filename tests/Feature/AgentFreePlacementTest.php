@@ -26,8 +26,13 @@ class AgentFreePlacementTest extends TestCase
     {
         parent::setUp();
 
-        $this->superAdmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))->first()
-            ?? User::factory()->create();
+        $superAdminRole = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
+        $superAdmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))->first();
+        if (! $superAdmin) {
+            $superAdmin = User::factory()->create();
+            $superAdmin->roles()->syncWithoutDetaching([$superAdminRole->id]);
+        }
+        $this->superAdmin = $superAdmin;
 
         $this->branch1 = Branch::first() ?? Branch::create([
             'name' => 'Branch Central',

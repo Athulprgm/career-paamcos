@@ -29,6 +29,10 @@ class ShareController extends Controller
             return null;
         }
         if ($user && $user->isBranchAdmin()) {
+            if (! $user->branch_id) {
+                abort(403, 'Access denied: No branch assigned to your account.');
+            }
+
             return $user->branch_id;
         }
 
@@ -42,11 +46,7 @@ class ShareController extends Controller
             return;
         }
 
-        if ($branchId === null && $holderType === ShareAccount::HOLDER_AGENT) {
-            return;
-        }
-
-        if ((int) $branchId !== (int) $restricted) {
+        if ($branchId === null || (int) $branchId !== (int) $restricted) {
             abort(403, 'Unauthorized access: You are restricted to your assigned branch.');
         }
     }
@@ -78,17 +78,16 @@ class ShareController extends Controller
 
         $restrictedBranchId = $this->getRestrictedBranchId();
 
-        $query = ShareAccount::with(['agent:id,name,agent_id,member_code,phone,branch_id', 'customer:id,name,customer_number,mobile,branch_id', 'branch:id,name,code', 'introducedByAgent:id,name,agent_id'])
-            ->withCount('transactions');
+        $query = ShareAccount::with([
+            'agent:id,name,agent_id,member_code,phone,branch_id',
+            'customer:id,name,customer_number,mobile,branch_id',
+            'branch:id,name,code',
+            'introducedByAgent:id,name,agent_id',
+            'approvedTransactions:id,share_account_id,certificate_number,approved_at',
+        ])->withCount('transactions');
 
         if ($restrictedBranchId !== null) {
-            $query->where(function ($q) use ($restrictedBranchId): void {
-                $q->where('branch_id', $restrictedBranchId)
-                    ->orWhere(function ($sub): void {
-                        $sub->where('holder_type', ShareAccount::HOLDER_AGENT)
-                            ->whereNull('branch_id');
-                    });
-            });
+            $query->where('branch_id', $restrictedBranchId);
         } elseif ($request->filled('branch_id')) {
             $query->where('branch_id', (int) $request->input('branch_id'));
         }
@@ -109,21 +108,11 @@ class ShareController extends Controller
 
         // Summary KPIs scoped by branch
         $kpiAccountBase = ShareAccount::query()
-            ->when($restrictedBranchId !== null, function ($q) use ($restrictedBranchId): void {
-                $q->where(function ($sub) use ($restrictedBranchId): void {
-                    $sub->where('branch_id', $restrictedBranchId)
-                        ->orWhere(fn ($s) => $s->where('holder_type', ShareAccount::HOLDER_AGENT)->whereNull('branch_id'));
-                });
-            })
+            ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
             ->where('total_shares', '>', 0);
 
         $pendingTxBase = ShareTransaction::query()
-            ->when($restrictedBranchId !== null, function ($q) use ($restrictedBranchId): void {
-                $q->where(function ($sub) use ($restrictedBranchId): void {
-                    $sub->where('branch_id', $restrictedBranchId)
-                        ->orWhere(fn ($s) => $s->where('holder_type', ShareAccount::HOLDER_AGENT)->whereNull('branch_id'));
-                });
-            })
+            ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
             ->whereIn('status', [ShareTransaction::STATUS_PENDING_VERIFICATION, ShareTransaction::STATUS_VERIFIED]);
 
         $summary = [
@@ -163,10 +152,7 @@ class ShareController extends Controller
         ]);
 
         if ($restrictedBranchId !== null) {
-            $query->where(function ($q) use ($restrictedBranchId): void {
-                $q->where('branch_id', $restrictedBranchId)
-                    ->orWhere(fn ($sub) => $sub->where('holder_type', ShareAccount::HOLDER_AGENT)->whereNull('branch_id'));
-            });
+            $query->where('branch_id', $restrictedBranchId);
         } elseif ($request->filled('branch_id')) {
             $query->where('branch_id', (int) $request->input('branch_id'));
         }
@@ -198,12 +184,7 @@ class ShareController extends Controller
         $transactions = $query->orderByDesc('id')->paginate(15)->withQueryString();
 
         $statusQuery = ShareTransaction::query()
-            ->when($restrictedBranchId !== null, function ($q) use ($restrictedBranchId): void {
-                $q->where(function ($sub) use ($restrictedBranchId): void {
-                    $sub->where('branch_id', $restrictedBranchId)
-                        ->orWhere(fn ($s) => $s->where('holder_type', ShareAccount::HOLDER_AGENT)->whereNull('branch_id'));
-                });
-            });
+            ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId));
 
         $counts = [
             'pending_verification' => (clone $statusQuery)->where('status', ShareTransaction::STATUS_PENDING_VERIFICATION)->count(),
@@ -237,9 +218,7 @@ class ShareController extends Controller
             ])
             ->orderBy('name');
         if ($restrictedBranchId !== null) {
-            $agentQuery->where(function ($q) use ($restrictedBranchId): void {
-                $q->where('branch_id', $restrictedBranchId)->orWhereNull('branch_id');
-            });
+            $agentQuery->where('branch_id', $restrictedBranchId);
         }
         $agents = $agentQuery->get();
 
@@ -269,6 +248,7 @@ class ShareController extends Controller
         if ($request->filled('share_account_id')) {
             $preAccount = ShareAccount::find((int) $request->query('share_account_id'));
             if ($preAccount) {
+                $this->authorizeShareScope($preAccount->branch_id, $preAccount->holder_type);
                 $preselectedType = $preAccount->holder_type;
                 $preselectedId = $preAccount->holder_type === ShareAccount::HOLDER_AGENT
                     ? $preAccount->agent_id

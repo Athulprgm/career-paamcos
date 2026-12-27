@@ -154,8 +154,9 @@ class DownlineController extends BaseAgentApiController
 
         $profileImagePath = null;
         if ($request->hasFile('profile_image')) {
-            $profileImagePath = app(ProfileImageService::class)->upload(
+            $profileImagePath = app(ProfileImageService::class)->saveImage(
                 $request->file('profile_image'),
+                null,
                 'agents'
             );
         }

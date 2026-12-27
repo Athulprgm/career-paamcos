@@ -577,8 +577,8 @@ document.addEventListener('DOMContentLoaded', function() {
         donutEmpty: dark ? '#1E2C24' : '#E2E8E4',
         donutBorder: dark ? '#111A15' : '#FFFFFF',
         schemeColors: dark
-            ? ['#10B981', '#FB923C', '#34D399', '#6EE7B7', '#FBBF24']
-            : ['#14532D', '#C2410C', '#059669', '#15803D', '#D97706']
+            ? ['#10B981', '#FB923C', '#38BDF8', '#A78BFA', '#FBBF24']
+            : ['#14532D', '#C2410C', '#0284C7', '#7C3AED', '#D97706']
     });
 
     let currentRange = '12m';

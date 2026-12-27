@@ -8,8 +8,10 @@ use App\Models\DepositScheme;
 use App\Services\CollectionAssignmentService;
 use App\Services\CurrencyFormatter;
 use App\Services\DepositSchemeCollectionService;
+use App\Services\DepositSettlementService;
 use App\Services\PigmiCollectionService;
 use App\Services\SimplePdfGenerator;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -98,6 +100,33 @@ class DepositCollectionController extends BaseAgentApiController
     }
 
     /**
+     * Read-only settlement / premature closure preview for an authorized deposit account (Flutter integration).
+     */
+    public function settlementPreview(Request $request, int $depositId): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+        $this->ensurePigmiEnabled($agent);
+
+        $deposit = Deposit::with(['customer', 'scheme.schemeType', 'collections'])->findOrFail($depositId);
+
+        if (! $this->assignmentService->isAgentAuthorizedForDeposit($agent, $deposit)) {
+            return response()->json([
+                'message' => 'You are not authorized to access this deposit account.',
+            ], 403);
+        }
+
+        $closureDate = $request->filled('closure_date')
+            ? Carbon::parse((string) $request->input('closure_date'))
+            : Carbon::today();
+
+        return response()->json([
+            'deposit_id' => (int) $deposit->id,
+            'deposit_number' => (string) $deposit->deposit_number,
+            'preview' => app(DepositSettlementService::class)->previewSettlement($deposit, $closureDate),
+        ]);
+    }
+
+    /**
      * Submit a collection for an authorized deposit account.
      */
     public function collect(Request $request, int $depositId): JsonResponse
@@ -114,7 +143,8 @@ class DepositCollectionController extends BaseAgentApiController
         );
 
         $validated = $request->validate([
-            'amount' => ['required', 'numeric', 'min:1'],
+            'amount' => ['required', 'numeric', 'min:1', 'max:99999999'],
+            'penalty_amount' => ['nullable', 'numeric', 'min:0', 'max:9999999'],
             'payment_method' => ['required', 'string', 'in:CASH,UPI_QR,cash,upi_qr'],
             'utr_number' => ['nullable', 'string', 'max:100'],
             'collection_date' => ['nullable', 'date'],
@@ -228,13 +258,14 @@ class DepositCollectionController extends BaseAgentApiController
         }
 
         $isPending = $submission->isPending();
+        $receiptNo = $isPending
+            ? ($submission->collection_number.'-ACK')
+            : (trim((string) $submission->receipt_number) !== '' ? (string) $submission->receipt_number : ($submission->collection_number ?: 'deposit-receipt-'.$submission->id));
 
         return response()->json([
             'receipt_type' => $isPending ? 'PENDING_ACKNOWLEDGMENT' : 'VERIFIED_RECEIPT',
             'is_pending_acknowledgment' => $isPending,
-            'receipt_number' => $isPending
-                ? $submission->collection_number.'-ACK'
-                : (string) $submission->receipt_number,
+            'receipt_number' => $receiptNo,
             'collection_number' => (string) $submission->collection_number,
             'deposit_number' => (string) ($submission->deposit?->deposit_number ?? ''),
             'scheme_name' => (string) ($submission->scheme?->name ?? 'Deposit'),
@@ -261,7 +292,7 @@ class DepositCollectionController extends BaseAgentApiController
     /**
      * Download PDF receipt / acknowledgment for a deposit scheme collection.
      */
-    public function receiptPdf(int $id): Response
+    public function receiptPdf(int $id): Response|JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
         $this->ensurePigmiEnabled($agent);
@@ -271,9 +302,18 @@ class DepositCollectionController extends BaseAgentApiController
             ->where('id', $id)
             ->firstOrFail();
 
+        if ($submission->isRejected() || $submission->isReversed()) {
+            return response()->json([
+                'message' => 'Receipt is not available for rejected or reversed submissions.',
+            ], 403);
+        }
+
         $isPending = $submission->isPending();
         $title = $isPending ? 'DEPOSIT PAYMENT ACKNOWLEDGMENT (PENDING)' : 'OFFICIAL DEPOSIT COLLECTION RECEIPT';
-        $receiptNo = $isPending ? $submission->collection_number.'-ACK' : (string) $submission->receipt_number;
+        $receiptNo = $isPending
+            ? ($submission->collection_number.'-ACK')
+            : (trim((string) $submission->receipt_number) !== '' ? (string) $submission->receipt_number : ($submission->collection_number ?: 'deposit-receipt-'.$submission->id));
+        $safeFilename = preg_replace('/[^A-Za-z0-9._-]+/', '-', $receiptNo) ?: ('deposit-receipt-'.$submission->id);
 
         $rows = [
             ['Receipt / Ack No', $receiptNo],
@@ -301,7 +341,7 @@ class DepositCollectionController extends BaseAgentApiController
 
         return response($pdf, 200, [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'attachment; filename="'.$receiptNo.'.pdf"',
+            'Content-Disposition' => 'attachment; filename="'.$safeFilename.'.pdf"',
         ]);
     }
 }

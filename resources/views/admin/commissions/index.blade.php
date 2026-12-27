@@ -538,7 +538,7 @@
                 <span class="comm-kpi-dot dot-paid"></span>
                 <span>Settled & Paid</span>
             </span>
-            <span class="comm-kpi-icon-pill" style="color: #0284c7; background: #f0f9ff; border-color: #bae6fd;">
+            <span class="comm-kpi-icon-pill bg-info-subtle text-info border-info-subtle">
                 <i class="bi bi-check2-circle"></i>
             </span>
         </div>
@@ -914,8 +914,8 @@
                                     <div class="d-flex align-items-center gap-1 mb-1">
                                         <span class="badge pill-direct" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Sourcing Agent</span>
                                     </div>
-                                    <span class="fw-medium text-dark d-block text-truncate" style="max-width: 140px;">{{ $depositSourcingAgent->name ?? 'N/A' }}</span>
-                                    @if($depositSourcingAgent && $depositSourcingAgent->member_code)
+                                    <span class="fw-medium text-dark d-block text-truncate" style="max-width: 140px;">{{ $depositSourcingAgent?->name ?? 'N/A' }}</span>
+                                    @if($depositSourcingAgent?->member_code)
                                         <span class="text-muted font-monospace d-block" style="font-size: 0.7rem;">{{ $depositSourcingAgent->member_code }}</span>
                                     @endif
                                 </div>
@@ -1050,12 +1050,12 @@
                                                 <span class="badge pill-override" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Override</span>
                                             @endif
                                         @endif
-                                        <span class="fw-medium text-dark small text-truncate" style="max-width: 110px;" title="{{ $commAgent->name ?? 'N/A' }}">
-                                            {{ $commAgent->name ?? 'N/A' }}
+                                        <span class="fw-medium text-dark small text-truncate" style="max-width: 110px;" title="{{ $commAgent?->name ?? 'N/A' }}">
+                                            {{ $commAgent?->name ?? 'N/A' }}
                                         </span>
                                     </div>
                                     <span class="text-muted font-monospace d-block" style="font-size: 0.68rem; padding-left: 2px;">
-                                        {{ $commAgent->member_code ?? '' }}
+                                        {{ $commAgent?->member_code ?? $comm->member_code ?? '' }}
                                         @if($comm->recipient_rank_level)
                                             &bull; R{{ $comm->recipient_rank_level }}
                                         @endif
@@ -1071,14 +1071,14 @@
                                     @endif
                                     @if($comm->sourceAgent && (int) $comm->source_agent_id !== (int) $comm->agent_id)
                                         <span class="text-muted d-block" style="font-size: 0.66rem; padding-left: 2px;">
-                                            From: {{ $comm->sourceAgent->name }}
+                                            From: {{ $comm->sourceAgent?->name ?? 'N/A' }}
                                         </span>
                                     @endif
                                 </div>
                             </td>
                             <td>
                                 <span class="text-muted small text-truncate d-block" style="max-width: 140px;">
-                                    {{ $comm->isGap() ? $comm->getOriginalRankDisplay() : ($comm->rule->name ?? 'Scheme Rate') }}
+                                    {{ $comm->isGap() ? $comm->getOriginalRankDisplay() : ($comm->rule?->name ?? 'Scheme Rate') }}
                                 </span>
                                 @if($comm->lead_id || $deposit?->lead_id)
                                     <span class="text-muted d-block" style="font-size: 0.66rem;">Lead #{{ $comm->lead_id ?? $deposit?->lead_id }}</span>
@@ -1174,14 +1174,14 @@
                                         @elseif(!$firstComm->isGap())
                                             <span class="badge pill-override" style="font-size: 0.62rem; border-radius: 4px; padding: 1px 5px;">Override</span>
                                         @endif
-                                        <span class="fw-medium text-dark d-block text-truncate" style="max-width: 110px;" title="{{ $singleAgent->name ?? 'N/A' }}">
-                                            {{ $singleAgent->name ?? 'N/A' }}
+                                        <span class="fw-medium text-dark d-block text-truncate" style="max-width: 110px;" title="{{ $singleAgent?->name ?? 'N/A' }}">
+                                            {{ $singleAgent?->name ?? 'N/A' }}
                                         </span>
                                     </div>
                                     @if($firstComm->isGap())
                                         <span class="text-warning-emphasis d-block" style="font-size: 0.67rem;">Missing: {{ $firstComm->getMissingRanksSummary() }}</span>
                                     @endif
-                                    @if($singleAgent && $singleAgent->member_code)
+                                    @if($singleAgent?->member_code)
                                         <span class="text-muted font-monospace d-block" style="font-size: 0.7rem;">{{ $singleAgent->member_code }}</span>
                                     @endif
                                 </div>
@@ -1246,10 +1246,10 @@
                                 <span class="text-muted small">{{ $firstComm->created_at->format('d M Y, h:i A') }}</span>
                             </td>
                             <td>
-                                <span class="fw-medium text-dark small text-truncate d-block" style="max-width: 130px;">{{ $customer->name ?? 'N/A' }}</span>
+                                <span class="fw-medium text-dark small text-truncate d-block" style="max-width: 130px;">{{ $customer?->name ?? 'N/A' }}</span>
                             </td>
                             <td>
-                                <span class="fw-medium text-dark small text-truncate d-block" style="max-width: 130px;">{{ $agent->name ?? 'N/A' }}</span>
+                                <span class="fw-medium text-dark small text-truncate d-block" style="max-width: 130px;">{{ $agent?->name ?? 'N/A' }}</span>
                             </td>
                             <td>
                                 <span class="text-muted small">

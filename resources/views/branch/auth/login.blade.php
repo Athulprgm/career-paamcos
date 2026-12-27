@@ -419,6 +419,35 @@
             border-width: 0;
         }
 
+        .branch-footer {
+            position: relative;
+            z-index: 2;
+            padding: 18px 24px 28px;
+            text-align: center;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .branch-footer nav {
+            margin-top: 6px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+        }
+
+        .branch-footer a {
+            color: var(--muted);
+            font-weight: 500;
+            text-decoration: none;
+        }
+
+        .branch-footer a:hover {
+            color: var(--accent);
+            text-decoration: underline;
+        }
+
         @media (max-width: 520px) {
             header {
                 padding: 16px 20px;
@@ -545,6 +574,15 @@
             </button>
         </form>
     </main>
+
+    <footer class="branch-footer">
+        <p>&copy; {{ date('Y') }} {{ $resolvedShortName }}</p>
+        <nav aria-label="Privacy policies">
+            <a href="{{ route('privacy-policy.software') }}">Software Privacy Policy</a>
+            <span aria-hidden="true">&bull;</span>
+            <a href="{{ route('privacy-policy.app') }}">App Privacy Policy</a>
+        </nav>
+    </footer>
 
     <!-- Interactive Script Layer -->
     <script>

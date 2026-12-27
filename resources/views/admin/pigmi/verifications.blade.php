@@ -433,6 +433,9 @@
                                         <i class="bi bi-x-circle"></i> Reject
                                     </button>
                                 @elseif($sub->isVerified() && (auth()->user()?->isSuperAdmin() || auth()->user()?->isAdmin()))
+                                    <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#depEmailModal{{ $sub->id }}">
+                                        <i class="bi bi-envelope"></i> Email
+                                    </button>
                                     <form method="POST" action="{{ route('admin.pigmi.deposit-submissions.reverse', $sub) }}" class="d-inline">
                                         @csrf
                                         <input type="hidden" name="reversal_reason" value="Authorized reversal by admin">
@@ -481,6 +484,35 @@
                     <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Close</button>
                 </div>
             </div>
+        </div>
+    </div>
+    @endif
+
+    @if($sub->isVerified())
+    <div class="modal fade" id="depEmailModal{{ $sub->id }}" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <form method="POST" action="{{ route('admin.pigmi.deposit-submissions.send-email', $sub) }}" class="modal-content">
+                @csrf
+                <div class="modal-header">
+                    <h5 class="modal-title">Email Deposit Receipt — {{ $sub->collection_number }}</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label">Customer Email Address <span class="text-danger">*</span></label>
+                        <input type="email" name="email" value="{{ $sub->customer?->email }}" class="form-control" required placeholder="customer@example.com">
+                        <div class="form-text">Sends official receipt {{ $sub->receipt_number ?: $sub->collection_number }} to the customer.</div>
+                    </div>
+                    <div class="mb-0">
+                        <label class="form-label">Optional Note</label>
+                        <textarea name="custom_message" rows="2" class="form-control" maxlength="1000" placeholder="Optional note..."></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary"><i class="bi bi-send me-1"></i> Send Receipt</button>
+                </div>
+            </form>
         </div>
     </div>
     @endif

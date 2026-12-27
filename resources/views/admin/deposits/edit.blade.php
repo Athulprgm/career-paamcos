@@ -133,6 +133,7 @@
                                             data-payout-frequency="{{ $sch->interest_payout_frequency ?? 'AT_MATURITY' }}"
                                             data-is-double="{{ $sch->isDouble() ? '1' : '0' }}"
                                             data-is-mrp="{{ $sch->isMrp() ? '1' : '0' }}"
+                                            data-mrp-method="{{ $sch->mrpConfiguration?->calculation_method ?? 'STANDARD' }}"
                                             data-is-ksp="{{ $schIsKsp ? '1' : '0' }}"
                                             data-ksp-config="{{ json_encode($schKspConfig) }}"
                                             data-tenure-rates="{{ json_encode($sch->activeInterestRates->map(function($r) {
@@ -175,6 +176,7 @@
                         <div class="col-md-3 d-flex flex-column justify-content-center">
                             <label class="form-label fw-semibold d-none d-md-block">&nbsp;</label>
                             <div class="form-check form-switch pt-1">
+                                <input type="hidden" name="is_senior_citizen" value="0">
                                 <input class="form-check-input" type="checkbox" name="is_senior_citizen" value="1" id="is_senior_citizen"
                                        {{ old('is_senior_citizen', $deposit->is_senior_citizen) ? 'checked' : '' }} onchange="calculateMaturityPreview()">
                                 <label class="form-check-label fw-semibold text-dark" for="is_senior_citizen">
@@ -299,14 +301,14 @@
                                    value="{{ old('payment_reference', $deposit->payment_reference) }}">
                         </div>
 
-                        <div class="col-md-6">
+                        <div class="col-md-5">
                             <label for="nominee_name" class="form-label fw-semibold">Nominee Full Name</label>
                             <input type="text" name="nominee_name" id="nominee_name" class="form-control"
                                    placeholder="Full name of registered nominee"
                                    value="{{ old('nominee_name', $deposit->nominee_name) }}">
                         </div>
 
-                        <div class="col-md-3">
+                        <div class="col-md-4">
                             <label for="nominee_relation" class="form-label fw-semibold">Relationship with Depositor</label>
                             <input type="text" name="nominee_relation" id="nominee_relation" class="form-control"
                                    placeholder="e.g. Spouse, Son, Mother"
@@ -314,10 +316,74 @@
                         </div>
 
                         <div class="col-md-3">
+                            <label for="nominee_gender" class="form-label fw-semibold">Nominee Gender</label>
+                            @php $currentNomineeGender = strtoupper((string) old('nominee_gender', $deposit->nominee_gender ?? '')); @endphp
+                            <select name="nominee_gender" id="nominee_gender" class="form-select @error('nominee_gender') is-invalid @enderror">
+                                <option value="">Not Specified</option>
+                                @foreach(\App\Services\NomineeKycSanitizer::GENDER_OPTIONS as $gCode => $gLabel)
+                                    <option value="{{ $gCode }}" {{ $currentNomineeGender === $gCode ? 'selected' : '' }}>{{ $gLabel }}</option>
+                                @endforeach
+                            </select>
+                            @error('nominee_gender')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                        </div>
+
+                        <div class="col-md-4">
+                            <label for="nominee_dob" class="form-label fw-semibold">Nominee Date of Birth</label>
+                            <input type="date" name="nominee_dob" id="nominee_dob"
+                                   max="{{ now()->toDateString() }}"
+                                   class="form-control @error('nominee_dob') is-invalid @enderror"
+                                   value="{{ old('nominee_dob', $deposit->nominee_dob?->format('Y-m-d')) }}">
+                            <small class="text-muted d-block mt-1">Leave blank if not provided; legacy placeholder dates are ignored.</small>
+                            @error('nominee_dob')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                        </div>
+
+                        <div class="col-md-4">
+                            <label for="nominee_age" class="form-label fw-semibold">Nominee Age (Years)</label>
+                            <input type="number" min="0" max="120" name="nominee_age" id="nominee_age"
+                                   class="form-control @error('nominee_age') is-invalid @enderror"
+                                   placeholder="Auto-calculated from DOB"
+                                   value="{{ old('nominee_age', $deposit->effective_nominee_age) }}">
+                            @error('nominee_age')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                        </div>
+
+                        <div class="col-md-4">
                             <label for="nominee_phone" class="form-label fw-semibold">Nominee Contact Mobile</label>
                             <input type="text" name="nominee_phone" id="nominee_phone" class="form-control"
                                    placeholder="10-digit mobile number"
                                    value="{{ old('nominee_phone', $deposit->nominee_phone) }}">
+                        </div>
+
+                        @php
+                            $editKyc = $deposit->customer?->kyc;
+                            $editKycType = old('kyc_id_type', $editKyc?->id_type ?? '');
+                            $editKycExpiry = old('kyc_id_expiry_date', $editKyc?->id_expiry_date?->format('Y-m-d') ?? '');
+                        @endphp
+                        <div class="col-12 mt-2">
+                            <h6 class="fw-bold mb-2 pb-1 border-bottom">Customer KYC Identity Particulars</h6>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label for="kyc_id_type" class="form-label fw-semibold">KYC ID Document Type</label>
+                            <select name="kyc_id_type" id="kyc_id_type" class="form-select" onchange="syncEditKycExpiry()">
+                                <option value="">— Keep Existing / None —</option>
+                                @foreach(['Aadhaar Card' => 'Aadhaar Card', 'PAN Card' => 'PAN Card', 'Passport' => 'Passport', 'Driving License' => 'Driving License', 'Voter ID' => 'Voter ID'] as $kVal => $kLabel)
+                                    <option value="{{ $kVal }}" {{ strcasecmp((string) $editKycType, $kVal) === 0 || (strtoupper((string) $editKycType) === 'AADHAAR' && $kVal === 'Aadhaar Card') ? 'selected' : '' }}>{{ $kLabel }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label for="kyc_id_number" class="form-label fw-semibold">KYC Document Number</label>
+                            <input type="text" name="kyc_id_number" id="kyc_id_number" class="form-control font-monospace text-uppercase"
+                                   placeholder="e.g. 12-digit Aadhaar / PAN"
+                                   value="{{ old('kyc_id_number', $editKyc?->id_number) }}">
+                        </div>
+
+                        <div class="col-md-4">
+                            <label for="kyc_id_expiry_date" class="form-label fw-semibold">ID Expiry Date</label>
+                            <input type="date" name="kyc_id_expiry_date" id="kyc_id_expiry_date" class="form-control"
+                                   value="{{ $editKycExpiry }}">
+                            <small id="edit_kyc_expiry_hint" class="text-muted d-block mt-1">Not applicable for Aadhaar cards (Aadhaar does not expire).</small>
                         </div>
 
                         <div class="col-12">
@@ -644,7 +710,9 @@ function calculateMaturityPreview() {
             const eYr = parseInt(kspConfig.return_end_year, 10) || (10 + tenure);
             pTenure.innerText = `${tenure} ${tenure === 1 ? 'Year' : 'Years'} Deposit | Return Yr ${sYr === eYr ? sYr : sYr + '–' + eYr}`;
         } else {
-            pTenure.innerText = `${tenure} ${unit.toLowerCase()}`;
+            const unitSingularMap = { YEAR: 'year', YEARS: 'year', MONTH: 'month', MONTHS: 'month', WEEK: 'week', WEEKS: 'week', DAY: 'day', DAYS: 'day' };
+            const singular = unitSingularMap[unit] || unit.toLowerCase();
+            pTenure.innerText = `${tenure} ${tenure === 1 ? singular : singular + 's'}`;
         }
     }
 
@@ -655,6 +723,8 @@ function calculateMaturityPreview() {
 
     if (unit === 'DAYS') {
         maturityDate.setDate(maturityDate.getDate() + tenure);
+    } else if (unit === 'WEEKS') {
+        maturityDate.setDate(maturityDate.getDate() + (tenure * 7));
     } else if (unit === 'YEARS') {
         maturityDate.setFullYear(maturityDate.getFullYear() + tenure);
     } else {
@@ -696,9 +766,11 @@ function calculateMaturityPreview() {
         if (pRoundedMaturity) pRoundedMaturity.innerText = `Annual Return: ₹${scaledReturn.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/yr | Total Deposit: ₹${totalDeposited.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         if (pInterestGain) pInterestGain.innerText = `Net Gain: ₹${netGain.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     } else if (type === 'RD' || type === 'RECURRING' || ((collFreq === 'MONTHLY' || collFreq === 'WEEKLY') && type !== 'MIS')) {
-        const numMonths = unit === 'YEARS' ? (tenure * 12) : (unit === 'DAYS' ? Math.max(1, Math.round(tenure / 30.4167)) : (unit === 'WEEKS' ? Math.max(1, Math.round((tenure * 7) / 30.4167)) : tenure));
-        const n = Math.max(1, numMonths);
-        const rdBreakdown = calculateRdHalfYearlyCompound(amount, n, effectiveRate);
+        const isWeeklyRd = collFreq === 'WEEKLY';
+        const n = isWeeklyRd
+            ? Math.max(1, unit === 'WEEKS' ? tenure : (unit === 'YEARS' ? (tenure * 52) : (unit === 'DAYS' ? Math.round(tenure / 7) : Math.round((tenure * 365) / 84))))
+            : Math.max(1, unit === 'YEARS' ? (tenure * 12) : (unit === 'DAYS' ? Math.round(tenure / 30.4167) : (unit === 'WEEKS' ? Math.round((tenure * 7) / 30.4167) : tenure)));
+        const rdBreakdown = calculateRdHalfYearlyCompound(amount, n, effectiveRate, isWeeklyRd ? 26 : 6);
         const totalPrincipal = rdBreakdown.total_principal;
         const rdMaturity = rdBreakdown.maturity_value;
         const rdInterest = rdBreakdown.total_interest;
@@ -712,9 +784,10 @@ function calculateMaturityPreview() {
         if (pRoundedMaturity) pRoundedMaturity.innerText = 'Rounded: ₹' + Math.round(rdMaturity).toLocaleString('en-IN');
         if (pInterestGain) pInterestGain.innerText = 'Est. Interest: ₹' + rdInterest.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     } else if (type === 'DD' || type === 'DAILY' || collFreq === 'DAILY') {
-        const days = Math.max(1, unit === 'YEARS' ? (tenure * 365) : (unit === 'MONTHS' ? (tenure * 30) : (unit === 'WEEKS' ? (tenure * 7) : tenure)));
+        const days = Math.max(1, unit === 'YEARS' ? (tenure * 365) : (unit === 'MONTHS' ? Math.round(tenure * (365 / 12)) : (unit === 'WEEKS' ? (tenure * 7) : tenure)));
         const totalPrincipal = amount * days;
-        const interest = effectiveRate > 0 ? totalPrincipal * (effectiveRate / 100) * (days / 365) : 0;
+        const averageDays = (days + 1) / 2;
+        const interest = effectiveRate > 0 ? totalPrincipal * (effectiveRate / 100) * (averageDays / 365) : 0;
         const ddMaturity = Math.round((totalPrincipal + interest) * 100) / 100;
         const ddInterest = Math.round((ddMaturity - totalPrincipal) * 100) / 100;
 
@@ -756,8 +829,28 @@ function calculateMaturityPreview() {
             if (isDouble) {
                 pRoundedMaturity.innerText = 'Doubled Payout: ₹' + roundedMaturity.toLocaleString('en-IN');
             } else if (isPeriodic && effectiveRate > 0) {
-                const monthlyReturn = Math.round((amount * (effectiveRate / 100)) / 12 * 100) / 100;
-                pRoundedMaturity.innerText = 'Monthly Interest Return: ₹' + monthlyReturn.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '/mo';
+                const mrpMethod = (schOpt.getAttribute('data-mrp-method') || 'STANDARD').toUpperCase();
+                let label = 'Monthly Interest Return';
+                let suffix = '/mo';
+                let payout = Math.round((amount * effectiveRate) / 1200 * 100) / 100;
+                if (payoutFreq === 'QUARTERLY') {
+                    label = 'Quarterly Interest Return';
+                    suffix = '/qtr';
+                    payout = Math.round((amount * effectiveRate) / 400 * 100) / 100;
+                } else if (payoutFreq === 'HALF_YEARLY') {
+                    label = 'Half-Yearly Interest Return';
+                    suffix = '/half-yr';
+                    payout = Math.round((amount * effectiveRate) / 200 * 100) / 100;
+                } else if (payoutFreq === 'ANNUALLY') {
+                    label = 'Annual Interest Return';
+                    suffix = '/yr';
+                    payout = Math.round((amount * effectiveRate) / 100 * 100) / 100;
+                } else if (mrpMethod === 'BROCHURE_FLAT_10') {
+                    payout = Math.floor(((amount * effectiveRate) / 1200) / 10) * 10;
+                } else if (mrpMethod === 'ROUND_INTEGER') {
+                    payout = Math.round((amount * effectiveRate) / 1200);
+                }
+                pRoundedMaturity.innerText = label + ': ₹' + payout.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + suffix;
             } else {
                 pRoundedMaturity.innerText = 'Rounded: ₹' + roundedMaturity.toLocaleString('en-IN');
             }
@@ -768,7 +861,7 @@ function calculateMaturityPreview() {
     if (infoBox) infoBox.style.display = 'block';
 }
 
-function calculateRdHalfYearlyCompound(P, n, r) {
+function calculateRdHalfYearlyCompound(P, n, r, periodsPerHalfYear = 6) {
     if (P <= 0 || n <= 0) {
         return {
             half_yearly_rate: 0,
@@ -778,12 +871,13 @@ function calculateRdHalfYearlyCompound(P, n, r) {
         };
     }
 
+    const divisor = periodsPerHalfYear > 0 ? periodsPerHalfYear : 6;
     const halfYearlyRate = r > 0 ? (r / 200) : 0;
     const totalPrincipal = Math.round(P * n * 100) / 100;
     let rawMaturity = 0;
 
     for (let m = 1; m <= n; m++) {
-        rawMaturity += halfYearlyRate > 0 ? P * Math.pow(1 + halfYearlyRate, m / 6) : P;
+        rawMaturity += halfYearlyRate > 0 ? P * Math.pow(1 + halfYearlyRate, m / divisor) : P;
     }
 
     const maturityValue = halfYearlyRate > 0 ? Math.round((Math.round(rawMaturity / 5) * 5) * 100) / 100 : totalPrincipal;
@@ -796,5 +890,27 @@ function calculateRdHalfYearlyCompound(P, n, r) {
         maturity_value: maturityValue,
     };
 }
+
+function syncEditKycExpiry() {
+    const idTypeEl = document.getElementById('kyc_id_type');
+    const expiryEl = document.getElementById('kyc_id_expiry_date');
+    const hintEl = document.getElementById('edit_kyc_expiry_hint');
+    if (!idTypeEl || !expiryEl) return;
+
+    const val = String(idTypeEl.value || '').toUpperCase();
+    const isAadhaar = val.includes('AADHAAR') || val.includes('AADHAR') || val === 'UID';
+    if (isAadhaar) {
+        expiryEl.value = '';
+        expiryEl.disabled = true;
+        if (hintEl) hintEl.textContent = 'Not Applicable (Aadhaar Does Not Expire).';
+    } else {
+        expiryEl.disabled = false;
+        if (hintEl) hintEl.textContent = 'Applicable only for expiring IDs such as Passport or Driving License.';
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    syncEditKycExpiry();
+});
 </script>
 @endpush

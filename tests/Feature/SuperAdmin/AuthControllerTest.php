@@ -39,8 +39,8 @@ class AuthControllerTest extends TestCase
         $response->assertSee('Pristine Agro &amp; Allied Multi State Co-operative Society Ltd.', false);
         $response->assertSee('PAAMCO');
         $response->assertSee('MSCS/CR/1725/2026');
-        $response->assertSee('Welcome Back!');
-        $response->assertSee('Login Now');
+        $response->assertSee('Super Admin Sign In');
+        $response->assertSee('Sign In as Super Admin');
         $response->assertSee('auth-right-panel', false);
         $response->assertSee('--auth-panel-bg: #090F0C;', false);
         $response->assertDontSee('Login with Google');

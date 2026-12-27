@@ -318,8 +318,8 @@ class DepositAndCommissionAuditFixesTest extends TestCase
             ]);
         $invalidUpdate->assertSessionHasErrors('tenure');
 
-        // 4. Edit accepts configured tier (24 MONTHS @ 8.50%) and updates due collection agent
-        $validUpdate = $this->actingAs($this->superAdmin)
+        // 4. Edit accepts configured tier (24 MONTHS @ 8.50%) on editable PENDING_APPROVAL deposit and blocks ACTIVE deposit edit (BUG-0068)
+        $blockedActive = $this->actingAs($this->superAdmin)
             ->put(route('admin.deposits.update', $dep1), [
                 'deposit_scheme_id' => $scheme->id,
                 'amount' => 15000.00,
@@ -328,10 +328,21 @@ class DepositAndCommissionAuditFixesTest extends TestCase
                 'start_date' => now()->toDateString(),
                 'agent_id' => $this->agentTwo->id,
             ]);
+        $blockedActive->assertSessionHas('error');
+
+        $validUpdate = $this->actingAs($this->superAdmin)
+            ->put(route('admin.deposits.update', $dep2), [
+                'deposit_scheme_id' => $scheme->id,
+                'amount' => 15000.00,
+                'tenure' => 24,
+                'tenure_unit' => 'MONTHS',
+                'start_date' => now()->toDateString(),
+                'agent_id' => $this->agentTwo->id,
+            ]);
         $validUpdate->assertSessionHasNoErrors();
-        $dep1->refresh();
-        $this->assertEquals(8.50, (float) $dep1->interest_rate);
-        $this->assertEquals($this->agentTwo->id, $dep1->collections()->first()->agent_id);
+        $dep2->refresh();
+        $this->assertEquals(8.50, (float) $dep2->interest_rate);
+        $this->assertEquals($this->agentTwo->id, $dep2->agent_id);
     }
 
     public function test_commissions_index_and_overview_exclude_rejected_from_period_kpis_and_keep_spot_regular_cards(): void

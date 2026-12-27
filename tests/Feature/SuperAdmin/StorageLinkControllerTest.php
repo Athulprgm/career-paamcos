@@ -89,8 +89,18 @@ class StorageLinkControllerTest extends TestCase
         $superAdmin = $this->createUserWithRole('super_admin');
         File::put($this->tempTargetPath.DIRECTORY_SEPARATOR.'probe.txt', 'ok');
 
-        $response = $this->actingAs($superAdmin)->get(route('superadmin.storage-link'));
+        // BUG-0051: GET is strictly read-only
+        $getResponse = $this->actingAs($superAdmin)->get(route('superadmin.storage-link'));
+        $getResponse->assertOk();
+        $getResponse->assertViewIs('superadmin.storage-link');
+        $getResponse->assertSee('Action Needed', false);
+        $this->assertDatabaseMissing('audit_logs', [
+            'user_id' => $superAdmin->id,
+            'event' => 'storage_link_checked',
+        ]);
 
+        // POST applies the link and writes the audit log
+        $response = $this->actingAs($superAdmin)->post(route('superadmin.storage-link.apply'));
         $response->assertOk();
         $response->assertViewIs('superadmin.storage-link');
         $response->assertSee('Linked', false);
@@ -104,7 +114,7 @@ class StorageLinkControllerTest extends TestCase
     public function test_superadmin_receives_json_already_linked_status_when_link_already_exists(): void
     {
         $superAdmin = $this->createUserWithRole('super_admin');
-        $this->actingAs($superAdmin)->getJson(route('superadmin.storage-link'))
+        $this->actingAs($superAdmin)->postJson(route('superadmin.storage-link.apply'))
             ->assertOk()
             ->assertJsonPath('results.0.status', 'linked');
 
@@ -121,7 +131,11 @@ class StorageLinkControllerTest extends TestCase
         File::ensureDirectoryExists($this->tempLinkPath);
         File::put($this->tempLinkPath.DIRECTORY_SEPARATOR.'.gitignore', "*\n!.gitignore\n");
 
-        $response = $this->actingAs($superAdmin)->getJson(route('superadmin.storage-link'));
+        $getResponse = $this->actingAs($superAdmin)->getJson(route('superadmin.storage-link'));
+        $getResponse->assertOk();
+        $getResponse->assertJsonPath('results.0.status', 'empty_directory');
+
+        $response = $this->actingAs($superAdmin)->postJson(route('superadmin.storage-link.apply'));
 
         $response->assertOk();
         $response->assertJsonPath('results.0.status', 'linked');
@@ -159,7 +173,7 @@ class StorageLinkControllerTest extends TestCase
             ->andThrow(new RuntimeException('symlink() has been disabled for security reasons'));
         $this->app->instance('files', $mockFiles);
 
-        $response = $this->actingAs($superAdmin)->getJson(route('superadmin.storage-link'));
+        $response = $this->actingAs($superAdmin)->postJson(route('superadmin.storage-link.apply'));
 
         $response->assertOk();
         $response->assertJsonPath('success', true);

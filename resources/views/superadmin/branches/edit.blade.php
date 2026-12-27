@@ -111,10 +111,47 @@
                     <label class="form-label small fw-semibold text-muted">Portal Login URL</label>
                     <div class="input-group input-group-sm">
                         <input type="text" readonly class="form-control font-monospace" id="branchLoginUrlInput" value="{{ route('branch.login', ['code' => $branch->code]) }}">
-                        <button type="button" class="btn btn-outline-dark" onclick="navigator.clipboard.writeText('{{ route('branch.login', ['code' => $branch->code]) }}'); this.innerHTML='<i class=\'bi bi-check2\'></i> Copied!'; setTimeout(() => this.innerHTML='<i class=\'bi bi-clipboard\'></i> Copy', 2000);">
+                        <button type="button" class="btn btn-outline-dark" id="copyBranchEditUrlBtn" onclick="copyBranchEditPortalUrl(this)">
                             <i class="bi bi-clipboard"></i> Copy
                         </button>
                     </div>
+                    <script>
+                        function copyBranchEditPortalUrl(btn) {
+                            const input = document.getElementById('branchLoginUrlInput');
+                            if (!input) {
+                                return;
+                            }
+                            const value = input.value;
+                            const showSuccess = () => {
+                                btn.innerHTML = '<i class="bi bi-check2"></i> Copied!';
+                                setTimeout(() => { btn.innerHTML = '<i class="bi bi-clipboard"></i> Copy'; }, 2000);
+                            };
+                            const showFailure = () => {
+                                if (typeof window.showToast === 'function') {
+                                    window.showToast('Could not copy portal URL. Please copy it manually.', 'error');
+                                }
+                            };
+                            const fallbackCopy = () => {
+                                try {
+                                    input.focus();
+                                    input.select();
+                                    const ok = document.execCommand('copy');
+                                    if (ok) {
+                                        showSuccess();
+                                    } else {
+                                        showFailure();
+                                    }
+                                } catch (err) {
+                                    showFailure();
+                                }
+                            };
+                            if (navigator.clipboard && window.isSecureContext) {
+                                navigator.clipboard.writeText(value).then(showSuccess).catch(fallbackCopy);
+                            } else {
+                                fallbackCopy();
+                            }
+                        }
+                    </script>
                 </div>
                 <a href="{{ route('branch.login', ['code' => $branch->code]) }}" target="_blank" class="btn btn-dark btn-sm w-100 d-inline-flex align-items-center justify-content-center gap-1.5">
                     <i class="bi bi-box-arrow-up-right"></i> Open Branch Login Portal

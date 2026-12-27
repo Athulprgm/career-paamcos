@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class LeadController extends BaseAgentApiController
 {
@@ -149,6 +150,10 @@ class LeadController extends BaseAgentApiController
     {
         $agent = $this->getAuthenticatedAgent();
 
+        $branchRules = $agent->branch_id === null
+            ? ['required', 'integer', Rule::exists('branches', 'id')->where('is_active', true)]
+            : ['nullable', 'integer', Rule::exists('branches', 'id')->where('is_active', true)];
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'mobile' => ['required', 'string', 'max:20'],
@@ -156,12 +161,12 @@ class LeadController extends BaseAgentApiController
             'address' => ['nullable', 'string', 'max:500'],
             'city' => ['nullable', 'string', 'max:255'],
             'location' => ['nullable', 'string', 'max:500'],
-            'branch_id' => ['nullable', 'integer', 'exists:branches,id'],
+            'branch_id' => $branchRules,
             'interested_scheme_id' => ['nullable', 'integer', 'exists:deposit_schemes,id'],
             'expected_amount' => ['nullable', 'numeric', 'min:0'],
             'status' => ['nullable', 'string', Rule::in([
                 Lead::STATUS_NEW, Lead::STATUS_CONTACTED, Lead::STATUS_INTERESTED,
-                Lead::STATUS_CONVERTED, Lead::STATUS_NOT_INTERESTED, 'NOT_INTERESTED',
+                Lead::STATUS_NOT_INTERESTED, 'NOT_INTERESTED',
             ])],
             'follow_up_date' => ['nullable', 'date'],
             'notes' => ['nullable', 'string'],
@@ -174,7 +179,7 @@ class LeadController extends BaseAgentApiController
 
         $lead = new Lead;
         $lead->agent_id = $agent->id;
-        $lead->branch_id = $validated['branch_id'] ?? $agent->branch_id;
+        $lead->branch_id = ! empty($validated['branch_id']) ? (int) $validated['branch_id'] : (int) $agent->branch_id;
         $lead->name = $validated['name'];
         $lead->mobile = $validated['mobile'];
         $lead->email = $validated['email'] ?? null;
@@ -184,9 +189,6 @@ class LeadController extends BaseAgentApiController
         $lead->status = $status;
         $lead->follow_up_date = $validated['follow_up_date'] ?? null;
         $lead->notes = $validated['notes'] ?? null;
-        if ($status === Lead::STATUS_CONVERTED) {
-            $lead->converted_at = now();
-        }
         $lead->created_by = auth()->id();
         $lead->save();
 
@@ -251,6 +253,12 @@ class LeadController extends BaseAgentApiController
             $validated['status'] = Lead::STATUS_NOT_INTERESTED;
         }
 
+        if ($lead->isConverted() && isset($validated['status']) && $validated['status'] !== Lead::STATUS_CONVERTED) {
+            throw ValidationException::withMessages([
+                'status' => 'Converted leads cannot be reverted to a non-converted status.',
+            ]);
+        }
+
         if (
             array_key_exists('address', $validated)
             || array_key_exists('location', $validated)
@@ -310,6 +318,12 @@ class LeadController extends BaseAgentApiController
             $status = Lead::STATUS_NOT_INTERESTED;
         }
 
+        if ($lead->isConverted() && $status !== Lead::STATUS_CONVERTED) {
+            throw ValidationException::withMessages([
+                'status' => 'Converted leads cannot be reverted to a non-converted status.',
+            ]);
+        }
+
         $oldStatus = $lead->status;
         $lead->status = $status;
         if ($status === Lead::STATUS_CONVERTED && ! $lead->converted_at) {
@@ -354,9 +368,9 @@ class LeadController extends BaseAgentApiController
             ->where('agent_id', $agent->id)
             ->firstOrFail();
 
-        if ($lead->status === Lead::STATUS_CONVERTED || $lead->isConverted()) {
+        if ($lead->status === Lead::STATUS_CONVERTED || $lead->isConverted() || $lead->converted_customer_id !== null || $lead->deposits()->exists()) {
             return response()->json([
-                'message' => 'Converted leads cannot be deleted because they are linked to customer records.',
+                'message' => 'Converted leads cannot be deleted because they are linked to customer or deposit records.',
             ], 422);
         }
 

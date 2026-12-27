@@ -6,9 +6,13 @@ use App\Models\Agent;
 use App\Models\AgentProfileChangeRequest;
 use App\Models\CollectionPayment;
 use App\Models\Commission;
+use App\Models\CommissionClawback;
 use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
+use App\Models\DepositInstallmentPenalty;
+use App\Models\DepositSettlement;
+use App\Models\FinancialLedgerEntry;
 use App\Models\PigmiCollection;
 use App\Models\PigmiCustomerAccount;
 use App\Models\PromotionRequest;
@@ -18,6 +22,8 @@ use App\Models\ShareTransaction;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -117,6 +123,36 @@ class NumberingService
             'default_prefix' => 'PGRCPT',
             'default_digits' => 6,
         ],
+        'settlement' => [
+            'model' => DepositSettlement::class,
+            'columns' => ['settlement_number'],
+            'default_prefix' => 'STL',
+            'default_digits' => 6,
+        ],
+        'voucher' => [
+            'model' => DepositSettlement::class,
+            'columns' => ['voucher_number'],
+            'default_prefix' => 'VCH',
+            'default_digits' => 6,
+        ],
+        'ledger_entry' => [
+            'model' => FinancialLedgerEntry::class,
+            'columns' => ['entry_number'],
+            'default_prefix' => 'LED',
+            'default_digits' => 6,
+        ],
+        'clawback' => [
+            'model' => CommissionClawback::class,
+            'columns' => ['clawback_number'],
+            'default_prefix' => 'CLW',
+            'default_digits' => 6,
+        ],
+        'installment_penalty' => [
+            'model' => DepositInstallmentPenalty::class,
+            'columns' => ['penalty_number'],
+            'default_prefix' => 'PNL',
+            'default_digits' => 6,
+        ],
     ];
 
     /**
@@ -142,6 +178,11 @@ class NumberingService
             'pigmi_account' => 'Pigmi Customer Account Number',
             'pigmi_collection' => 'Pigmi Collection Submission Number',
             'pigmi_receipt' => 'Pigmi Verified Payment Receipt Number',
+            'settlement' => 'Deposit Settlement Number',
+            'voucher' => 'Official Pride Voucher Number',
+            'ledger_entry' => 'Accounting Sub-Ledger Entry Number',
+            'clawback' => 'Commission Clawback Reference Number',
+            'installment_penalty' => 'RD Installment Penalty Reference Number',
         ];
     }
 
@@ -163,14 +204,34 @@ class NumberingService
         $config = self::ENTITY_MAP[$type];
 
         return DB::transaction(function () use ($type, $config) {
-            // 1. Lock the sequence setting row for update
-            $nextSetting = Setting::where('key', "numbering.{$type}_next")->lockForUpdate()->first();
+            // 1. Ensure the sequence setting row exists race-safely, then lock it for update
+            $nextKey = "numbering.{$type}_next";
+            $nextSetting = Setting::where('key', $nextKey)->lockForUpdate()->first();
+            if (! $nextSetting) {
+                DB::table('settings')->insertOrIgnore([
+                    'key' => $nextKey,
+                    'value' => '1',
+                    'type' => 'integer',
+                    'group' => 'numbering',
+                    'description' => "Next sequence counter for {$type}",
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $nextSetting = Setting::where('key', $nextKey)->lockForUpdate()->first();
+            }
+
             $prefixSetting = Setting::where('key', "numbering.{$type}_prefix")->first();
             $digitsSetting = Setting::where('key', "numbering.{$type}_digits")->first();
 
             $prefix = strtoupper(trim((string) ($prefixSetting?->value ?? $config['default_prefix'])));
             $digits = max(3, min(12, (int) ($digitsSetting?->value ?? $config['default_digits'])));
             $currentSequence = max(1, (int) ($nextSetting?->value ?? 1));
+
+            // Advance past any directly inserted or legacy numbers sharing the same prefix
+            $maxExistingSeq = $this->findMaxSequenceForPrefix($config['model'], $config['columns'], $prefix);
+            if ($maxExistingSeq >= $currentSequence) {
+                $currentSequence = $maxExistingSeq + 1;
+            }
 
             // 2. Loop until finding an unused unique candidate in the target table
             $candidate = '';
@@ -180,8 +241,8 @@ class NumberingService
             while (! $found) {
                 $candidate = $prefix.str_pad((string) $sequence, $digits, '0', STR_PAD_LEFT);
 
-                // Check collision against database table
-                $exists = $this->candidateExistsInDatabase($config['model'], $config['columns'], $candidate);
+                // Check collision against database table with row lock
+                $exists = $this->candidateExistsInDatabase($config['model'], $config['columns'], $candidate, true, true);
 
                 if (! $exists) {
                     $found = true;
@@ -195,13 +256,19 @@ class NumberingService
             if ($nextSetting) {
                 $nextSetting->update(['value' => (string) $nextSequenceValue]);
             } else {
-                Setting::create([
-                    'key' => "numbering.{$type}_next",
-                    'value' => (string) $nextSequenceValue,
-                    'type' => 'integer',
-                    'group' => 'numbering',
-                    'description' => "Next sequence counter for {$type}",
-                ]);
+                try {
+                    Setting::create([
+                        'key' => $nextKey,
+                        'value' => (string) $nextSequenceValue,
+                        'type' => 'integer',
+                        'group' => 'numbering',
+                        'description' => "Next sequence counter for {$type}",
+                    ]);
+                } catch (QueryException) {
+                    Setting::where('key', $nextKey)
+                        ->lockForUpdate()
+                        ->update(['value' => (string) $nextSequenceValue]);
+                }
             }
 
             Setting::clearRuntimeCache();
@@ -263,25 +330,33 @@ class NumberingService
         $prefix = $this->buildAgentPrefix($name, $joiningDate);
         $startSeq = $isSuperAdmin ? 1 : 2;
 
-        return DB::transaction(function () use ($prefix, $startSeq) {
-            $seq = $startSeq;
-            $found = false;
-            $candidate = '';
+        $execute = function () use ($prefix, $startSeq): string {
+            return DB::transaction(function () use ($prefix, $startSeq): string {
+                $seq = $startSeq;
+                $found = false;
+                $candidate = '';
 
-            while (! $found) {
-                $candidate = $prefix.$seq;
-                $exists = $this->candidateExistsInDatabase(Agent::class, ['agent_id', 'member_code'], $candidate, false);
-                if (! $exists) {
-                    $found = true;
-                } else {
-                    $seq++;
+                while (! $found) {
+                    $candidate = $prefix.$seq;
+                    $exists = $this->candidateExistsInDatabase(Agent::class, ['agent_id', 'member_code'], $candidate, false);
+                    if (! $exists) {
+                        $found = true;
+                    } else {
+                        $seq++;
+                    }
                 }
-            }
 
-            Agent::releaseTrashedUniqueConflicts($candidate);
+                Agent::releaseTrashedUniqueConflicts($candidate);
 
-            return $candidate;
-        });
+                return $candidate;
+            });
+        };
+
+        try {
+            return Cache::lock("numbering:agent:{$prefix}", 5)->block(5, $execute);
+        } catch (\BadMethodCallException) {
+            return $execute();
+        }
     }
 
     /**
@@ -369,18 +444,68 @@ class NumberingService
     }
 
     /**
+     * Find the highest numeric suffix currently in use for a given prefix to guard against
+     * counter drift after manual inserts, imports, or partial rollbacks.
+     *
+     * @param  class-string  $modelClass
+     * @param  string[]  $columns
+     */
+    protected function findMaxSequenceForPrefix(string $modelClass, array $columns, string $prefix): int
+    {
+        $prefixLen = strlen($prefix);
+        $max = 0;
+
+        foreach ($columns as $col) {
+            $query = $modelClass::query();
+            if (in_array(SoftDeletes::class, class_uses_recursive($modelClass), true)) {
+                $query->withTrashed();
+            }
+
+            $values = $query->whereNotNull($col)
+                ->where($col, 'like', $prefix.'%')
+                ->lockForUpdate()
+                ->pluck($col);
+
+            foreach ($values as $value) {
+                $clean = strtoupper(trim((string) $value));
+                if (! str_starts_with($clean, $prefix)) {
+                    continue;
+                }
+                $suffix = substr($clean, $prefixLen);
+                if ($suffix !== '' && ctype_digit($suffix)) {
+                    $num = (int) $suffix;
+                    if ($num > $max) {
+                        $max = $num;
+                    }
+                }
+            }
+        }
+
+        return $max;
+    }
+
+    /**
      * Helper to check if candidate number exists in target model.
      *
      * @param  class-string  $modelClass
      * @param  string[]  $columns
      */
-    protected function candidateExistsInDatabase(string $modelClass, array $columns, string $candidate, bool $includeTrashed = true): bool
-    {
+    protected function candidateExistsInDatabase(
+        string $modelClass,
+        array $columns,
+        string $candidate,
+        bool $includeTrashed = true,
+        bool $lockForUpdate = false
+    ): bool {
         $query = $modelClass::query();
 
         // Include soft-deleted records if supported by model and requested
         if ($includeTrashed && in_array(SoftDeletes::class, class_uses_recursive($modelClass), true)) {
             $query->withTrashed();
+        }
+
+        if ($lockForUpdate) {
+            $query->lockForUpdate();
         }
 
         $query->where(function ($sub) use ($columns, $candidate) {

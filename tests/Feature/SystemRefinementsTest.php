@@ -24,14 +24,21 @@ class SystemRefinementsTest extends TestCase
     {
         parent::setUp();
 
+        $superAdminRole = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
         $this->superAdmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))->first();
+        if (! $this->superAdmin) {
+            $this->superAdmin = User::factory()->create([
+                'email' => 'sys_refine_sa_'.uniqid().'@multicred.test',
+            ]);
+            $this->superAdmin->roles()->syncWithoutDetaching([$superAdminRole->id]);
+        }
 
         $branch = Branch::first() ?? Branch::create([
             'name' => 'Main Branch',
             'code' => 'BR_SR_01',
             'is_active' => true,
         ]);
-        $adminRole = Role::where('slug', 'admin')->first();
+        $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Branch Admin', 'status' => 'active']);
 
         $this->branchAdmin = User::create([
             'name' => 'Branch Admin Refinement Tester',

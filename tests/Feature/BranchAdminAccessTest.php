@@ -713,10 +713,9 @@ class BranchAdminAccessTest extends TestCase
             'status' => 'active',
         ]);
 
-        $response->assertRedirect();
-        $this->assertDatabaseHas('agents', [
+        $response->assertForbidden();
+        $this->assertDatabaseMissing('agents', [
             'agent_id' => $agentId,
-            'branch_id' => null,
         ]);
     }
 
@@ -728,7 +727,7 @@ class BranchAdminAccessTest extends TestCase
 
         $response = $this->actingAs($user)->get(route('admin.agents.create'));
 
-        $response->assertRedirect(route('agent.agents.create'));
+        $response->assertForbidden();
     }
 
     public function test_branch_admin_can_access_staff_index_scoped_to_assigned_branch(): void

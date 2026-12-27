@@ -11,9 +11,17 @@
         </p>
     </div>
     <div class="d-flex gap-2 flex-wrap">
-        <a href="{{ route('superadmin.promotion-management.index', array_merge(request()->query(), ['recalculate_all' => 1])) }}" class="btn btn-outline-primary btn-sm">
-            <i class="bi bi-arrow-repeat me-1"></i>Recalculate All
-        </a>
+        <form method="POST" action="{{ route('superadmin.promotion-management.recalculate-all') }}" class="d-inline">
+            @csrf
+            @foreach(['branch_id', 'rank_id', 'status', 'eligible_only', 'search'] as $filterKey)
+                @if(request()->filled($filterKey))
+                    <input type="hidden" name="{{ $filterKey }}" value="{{ request()->query($filterKey) }}">
+                @endif
+            @endforeach
+            <button type="submit" class="btn btn-outline-primary btn-sm">
+                <i class="bi bi-arrow-repeat me-1"></i>Recalculate All
+            </button>
+        </form>
         <a href="{{ route('superadmin.promotion-management.export.csv', request()->query()) }}" class="btn btn-outline-success btn-sm">
             <i class="bi bi-filetype-csv me-1"></i>Export CSV
         </a>
@@ -92,10 +100,10 @@
                     <option value="max_rank" {{ request('status') === 'max_rank' ? 'selected' : '' }}>Max Rank</option>
                 </select>
             </div>
-            <div class="col-6 col-md-3 d-flex align-items-center justify-content-end gap-2">
-                <div class="form-check form-check-inline mb-0">
+            <div class="col-12 col-xl-auto ms-xl-auto d-flex flex-wrap align-items-center justify-content-end gap-2">
+                <div class="form-check mb-0 me-1">
                     <input class="form-check-input" type="checkbox" name="eligible_only" value="1" id="eligibleOnly" {{ request()->boolean('eligible_only') ? 'checked' : '' }}>
-                    <label class="form-check-label small" for="eligibleOnly">Eligible Only</label>
+                    <label class="form-check-label small text-nowrap" for="eligibleOnly">Eligible Only</label>
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">Filter</button>
                 <a href="{{ route('superadmin.promotion-management.index') }}" class="btn btn-outline-secondary btn-sm">Reset</a>

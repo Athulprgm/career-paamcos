@@ -154,11 +154,7 @@
 </div>
 
 @php
-    $pageAgentsWithPasswordIds = $agents->getCollection()
-        ->filter(fn (\App\Models\Agent $a): bool => $a->hasViewablePassword())
-        ->pluck('id')
-        ->values()
-        ->all();
+    $pageAgentsWithPasswordIds = $pageAgentsWithPasswordIds ?? [];
 @endphp
 
 <!-- Agent Passwords Table -->
@@ -191,19 +187,19 @@
             <table class="table table-hover mb-0 align-middle">
                 <thead>
                     <tr>
-                        <th style="width:48px;" class="ps-3">#</th>
-                        <th style="min-width:220px;">Agent</th>
-                        <th style="min-width:165px;">Type &amp; Branch</th>
-                        <th style="min-width:190px;">Login Email &amp; Mobile</th>
-                        <th style="min-width:105px;">Status</th>
-                        <th style="min-width:270px;">Password</th>
-                        <th style="min-width:170px;" class="text-end pe-3">Actions</th>
+                        <th style="width:36px;" class="ps-3">#</th>
+                        <th>Agent</th>
+                        <th>Type &amp; Branch</th>
+                        <th>Login Email &amp; Mobile</th>
+                        <th>Status</th>
+                        <th>Password</th>
+                        <th class="text-end pe-3">Actions</th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($agents as $agent)
                         @php
-                            $hasPassword = $agent->hasViewablePassword();
+                            $hasPassword = $passwordAvailability[$agent->id] ?? false;
                             $isPigmiOnly = $agent->isPigmiOnly();
                             $isPigmiEnabled = $agent->isPigmiEnabled();
                             $profileUrl = $isPigmiOnly
@@ -430,8 +426,8 @@
                 display.textContent = 'Not captured';
             }
         } catch (e) {
-            if (window.Toast && typeof window.Toast.error === 'function') {
-                window.Toast.error('Unable to retrieve agent password.');
+            if (typeof window.showToast === 'function') {
+                window.showToast('Unable to retrieve agent password.', 'error');
             }
         } finally {
             btn.disabled = false;
@@ -465,8 +461,8 @@
                 if (icon) icon.className = 'bi bi-clipboard';
             }, 1800);
         } catch (e) {
-            if (window.Toast && typeof window.Toast.error === 'function') {
-                window.Toast.error('Unable to copy password.');
+            if (typeof window.showToast === 'function') {
+                window.showToast('Unable to copy password.', 'error');
             }
         } finally {
             btn.disabled = false;
@@ -518,8 +514,8 @@
             if (icon) icon.className = 'bi bi-eye-slash';
             if (text) text.textContent = 'Hide All';
         } catch (e) {
-            if (window.Toast && typeof window.Toast.error === 'function') {
-                window.Toast.error('Unable to reveal passwords.');
+            if (typeof window.showToast === 'function') {
+                window.showToast('Unable to reveal passwords.', 'error');
             }
         } finally {
             btn.disabled = false;

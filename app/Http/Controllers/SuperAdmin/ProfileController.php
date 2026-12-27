@@ -3,14 +3,15 @@
 namespace App\Http\Controllers\SuperAdmin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Agent;
 use App\Models\AgentProfileChangeRequest;
-use App\Models\Branch;
 use App\Models\ShareAccount;
 use App\Models\ShareTransaction;
 use App\Services\ProfileImageService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 
 class ProfileController extends Controller
 {
@@ -18,10 +19,6 @@ class ProfileController extends Controller
     {
         $user = Auth::user();
         if ($user) {
-            // Free worker agents must have no branch assignment
-            if ($user->isAgent() && $user->branch_id !== null) {
-                $user->update(['branch_id' => null]);
-            }
             $user->loadMissing([
                 'roles',
                 'branch',
@@ -152,14 +149,20 @@ class ProfileController extends Controller
 
         $agent = $user->agentProfile;
 
+        $emailRules = ['nullable', 'email', 'max:255'];
+        if ($request->input('email_action') !== 'delete' && $request->filled('email')) {
+            $emailRules[] = Rule::unique('users', 'email')->ignore($user->id);
+            $emailRules[] = Agent::uniqueEmailValidationRule($agent->id);
+        }
+
         $validated = $request->validate([
             'name' => ['nullable', 'string', 'max:255'],
             'phone' => ['nullable', 'string', 'max:30'],
-            'email' => ['nullable', 'email', 'max:255'],
+            'email' => $emailRules,
             'email_action' => ['nullable', 'in:update,delete'],
             'place' => ['nullable', 'string', 'max:255'],
             'reason' => ['nullable', 'string', 'max:1000'],
-            'supporting_link' => ['nullable', 'string', 'max:1024'],
+            'supporting_link' => ['nullable', 'url:http,https', 'max:1024'],
             'is_urgent' => ['nullable'],
             'profile_image' => ['nullable', 'string'],
             'profile_image_file' => ['nullable', 'image', 'max:5120'],

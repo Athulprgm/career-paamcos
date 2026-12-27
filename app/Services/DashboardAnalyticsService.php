@@ -17,11 +17,11 @@ use Illuminate\Support\Collection;
 class DashboardAnalyticsService
 {
     /**
-     * Active/approved/matured deposit statuses treated as mobilized portfolio.
+     * Canonical active/approved/matured deposit statuses treated as portfolio AUM.
      *
      * @var array<int, string>
      */
-    private const PORTFOLIO_STATUSES = [
+    public const PORTFOLIO_STATUSES = [
         Deposit::STATUS_ACTIVE,
         Deposit::STATUS_APPROVED,
         Deposit::STATUS_MATURED,
@@ -73,25 +73,39 @@ class DashboardAnalyticsService
 
         $commissions = $this->scopeQuery(
             Commission::query()
-                ->select(['id', 'commission_amount', 'created_at'])
-                ->where('status', '!=', Commission::STATUS_REJECTED)
-                ->whereBetween('created_at', [$start, $end]),
+                ->select(['id', 'commission_amount', 'payment_date', 'created_at'])
+                ->where('status', Commission::STATUS_PAID)
+                ->where(function (Builder $q) use ($start, $end): void {
+                    $q->whereBetween('payment_date', [$start->toDateString(), $end->toDateString()])
+                        ->orWhere(function (Builder $sub) use ($start, $end): void {
+                            $sub->whereNull('payment_date')
+                                ->whereBetween('created_at', [$start, $end]);
+                        });
+                }),
             $branchId,
             $agentId
         )->get();
 
         $maturities = $this->scopeQuery(
             Deposit::query()
-                ->select(['id', 'amount', 'maturity_amount', 'maturity_date'])
-                ->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED])
-                ->whereBetween('maturity_date', [$start->toDateString(), $end->toDateString()]),
+                ->select(['id', 'status', 'amount', 'maturity_amount', 'maturity_date', 'closed_at'])
+                ->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED, Deposit::STATUS_CLOSED])
+                ->where(function (Builder $q) use ($start, $end): void {
+                    $q->whereBetween('maturity_date', [$start->toDateString(), $end->toDateString()])
+                        ->orWhere(function (Builder $sub) use ($start, $end): void {
+                            $sub->where('status', Deposit::STATUS_CLOSED)
+                                ->whereBetween('closed_at', [$start, $end]);
+                        });
+                }),
             $branchId,
             $agentId
         )->get();
 
         $depositBuckets = $deposits->groupBy(fn (Deposit $d): string => $d->created_at->format('Y-m'));
-        $commissionBuckets = $commissions->groupBy(fn (Commission $c): string => $c->created_at->format('Y-m'));
-        $maturityBuckets = $maturities->groupBy(fn (Deposit $d): string => Carbon::parse($d->maturity_date)->format('Y-m'));
+        $commissionBuckets = $commissions->groupBy(fn (Commission $c): string => Carbon::parse($c->payment_date ?? $c->created_at)->format('Y-m'));
+        $maturityBuckets = $maturities->groupBy(fn (Deposit $d): string => Carbon::parse(
+            ($d->status === Deposit::STATUS_CLOSED && $d->closed_at) ? $d->closed_at : $d->maturity_date
+        )->format('Y-m'));
 
         $series = [];
         for ($i = $months - 1; $i >= 0; $i--) {
@@ -290,7 +304,7 @@ class DashboardAnalyticsService
     {
         $activeStats = $this->scopeQuery(
             Deposit::query()
-                ->where('status', Deposit::STATUS_ACTIVE)
+                ->whereIn('status', self::PORTFOLIO_STATUSES)
                 ->selectRaw('
                     COALESCE(SUM(amount), 0) as active_aum,
                     COALESCE(SUM(COALESCE(maturity_amount, amount)), 0) as maturity_liability,
@@ -412,12 +426,25 @@ class DashboardAnalyticsService
             ->when($branchId !== null, fn (Builder $q) => $q->whereHas('agent', fn (Builder $aq) => $aq->where('branch_id', $branchId)))
             ->sum('total_deposit_target');
 
-        $activeVolume = (float) $this->scopeQuery(
+        $activeVolumeQuery = $this->scopeQuery(
             Deposit::query()->whereIn('status', self::PORTFOLIO_STATUSES),
             $branchId
-        )->sum('amount');
+        );
 
         if ($targetSum > 0) {
+            if ($fy && $fy->start_date && $fy->end_date) {
+                $fyStart = Carbon::parse($fy->start_date)->startOfDay();
+                $fyEnd = Carbon::parse($fy->end_date)->endOfDay();
+                $activeVolumeQuery->where(function (Builder $q) use ($fyStart, $fyEnd): void {
+                    $q->whereBetween('deposit_date', [$fyStart->toDateString(), $fyEnd->toDateString()])
+                        ->orWhere(function (Builder $sub) use ($fyStart, $fyEnd): void {
+                            $sub->whereNull('deposit_date')
+                                ->whereBetween('created_at', [$fyStart, $fyEnd]);
+                        });
+                });
+            }
+
+            $activeVolume = (float) $activeVolumeQuery->sum('amount');
             $pct = min(100.0, round(($activeVolume / $targetSum) * 100, 1));
 
             return [
@@ -429,6 +456,8 @@ class DashboardAnalyticsService
                 'caption' => $fy ? "Attainment against {$fy->name} assigned advisor targets." : 'Attainment against assigned advisor deposit targets.',
             ];
         }
+
+        $activeVolume = (float) $activeVolumeQuery->sum('amount');
 
         $pendingVolume = (float) $this->scopeQuery(
             Deposit::query()->where('status', Deposit::STATUS_PENDING_APPROVAL),

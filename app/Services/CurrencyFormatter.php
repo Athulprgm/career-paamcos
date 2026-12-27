@@ -99,6 +99,10 @@ class CurrencyFormatter
 
         $whole = (int) floor($floatAmount);
         $fraction = (int) round(($floatAmount - $whole) * 100);
+        if ($fraction >= 100) {
+            $whole += 1;
+            $fraction -= 100;
+        }
 
         $words = self::convertWholeNumberToWords($whole);
 
@@ -131,8 +135,9 @@ class CurrencyFormatter
         $isNegative = $num < 0;
         $num = abs($num);
 
-        $whole = (int) floor($num);
-        $fraction = round($num - $whole, $decimals);
+        $rounded = round($num, $decimals);
+        $whole = (int) floor($rounded);
+        $fraction = max(0.0, $rounded - $whole);
         $fractionStr = substr(number_format($fraction, $decimals), 1); // e.g. ".00"
 
         $wholeStr = (string) $whole;

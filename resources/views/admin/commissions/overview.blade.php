@@ -293,18 +293,18 @@
                         <td>
                             <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
                                 <span class="{{ $comm->getAllocationTypeBadgeClass() }}" style="font-size:0.64rem;">{{ $comm->isGap() ? 'GAP' : ($comm->is_override ? 'OVERRIDE' : 'DIRECT') }}</span>
-                                <span class="fw-semibold">{{ $comm->agent->name ?? 'N/A' }}</span>
+                                <span class="fw-semibold">{{ $comm->agent?->name ?? 'N/A' }}</span>
                             </div>
                             <div class="small text-muted">
-                                {{ $comm->agent->member_code ?? $comm->agent->agent_id }}
+                                {{ $comm->agent?->member_code ?? $comm->agent?->agent_id ?? $comm->member_code ?? '—' }}
                                 @if($comm->recipient_rank_level) &bull; Rank {{ $comm->recipient_rank_level }} @endif
                             </div>
                             @if($comm->sourceAgent && (int) $comm->source_agent_id !== (int) $comm->agent_id)
-                                <div class="small text-muted">From: {{ $comm->sourceAgent->name }}</div>
+                                <div class="small text-muted">From: {{ $comm->sourceAgent?->name ?? 'N/A' }}</div>
                             @endif
                         </td>
                         <td>
-                            <div class="fw-semibold">{{ $comm->customer->name ?? 'N/A' }}</div>
+                            <div class="fw-semibold">{{ $comm->customer?->name ?? 'N/A' }}</div>
                             <div class="small text-muted">
                                 @if($comm->deposit) Dep #{{ $comm->deposit->deposit_number }} @endif
                                 @if($comm->lead_id) &bull; Lead #{{ $comm->lead_id }} @endif
@@ -314,12 +314,12 @@
                             @endif
                         </td>
                         <td>
-                            <div class="fw-semibold">{{ $comm->rule->name ?? 'Standard Rule' }}</div>
-                            <div class="small text-muted">{{ $comm->rule->commission_type ?? 'PERCENTAGE' }}</div>
+                            <div class="fw-semibold">{{ $comm->rule?->name ?? 'Standard Rule' }}</div>
+                            <div class="small text-muted">{{ $comm->rule?->commission_type ?? 'PERCENTAGE' }}</div>
                         </td>
                         <td class="text-end fw-semibold">₹{{ number_format($comm->base_amount, 2) }}</td>
                         <td class="text-end">
-                            {{ $comm->rule && $comm->rule->commission_type === 'FIXED' ? 'Flat' : $comm->rate . '%' }}
+                            {{ $comm->rule?->commission_type === 'FIXED' ? 'Flat' : $comm->rate . '%' }}
                         </td>
                         <td class="text-end text-success fw-bold">₹{{ number_format($comm->calculated_amount, 2) }}</td>
                         <td class="text-center">

@@ -14,6 +14,7 @@ use App\Services\AgentNotificationService;
 use App\Services\NumberingService;
 use App\Services\PasswordGeneratorService;
 use App\Services\ProfileImageService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -42,7 +43,7 @@ class DownlineAgentController extends Controller
     /**
      * Display listing of direct downline agents recruited by the authenticated agent.
      */
-    public function index(Request $request): View
+    public function index(Request $request): View|JsonResponse
     {
         $currentAgent = $this->getAuthenticatedAgent();
 

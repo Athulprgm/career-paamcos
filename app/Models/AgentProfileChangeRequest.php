@@ -3,10 +3,12 @@
 namespace App\Models;
 
 use App\Services\NumberingService;
+use DomainException;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
 
 class AgentProfileChangeRequest extends Model
 {
@@ -109,88 +111,118 @@ class AgentProfileChangeRequest extends Model
     }
 
     /**
-     * Approve and apply requested changes to the agent and user records.
+     * Approve and apply requested changes to the agent and user records atomically.
+     *
+     * @throws DomainException
      */
     public function applyChanges(User $reviewedBy, ?string $adminRemarks = null): void
     {
-        $agent = $this->agent;
-        if (! $agent) {
-            throw new \RuntimeException('Agent profile not found for this change request.');
-        }
-
-        $user = $agent->user ?? $this->user;
-
-        // Apply Name
-        if (! empty($this->name)) {
-            $agent->name = $this->name;
-            if ($user) {
-                $user->name = $this->name;
+        DB::transaction(function () use ($reviewedBy, $adminRemarks): void {
+            $locked = static::query()->whereKey($this->getKey())->lockForUpdate()->first();
+            if (! $locked || $locked->status !== self::STATUS_PENDING) {
+                throw new DomainException('This profile change request has already been processed.');
             }
-        }
 
-        // Apply Phone / Mobile
-        if (! empty($this->phone)) {
-            $agent->phone = $this->phone;
-        }
-
-        // Apply Operating Locality / Place
-        if (! empty($this->place)) {
-            $agent->place = $this->place;
-        }
-
-        // Apply Email (update or delete)
-        if ($this->email_action === 'delete') {
-            // Note: If email removal is requested
-            $agent->email = null;
-            if ($user) {
-                // If user email cannot be empty, set a placeholder or keep synced
-                $agentEmailFallback = 'agent_'.$agent->id.'_deleted@multicred.internal';
-                $user->email = $agentEmailFallback;
+            $agent = Agent::query()->whereKey($locked->agent_id)->lockForUpdate()->first();
+            if (! $agent) {
+                throw new DomainException('Agent profile not found or has been archived for this change request.');
             }
-        } elseif (! empty($this->email)) {
-            $agent->email = $this->email;
-            if ($user) {
-                $user->email = $this->email;
+
+            $userId = $agent->user_id ?: $locked->user_id;
+            $user = $userId ? User::query()->whereKey($userId)->lockForUpdate()->first() : null;
+
+            if ($locked->email_action !== 'delete' && ! empty($locked->email)) {
+                $emailInUsers = User::query()
+                    ->where('email', $locked->email)
+                    ->when($user, fn ($q) => $q->where('id', '!=', $user->id))
+                    ->exists();
+                $emailInAgents = Agent::query()
+                    ->where('email', $locked->email)
+                    ->where('id', '!=', $agent->id)
+                    ->exists();
+
+                if ($emailInUsers || $emailInAgents) {
+                    throw new DomainException('The requested email address is already registered to another account.');
+                }
             }
-        }
 
-        // Apply Agent ID / Member Code
-        if (! empty($this->agent_code)) {
-            $agent->agent_id = $this->agent_code;
-            $agent->member_code = $this->agent_code;
-        }
-
-        // Apply Profile Image
-        if (! empty($this->profile_image)) {
-            $agent->profile_image = $this->profile_image;
-            if ($user) {
-                $user->profile_image = $this->profile_image;
+            if (! empty($locked->name)) {
+                $agent->name = $locked->name;
+                if ($user) {
+                    $user->name = $locked->name;
+                }
             }
-        }
 
-        $agent->save();
-        if ($user) {
-            $user->save();
-        }
+            if (! empty($locked->phone)) {
+                $agent->phone = $locked->phone;
+            }
 
-        $this->update([
-            'status' => self::STATUS_APPROVED,
-            'reviewed_by' => $reviewedBy->id,
-            'reviewed_at' => now(),
-            'admin_remarks' => $adminRemarks,
-        ]);
+            if (! empty($locked->place)) {
+                $agent->place = $locked->place;
+            }
+
+            if ($locked->email_action === 'delete') {
+                $agent->email = null;
+                if ($user) {
+                    $agentEmailFallback = 'agent_'.$agent->id.'_deleted@multicred.internal';
+                    $user->email = $agentEmailFallback;
+                }
+            } elseif (! empty($locked->email)) {
+                $agent->email = $locked->email;
+                if ($user) {
+                    $user->email = $locked->email;
+                }
+            }
+
+            if (! empty($locked->agent_code)) {
+                $agent->agent_id = $locked->agent_code;
+                $agent->member_code = $locked->agent_code;
+            }
+
+            if (! empty($locked->profile_image)) {
+                $agent->profile_image = $locked->profile_image;
+                if ($user) {
+                    $user->profile_image = $locked->profile_image;
+                }
+            }
+
+            $agent->save();
+            if ($user) {
+                $user->save();
+            }
+
+            $locked->update([
+                'status' => self::STATUS_APPROVED,
+                'reviewed_by' => $reviewedBy->id,
+                'reviewed_at' => now(),
+                'admin_remarks' => $adminRemarks,
+            ]);
+
+            $this->setRawAttributes($locked->getAttributes(), true);
+        });
     }
 
     /**
-     * Reject the change request.
+     * Reject the change request atomically.
+     *
+     * @throws DomainException
      */
     public function reject(User $reviewedBy, ?string $adminRemarks = null): void
     {
-        $this->update([
-            'status' => self::STATUS_REJECTED,
-            'reviewed_by' => $reviewedBy->id,
-            'reviewed_at' => now(),
-            'admin_remarks' => $adminRemarks,
-        ]);
+        DB::transaction(function () use ($reviewedBy, $adminRemarks): void {
+            $locked = static::query()->whereKey($this->getKey())->lockForUpdate()->first();
+            if (! $locked || $locked->status !== self::STATUS_PENDING) {
+                throw new DomainException('This profile change request has already been processed.');
+            }
+
+            $locked->update([
+                'status' => self::STATUS_REJECTED,
+                'reviewed_by' => $reviewedBy->id,
+                'reviewed_at' => now(),
+                'admin_remarks' => $adminRemarks,
+            ]);
+
+            $this->setRawAttributes($locked->getAttributes(), true);
+        });
     }
 }

@@ -221,7 +221,7 @@ class CommissionAndDepositActionButtonsTest extends TestCase
         $response = $this->actingAs($superAdmin)->get(route('admin.commissions.index'));
 
         $response->assertOk();
-        $response->assertSee('Approved for payable queue', false);
+        $response->assertSee('approved for payable queue', false);
         $response->assertSee('commissionRejectModal', false);
         $response->assertSee(route('admin.commissions.approve', $groupedPending), false);
         $response->assertSee(route('admin.commissions.reject', $groupedPending), false);

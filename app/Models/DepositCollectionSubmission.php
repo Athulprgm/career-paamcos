@@ -47,6 +47,7 @@ class DepositCollectionSubmission extends Model
         'agent_id',
         'branch_id',
         'amount',
+        'penalty_amount',
         'collection_date',
         'transaction_date',
         'transaction_time',
@@ -86,6 +87,7 @@ class DepositCollectionSubmission extends Model
 
     protected $casts = [
         'amount' => 'decimal:2',
+        'penalty_amount' => 'decimal:2',
         'collection_date' => 'date',
         'transaction_date' => 'date',
         'transaction_at' => 'datetime',

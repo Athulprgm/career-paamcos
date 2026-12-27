@@ -122,8 +122,8 @@
                 display.textContent = 'Not available';
             }
         } catch (e) {
-            if (window.Toast && typeof window.Toast.error === 'function') {
-                window.Toast.error('Unable to retrieve agent password.');
+            if (typeof window.showToast === 'function') {
+                window.showToast('Unable to retrieve agent password.', 'error');
             }
         } finally {
             btn.disabled = false;
@@ -160,8 +160,8 @@
                 if (text) text.textContent = 'Copy';
             }, 2000);
         } catch (e) {
-            if (window.Toast && typeof window.Toast.error === 'function') {
-                window.Toast.error('Unable to copy password.');
+            if (typeof window.showToast === 'function') {
+                window.showToast('Unable to copy password.', 'error');
             }
         } finally {
             btn.disabled = false;

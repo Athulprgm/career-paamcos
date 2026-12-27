@@ -16,7 +16,7 @@
         <a href="{{ route('superadmin.dashboard') }}" class="btn btn-outline-secondary btn-sm rounded-pill px-3">
             <i class="bi bi-arrow-left me-1"></i> Dashboard
         </a>
-        <form method="POST" action="{{ route('superadmin.storage-link') }}">
+        <form method="POST" action="{{ route('superadmin.storage-link.apply') }}">
             @csrf
             <input type="hidden" name="force" value="1">
             <button type="submit" class="btn btn-primary btn-sm rounded-pill px-3">
@@ -57,12 +57,19 @@
                 <div class="small">{{ $result['message'] }}</div>
 
                 @if($result['status'] === 'directory_exists')
-                    <form method="POST" action="{{ route('superadmin.storage-link') }}" class="mt-3"
+                    <form method="POST" action="{{ route('superadmin.storage-link.apply') }}" class="mt-3"
                           onsubmit="return confirm('Copy any missing files into storage/app/public and replace the static directory with a symlink?');">
                         @csrf
                         <input type="hidden" name="replace_directory" value="1">
                         <button type="submit" class="btn btn-warning btn-sm rounded-pill px-3 fw-semibold">
                             <i class="bi bi-folder-symlink me-1"></i> Sync Files &amp; Convert to Symlink
+                        </button>
+                    </form>
+                @elseif(in_array($result['status'], ['missing', 'empty_directory', 'broken_link'], true))
+                    <form method="POST" action="{{ route('superadmin.storage-link.apply') }}" class="mt-3">
+                        @csrf
+                        <button type="submit" class="btn btn-primary btn-sm rounded-pill px-3 fw-semibold">
+                            <i class="bi bi-link-45deg me-1"></i> Create Storage Link
                         </button>
                     </form>
                 @endif

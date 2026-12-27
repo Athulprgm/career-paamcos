@@ -247,7 +247,9 @@
                         <tr>
                             <td colspan="9" class="text-center py-4 text-muted">
                                 <div class="py-3">
-                                    <i class="bi bi-briefcase fs-1 text-muted d-block mb-2"></i>
+                                    <div class="mb-2 d-flex justify-content-center">
+                                        <i class="bi bi-briefcase text-muted" style="font-size: 2.25rem; line-height: 1;"></i>
+                                    </div>
                                     <h6>No business leads found</h6>
                                     <p class="small text-muted mb-0">No leads match the selected filter criteria for this branch.</p>
                                 </div>

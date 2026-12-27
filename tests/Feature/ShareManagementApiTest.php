@@ -156,9 +156,11 @@ class ShareManagementApiTest extends TestCase
         $this->getJson("/api/v1/agent/shares/transactions/{$txId}/receipt")->assertOk();
         $this->getJson("/api/v1/agent/shares/transactions/{$txId}/certificate")->assertForbidden();
 
-        // Admin approves the share purchase
+        // Admin verifies & approves the share purchase with distinct verifier and approver
+        $verifier = User::factory()->create();
         $tx = ShareTransaction::findOrFail($txId);
-        app(ShareManagementService::class)->approveTransaction($tx, $this->adminUser);
+        app(ShareManagementService::class)->verifyTransaction($tx, $verifier);
+        app(ShareManagementService::class)->approveTransaction($tx->fresh(), $this->adminUser);
 
         // Certificate and summary reflect approved balance
         $this->getJson("/api/v1/agent/shares/transactions/{$txId}/certificate")
@@ -235,9 +237,11 @@ class ShareManagementApiTest extends TestCase
         // Invoice endpoint blocked until Super Admin approval
         $this->getJson("/api/v1/agent/shares/transactions/{$txId}/invoice")->assertForbidden();
 
-        // Approve share purchase -> invoice email dispatched
+        // Verify & approve share purchase -> invoice email dispatched
+        $verifier = User::factory()->create();
         $tx = ShareTransaction::findOrFail($txId);
-        app(ShareManagementService::class)->approveTransaction($tx, $this->adminUser);
+        app(ShareManagementService::class)->verifyTransaction($tx, $verifier);
+        app(ShareManagementService::class)->approveTransaction($tx->fresh(), $this->adminUser);
         $tx->refresh();
 
         Mail::assertSent(SharePurchaseInvoiceMail::class, function (SharePurchaseInvoiceMail $mail): bool {

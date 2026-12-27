@@ -278,7 +278,87 @@ class DepositSchemeInterestRate extends Model
     }
 
     /**
-     * Check if another active configuration for the same scheme and tenure overlaps with the given date range.
+     * Normalize tenure unit aliases to canonical plural uppercase tokens.
+     */
+    public static function normalizeTenureUnit(string $unit): string
+    {
+        return match (strtoupper(trim($unit))) {
+            'DAY', 'DAYS', 'D' => 'DAYS',
+            'WEEK', 'WEEKS', 'W' => 'WEEKS',
+            'YEAR', 'YEARS', 'Y' => 'YEARS',
+            default => 'MONTHS',
+        };
+    }
+
+    /**
+     * Determine whether two tenure specifications represent the same effective duration.
+     * Handles exact unit conversions (e.g. 1 YEARS == 12 MONTHS, 4 WEEKS == 28 DAYS)
+     * and standard annual/monthly day equivalents (e.g. 1 YEARS == 365 DAYS, 2 YEARS == 730 DAYS).
+     */
+    public static function areTenuresEquivalent(int $tenureA, string $unitA, int $tenureB, string $unitB): bool
+    {
+        if ($tenureA <= 0 || $tenureB <= 0) {
+            return false;
+        }
+
+        $normA = static::normalizeTenureUnit($unitA);
+        $normB = static::normalizeTenureUnit($unitB);
+
+        if ($normA === $normB) {
+            return $tenureA === $tenureB;
+        }
+
+        $pair = [$normA, $normB];
+        sort($pair);
+
+        if ($pair === ['DAYS', 'WEEKS']) {
+            $days = $normA === 'DAYS' ? $tenureA : $tenureB;
+            $weeks = $normA === 'WEEKS' ? $tenureA : $tenureB;
+
+            return $weeks * 7 === $days;
+        }
+
+        if ($pair === ['MONTHS', 'YEARS']) {
+            $months = $normA === 'MONTHS' ? $tenureA : $tenureB;
+            $years = $normA === 'YEARS' ? $tenureA : $tenureB;
+
+            return $years * 12 === $months;
+        }
+
+        if ($pair === ['DAYS', 'YEARS']) {
+            $days = $normA === 'DAYS' ? $tenureA : $tenureB;
+            $years = $normA === 'YEARS' ? $tenureA : $tenureB;
+
+            return $days === ($years * 365) || $days === (int) round($years * 365.25);
+        }
+
+        if ($pair === ['WEEKS', 'YEARS']) {
+            $weeks = $normA === 'WEEKS' ? $tenureA : $tenureB;
+            $years = $normA === 'YEARS' ? $tenureA : $tenureB;
+
+            return abs(($years * 365.25) - ($weeks * 7)) <= 2.0;
+        }
+
+        if ($pair === ['DAYS', 'MONTHS']) {
+            $days = $normA === 'DAYS' ? $tenureA : $tenureB;
+            $months = $normA === 'MONTHS' ? $tenureA : $tenureB;
+
+            return $days === ($months * 30) || abs(($months * 30.4167) - $days) <= 0.6;
+        }
+
+        if ($pair === ['MONTHS', 'WEEKS']) {
+            $months = $normA === 'MONTHS' ? $tenureA : $tenureB;
+            $weeks = $normA === 'WEEKS' ? $tenureA : $tenureB;
+
+            return abs(($months * 30.4167) - ($weeks * 7)) <= 2.0;
+        }
+
+        return false;
+    }
+
+    /**
+     * Check if another active configuration for the same scheme and equivalent tenure
+     * overlaps with the given date range.
      * Overlap rule between [A_start, A_end] and [B_start, B_end]:
      * A_start <= B_end && A_end >= B_start
      */
@@ -290,25 +370,28 @@ class DepositSchemeInterestRate extends Model
         ?string $effectiveTo = null,
         ?int $ignoreId = null
     ): bool {
-        $unit = strtoupper(trim($tenureUnit));
+        $unit = static::normalizeTenureUnit($tenureUnit);
         $from = Carbon::parse($effectiveFrom)->toDateString();
         $to = $effectiveTo ? Carbon::parse($effectiveTo)->toDateString() : '9999-12-31';
 
-        $query = static::where('deposit_scheme_id', $schemeId)
-            ->where('tenure', $tenure)
-            ->where('tenure_unit', $unit)
+        $candidates = static::where('deposit_scheme_id', $schemeId)
             ->where('status', self::STATUS_ACTIVE)
             ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
             ->where(function ($q) use ($from, $to) {
-                $q->where(function ($sub) use ($from, $to) {
-                    $sub->where('effective_from', '<=', $to)
-                        ->where(function ($inner) use ($from) {
-                            $inner->whereNull('effective_to')
-                                ->orWhere('effective_to', '>=', $from);
-                        });
-                });
-            });
+                $q->where('effective_from', '<=', $to)
+                    ->where(function ($inner) use ($from) {
+                        $inner->whereNull('effective_to')
+                            ->orWhere('effective_to', '>=', $from);
+                    });
+            })
+            ->get(['id', 'tenure', 'tenure_unit']);
 
-        return $query->exists();
+        foreach ($candidates as $candidate) {
+            if (static::areTenuresEquivalent($tenure, $unit, (int) $candidate->tenure, (string) $candidate->tenure_unit)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

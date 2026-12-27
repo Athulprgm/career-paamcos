@@ -17,11 +17,10 @@ class SuperAdminLeadTest extends TestCase
 
     public function test_superadmin_can_view_clean_fresh_leads_page_with_empty_state(): void
     {
-        $role = Role::where('slug', 'superadmin')->orWhere('name', 'Super Admin')->first()
-            ?? Role::create(['slug' => 'superadmin', 'name' => 'Super Admin', 'status' => 'active']);
+        $role = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
         $superadmin = User::firstOrCreate(
             ['email' => 'superadmin@pristineagro.org'],
-            ['name' => 'Super Administrator', 'password' => bcrypt('password'), 'role' => 'superadmin', 'status' => 'active']
+            ['name' => 'Super Administrator', 'password' => bcrypt('password')]
         );
         $superadmin->roles()->syncWithoutDetaching([$role->id]);
 
@@ -38,11 +37,10 @@ class SuperAdminLeadTest extends TestCase
 
     public function test_newly_created_lead_is_displayed_on_admin_leads_page(): void
     {
-        $role = Role::where('slug', 'superadmin')->orWhere('name', 'Super Admin')->first()
-            ?? Role::create(['slug' => 'superadmin', 'name' => 'Super Admin', 'status' => 'active']);
+        $role = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
         $superadmin = User::firstOrCreate(
             ['email' => 'superadmin@pristineagro.org'],
-            ['name' => 'Super Administrator', 'password' => bcrypt('password'), 'role' => 'superadmin', 'status' => 'active']
+            ['name' => 'Super Administrator', 'password' => bcrypt('password')]
         );
         $superadmin->roles()->syncWithoutDetaching([$role->id]);
 

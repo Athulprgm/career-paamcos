@@ -52,14 +52,17 @@ class PigmiController extends Controller
         if ($user && $user->isSuperAdmin()) {
             return null;
         }
+        if ($user && $user->isBranchAdmin() && ! $user->branch_id) {
+            abort(403, 'Access denied: No branch assigned to your account.');
+        }
 
         return $user ? ($user->branch_id ?? $user->staffProfile?->branch_id) : null;
     }
 
-    protected function authorizeSuperAdminForPigmiConfig(): void
+    protected function authorizeSuperAdminForPigmiConfig(string $permission = 'manage-pigmi-agents'): void
     {
         $user = auth()->user();
-        if (! $user || (! $user->isSuperAdmin() && ! $user->hasPermission('manage-pigmi-agents') && ! $user->hasPermission('manage-pigmi-qr'))) {
+        if (! $user || (! $user->isSuperAdmin() && ! $user->hasPermission($permission))) {
             abort(403, 'Access denied: Super Admin privileges required.');
         }
     }
@@ -67,7 +70,7 @@ class PigmiController extends Controller
     protected function authorizeBranchScope(?int $branchId): void
     {
         $restricted = $this->getRestrictedBranchId();
-        if ($restricted !== null && $branchId !== null && (int) $branchId !== $restricted) {
+        if ($restricted !== null && ($branchId === null || (int) $branchId !== $restricted)) {
             abort(403, 'Unauthorized access: You are restricted to your assigned branch.');
         }
     }
@@ -234,7 +237,7 @@ class PigmiController extends Controller
         $dailyCount = (clone $dailyBaseQuery)->count();
 
         $query = (clone $dailyBaseQuery)
-            ->with(['customer', 'assignedAgent', 'branch', 'ledgers:id,pigmi_customer_account_id,entry_type,amount,collection_date']);
+            ->with(['customer', 'assignedAgent', 'branch', 'ledgers:id,pigmi_customer_account_id,pigmi_collection_id,entry_type,amount,collection_date']);
 
         if ($activeTab === 'daily') {
             if ($request->filled('search')) {
@@ -415,7 +418,7 @@ class PigmiController extends Controller
             'agent',
             'pigmiAccount.assignedAgent',
             'pigmiAccount.branch',
-            'pigmiAccount.ledgers:id,pigmi_customer_account_id,entry_type,amount,collection_date',
+            'pigmiAccount.ledgers:id,pigmi_customer_account_id,pigmi_collection_id,entry_type,amount,collection_date',
         ]);
 
         $pigmiAccount = $customer->pigmiAccount;
@@ -534,6 +537,7 @@ class PigmiController extends Controller
 
             if (! empty($validated['assigned_agent_id'])) {
                 $agent = Agent::with('pigmiSetting')->findOrFail((int) $validated['assigned_agent_id']);
+                $this->authorizeBranchScope($agent->branch_id);
                 if (! $agent->isPigmiEnabled()) {
                     return back()->with('error', "Agent '{$agent->name}' is not enabled for Pigmi Collection.");
                 }
@@ -572,6 +576,7 @@ class PigmiController extends Controller
 
         if (! empty($validated['assigned_agent_id'])) {
             $agent = Agent::with('pigmiSetting')->findOrFail((int) $validated['assigned_agent_id']);
+            $this->authorizeBranchScope($agent->branch_id);
             if (! $agent->isPigmiEnabled()) {
                 return back()->with('error', "Agent '{$agent->name}' is not enabled for Pigmi Collection.");
             }
@@ -611,6 +616,7 @@ class PigmiController extends Controller
 
         if (! empty($validated['assigned_agent_id'])) {
             $agent = Agent::with('pigmiSetting')->findOrFail((int) $validated['assigned_agent_id']);
+            $this->authorizeBranchScope($agent->branch_id);
             if (! $agent->isPigmiEnabled()) {
                 return back()->with('error', "Agent '{$agent->name}' does not have Pigmi Collection enabled.");
             }
@@ -1397,6 +1403,10 @@ class PigmiController extends Controller
     {
         $this->authorizeBranchScope($pigmiCollection->branch_id);
 
+        if ($pigmiCollection->isRejected() || strtoupper((string) $pigmiCollection->status) === PigmiCollection::STATUS_REVERSED) {
+            abort(403, 'Receipt is not available for rejected or reversed collections.');
+        }
+
         $pigmiCollection->load(['customer', 'agent', 'branch', 'pigmiCustomerAccount', 'verifier']);
 
         return view('admin.pigmi.receipt', compact('pigmiCollection'));
@@ -1407,6 +1417,10 @@ class PigmiController extends Controller
      */
     public function signedReceipt(PigmiCollection $pigmiCollection): View
     {
+        if ($pigmiCollection->isRejected() || strtoupper((string) $pigmiCollection->status) === PigmiCollection::STATUS_REVERSED) {
+            abort(403, 'Receipt is not available for rejected or reversed collections.');
+        }
+
         $pigmiCollection->load(['customer', 'agent', 'branch', 'pigmiCustomerAccount', 'verifier']);
 
         return view('admin.pigmi.receipt', compact('pigmiCollection'));
@@ -1477,7 +1491,7 @@ class PigmiController extends Controller
     {
         $restrictedBranchId = $this->getRestrictedBranchId();
 
-        $query = PigmiCustomerAccount::with(['customer', 'assignedAgent', 'branch', 'ledgers:id,pigmi_customer_account_id,entry_type,amount,collection_date'])
+        $query = PigmiCustomerAccount::with(['customer', 'assignedAgent', 'branch', 'ledgers:id,pigmi_customer_account_id,pigmi_collection_id,entry_type,amount,collection_date'])
             ->when($restrictedBranchId, fn ($q) => $q->where('branch_id', $restrictedBranchId));
 
         if ($request->filled('search')) {
@@ -1510,7 +1524,7 @@ class PigmiController extends Controller
     {
         $this->authorizeBranchScope($pigmiCustomerAccount->branch_id);
 
-        $pigmiCustomerAccount->load(['customer', 'assignedAgent', 'branch', 'ledgers:id,pigmi_customer_account_id,entry_type,amount,collection_date']);
+        $pigmiCustomerAccount->load(['customer', 'assignedAgent', 'branch', 'ledgers:id,pigmi_customer_account_id,pigmi_collection_id,entry_type,amount,collection_date']);
 
         $ledgerEntries = PigmiCustomerLedger::with(['agent', 'verifier', 'collection'])
             ->where('pigmi_customer_account_id', $pigmiCustomerAccount->id)
@@ -1546,7 +1560,7 @@ class PigmiController extends Controller
             'customer',
             'assignedAgent',
             'branch',
-            'ledgers:id,pigmi_customer_account_id,entry_type,amount,collection_date',
+            'ledgers:id,pigmi_customer_account_id,pigmi_collection_id,entry_type,amount,collection_date',
         ])->when($restrictedBranchId, fn ($q) => $q->where('branch_id', $restrictedBranchId));
 
         if ($request->filled('search')) {

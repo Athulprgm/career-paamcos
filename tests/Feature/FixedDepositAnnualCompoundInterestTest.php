@@ -225,9 +225,9 @@ class FixedDepositAnnualCompoundInterestTest extends TestCase
         $rdMaturity = Deposit::calculateMaturityAmount(500.0, 7.0, 12, 'MONTHS', 'RD', 'MONTHLY');
         $this->assertEquals(6230.00, $rdMaturity);
 
-        // DD formula: Daily Pigmy collection
-        // Amount: 100/day, 30 days, 8% -> principal 3000, interest 3000 * 0.08 * (30/365) = 19.73 -> 3019.73
+        // DD formula: Simple daily product method
+        // Amount: 100/day, 30 days, 8% -> principal 3000, avg days (30+1)/2 = 15.5, interest 3000 * 0.08 * (15.5/365) = 10.19 -> 3010.19
         $ddMaturity = Deposit::calculateMaturityAmount(100.0, 8.0, 30, 'DAYS', 'DD', 'DAILY');
-        $this->assertEquals(3019.73, $ddMaturity);
+        $this->assertEquals(3010.19, $ddMaturity);
     }
 }

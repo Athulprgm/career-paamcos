@@ -6,7 +6,7 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Add Branch</h1>
-        <div class="page-breadcrumb">Branch & Details / <a href="{{ route('superadmin.branches.index') }}" style="color:inherit;">Branches</a> / New</div>
+        <div class="page-breadcrumb">Branch &amp; Structure / <a href="{{ route('superadmin.branches.index') }}" style="color:inherit;">Branches</a> / New</div>
     </div>
     <a href="{{ route('superadmin.branches.index') }}" class="btn btn-outline-dark btn-sm">
         <i class="bi bi-arrow-left me-1"></i> Back
@@ -34,7 +34,9 @@
                             <label for="code" class="form-label">Branch Code <span class="text-danger">*</span></label>
                             <input type="text" id="code" name="code"
                                    class="form-control @error('code') is-invalid @enderror"
-                                   value="{{ old('code') }}" placeholder="BR001" required maxlength="30">
+                                   value="{{ old('code') }}" placeholder="BR001" required maxlength="30"
+                                   pattern="[A-Za-z0-9_-]+" title="Use letters, numbers, hyphens, or underscores only (no slashes).">
+                            <div class="form-text" style="font-size:0.75rem;">Letters, numbers, hyphens, or underscores only (no <code>/</code> or <code>\</code>).</div>
                             @error('code')<div class="invalid-feedback">{{ $message }}</div>@enderror
                         </div>
 
@@ -63,7 +65,7 @@
                             <div class="form-text" style="font-size:0.75rem;">Used for login and branch notifications.</div>
                         </div>
 
-                        <div class="col-md-6">
+                        <div class="col-12">
                             <x-password-generator-input
                                 name="password"
                                 id="branch_password"
@@ -76,9 +78,10 @@
 
                         <div class="col-12">
                             <div class="form-check form-switch">
+                                <input type="hidden" name="is_active" value="0">
                                 <input class="form-check-input" type="checkbox" id="is_active"
                                        name="is_active" value="1"
-                                       {{ old('is_active', '1') ? 'checked' : '' }}>
+                                       {{ old('is_active', '1') == '1' ? 'checked' : '' }}>
                                 <label class="form-check-label" for="is_active">Active</label>
                             </div>
                         </div>
@@ -160,12 +163,41 @@ document.addEventListener('DOMContentLoaded', function () {
     if (codeInput) codeInput.addEventListener('input', updatePreview);
 
     if (btnCopy && previewUrl) {
-        btnCopy.addEventListener('click', function () {
-            navigator.clipboard.writeText(previewUrl.value).then(() => {
-                const originalHtml = btnCopy.innerHTML;
+        btnCopy.addEventListener('click', async function () {
+            const originalHtml = btnCopy.innerHTML;
+            let copied = false;
+            try {
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(previewUrl.value);
+                    copied = true;
+                }
+            } catch (e) {
+                copied = false;
+            }
+            if (!copied) {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = previewUrl.value;
+                    ta.setAttribute('readonly', '');
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    copied = document.execCommand('copy');
+                    document.body.removeChild(ta);
+                } catch (e) {
+                    copied = false;
+                }
+            }
+            if (copied) {
                 btnCopy.innerHTML = '<i class="bi bi-check2 text-success"></i> Copied!';
                 setTimeout(() => { btnCopy.innerHTML = originalHtml; }, 2000);
-            });
+            } else if (typeof window.showToast === 'function') {
+                window.showToast('Failed to copy link. Please copy it manually.', 'error');
+            } else {
+                btnCopy.innerHTML = '<i class="bi bi-x-circle text-danger"></i> Failed';
+                setTimeout(() => { btnCopy.innerHTML = originalHtml; }, 2000);
+            }
         });
     }
 

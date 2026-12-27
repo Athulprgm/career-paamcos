@@ -46,15 +46,19 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            padding: 0 0.6cqw;
+            padding: 0 0.45cqw;
             color: #09582a;
             font-weight: 700;
-            font-size: 1.15cqw;
+            font-size: 1.10cqw;
             line-height: 1.1;
             text-align: center;
             white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+            overflow: visible;
+        }
+        .cert-pill-code {
+            font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+            letter-spacing: 0.02em;
+            font-size: 1.08cqw;
         }
         .cert-pill-seal {
             font-size: 1.05cqw;
@@ -121,12 +125,12 @@
             >
 
             {{-- 1. Certificate No. --}}
-            <div class="cert-pill" style="left: 15.53%; top: 39.59%; width: 16.41%; height: 3.23%;">
+            <div class="cert-pill cert-pill-code" title="{{ $shareTransaction->certificate_number }}" style="left: 15.53%; top: 39.59%; width: 16.41%; height: 3.23%;">
                 {{ $shareTransaction->certificate_number }}
             </div>
 
             {{-- 2. Share Account --}}
-            <div class="cert-pill" style="left: 44.53%; top: 39.59%; width: 16.50%; height: 3.23%;">
+            <div class="cert-pill cert-pill-code" title="{{ $shareTransaction->shareAccount?->share_account_number ?? '' }}" style="left: 44.53%; top: 39.59%; width: 16.50%; height: 3.23%;">
                 {{ $shareTransaction->shareAccount?->share_account_number ?? '—' }}
             </div>
 
@@ -163,8 +167,8 @@
             </div>
 
             {{-- 7. Payment Receipt Ref. --}}
-            <div class="cert-pill" style="left: 75.29%; top: 68.62%; width: 15.72%; height: 3.23%;">
-                {{ $shareTransaction->receipt_number ?? $shareTransaction->certificate_number }}
+            <div class="cert-pill cert-pill-code" title="{{ $shareTransaction->receipt_number ?? '' }}" style="left: 75.29%; top: 68.62%; width: 15.72%; height: 3.23%;">
+                {{ $shareTransaction->receipt_number ?: '—' }}
             </div>
 
             {{-- 8. Authorized By --}}

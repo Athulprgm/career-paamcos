@@ -702,7 +702,9 @@
                                                 title="Delete Scheme"
                                                 data-action="{{ route('superadmin.fd-commissions.destroy', $scheme) }}"
                                                 data-name="{{ $scheme->name }}"
-                                                data-code="{{ $scheme->code }}">
+                                                data-code="{{ $scheme->code }}"
+                                                data-deposits-count="{{ (int) $scheme->deposits_count }}"
+                                                data-commissions-count="{{ (int) $scheme->commission_ledgers_count }}">
                                             <i class="bi bi-trash"></i>
                                         </button>
                                     @endif
@@ -771,9 +773,15 @@
                         <code class="border px-2 py-1 text-dark font-monospace" id="deleteModalSchemeCode" style="font-size: 0.8rem;">—</code>
                     </div>
                 </div>
-                <div class="alert alert-danger py-2 px-3 small border mb-0 d-flex align-items-center gap-2">
-                    <i class="bi bi-exclamation-triangle-fill flex-shrink-0"></i>
-                    <div>This scheme has 0 active deposit accounts. Rank commission configurations will be removed.</div>
+                <div class="alert alert-warning py-2 px-3 small border mb-0 d-flex align-items-start gap-2" id="deleteModalSafetyAlert">
+                    <i class="bi bi-exclamation-triangle-fill flex-shrink-0 mt-1"></i>
+                    <div id="deleteModalSafetyText">This scheme has 0 linked deposit accounts and 0 commission ledger records. Rank commission configurations will be removed.</div>
+                </div>
+                <div class="form-check mt-3 d-none" id="deleteModalForceGroup">
+                    <input class="form-check-input" type="checkbox" name="force" value="1" id="deleteModalForceCheckbox" form="deleteSchemeForm">
+                    <label class="form-check-label small text-danger fw-semibold" for="deleteModalForceCheckbox">
+                        I understand and confirm cascading deletion of all linked deposit and commission records.
+                    </label>
                 </div>
             </div>
             <div class="modal-footer border-top py-2 px-4 d-flex gap-2 justify-content-end">
@@ -783,8 +791,7 @@
                 <form id="deleteSchemeForm" method="POST" action="" class="d-inline m-0">
                     @csrf
                     @method('DELETE')
-                    <input type="hidden" name="force" value="1">
-                    <button type="submit" class="btn btn-danger btn-sm px-3 d-flex align-items-center gap-1" style="border-radius: 8px; font-weight: 500; background: #DC2626; border-color: #DC2626;">
+                    <button type="submit" id="deleteSchemeSubmitBtn" class="btn btn-danger btn-sm px-3 d-flex align-items-center gap-1" style="border-radius: 8px; font-weight: 500; background: #DC2626; border-color: #DC2626;">
                         <i class="bi bi-trash me-1"></i> Delete Scheme
                     </button>
                 </form>
@@ -802,16 +809,52 @@ document.addEventListener('DOMContentLoaded', function() {
     const deleteForm = document.getElementById('deleteSchemeForm');
     const deleteName = document.getElementById('deleteModalSchemeName');
     const deleteCode = document.getElementById('deleteModalSchemeCode');
+    const safetyAlert = document.getElementById('deleteModalSafetyAlert');
+    const safetyText = document.getElementById('deleteModalSafetyText');
+    const forceGroup = document.getElementById('deleteModalForceGroup');
+    const forceCheckbox = document.getElementById('deleteModalForceCheckbox');
+    const submitBtn = document.getElementById('deleteSchemeSubmitBtn');
+
+    if (forceCheckbox && submitBtn) {
+        forceCheckbox.addEventListener('change', function() {
+            if (!forceGroup.classList.contains('d-none')) {
+                submitBtn.disabled = !this.checked;
+            }
+        });
+    }
 
     document.querySelectorAll('.btn-delete-scheme').forEach(function(btn) {
         btn.addEventListener('click', function() {
             const action = this.getAttribute('data-action');
             const name = this.getAttribute('data-name');
             const code = this.getAttribute('data-code');
+            const depositsCount = parseInt(this.getAttribute('data-deposits-count') || '0', 10);
+            const commissionsCount = parseInt(this.getAttribute('data-commissions-count') || '0', 10);
+            const hasLinkedRecords = depositsCount > 0 || commissionsCount > 0;
 
             if (deleteForm) deleteForm.action = action;
             if (deleteName) deleteName.textContent = name;
             if (deleteCode) deleteCode.textContent = code || '—';
+
+            if (forceCheckbox) {
+                forceCheckbox.checked = false;
+                forceCheckbox.required = hasLinkedRecords;
+            }
+            if (forceGroup) {
+                forceGroup.classList.toggle('d-none', !hasLinkedRecords);
+            }
+            if (safetyAlert && safetyText) {
+                safetyAlert.classList.toggle('alert-danger', hasLinkedRecords);
+                safetyAlert.classList.toggle('alert-warning', !hasLinkedRecords);
+                if (hasLinkedRecords) {
+                    safetyText.textContent = 'Warning: This scheme has ' + depositsCount + ' linked deposit account(s) and ' + commissionsCount + ' commission ledger record(s). Deleting it will require explicit confirmation to cascade-delete those records.';
+                } else {
+                    safetyText.textContent = 'This scheme has 0 linked deposit accounts and 0 commission ledger records. Rank commission configurations will be removed.';
+                }
+            }
+            if (submitBtn) {
+                submitBtn.disabled = hasLinkedRecords;
+            }
 
             if (deleteModal) deleteModal.show();
         });

@@ -12,9 +12,12 @@
         </p>
     </div>
     <div class="d-flex gap-2">
-        <a href="{{ route('superadmin.promotion-management.agents.show', ['agent' => $agent, 'recalculate' => 1]) }}" class="btn btn-outline-primary btn-sm">
-            <i class="bi bi-arrow-repeat me-1"></i>Sync &amp; Recalculate
-        </a>
+        <form method="POST" action="{{ route('superadmin.promotion-management.agents.recalculate', $agent) }}" class="d-inline">
+            @csrf
+            <button type="submit" class="btn btn-outline-primary btn-sm">
+                <i class="bi bi-arrow-repeat me-1"></i>Sync &amp; Recalculate
+            </button>
+        </form>
         @if($pendingRequest)
         <a href="{{ route('admin.career.requests.show', $pendingRequest) }}" class="btn btn-success btn-sm">Review Pending Request</a>
         @endif

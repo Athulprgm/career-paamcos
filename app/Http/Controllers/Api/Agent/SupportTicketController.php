@@ -81,6 +81,9 @@ class SupportTicketController extends BaseAgentApiController
             'message' => ['required', 'string', 'min:5', 'max:3000'],
         ]);
 
+        $validated['category'] = $validated['category'] ?? 'general';
+        $validated['priority'] = $validated['priority'] ?? SupportTicket::PRIORITY_NORMAL;
+
         $ticket = $this->supportTicketService->createTicket($agent, $request->user(), $validated);
         $ticket->loadCount('messages');
 

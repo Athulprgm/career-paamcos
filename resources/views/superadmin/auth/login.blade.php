@@ -328,6 +328,15 @@
     <footer class="w-full py-4 px-4 text-center text-xs text-gray-400 dark:text-gray-500">
         <p class="font-medium text-gray-500 dark:text-gray-400">{{ $resolvedSocietyName }}</p>
         <p class="mt-0.5">&copy; {{ date('Y') }} {{ $resolvedShortName }}. MultiCred System.</p>
+        <nav aria-label="Privacy policies" class="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px]">
+            <a href="{{ route('privacy-policy.software') }}" class="text-gray-500 dark:text-gray-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline transition-colors">
+                Software Privacy Policy
+            </a>
+            <span class="text-gray-300 dark:text-gray-700" aria-hidden="true">&bull;</span>
+            <a href="{{ route('privacy-policy.app') }}" class="text-gray-500 dark:text-gray-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline transition-colors">
+                App Privacy Policy
+            </a>
+        </nav>
     </footer>
 
     <!-- Interactive Script Layer -->
@@ -426,7 +435,7 @@
                 window.addEventListener('pageshow', function () {
                     submitBtn.disabled = false;
                     if (submitSpinner) submitSpinner.classList.add('hidden');
-                    if (submitBtnText) submitBtnText.textContent = 'Login Now';
+                    if (submitBtnText) submitBtnText.textContent = 'Sign In as Super Admin';
                 });
             }
         });

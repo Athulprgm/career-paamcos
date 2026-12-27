@@ -606,7 +606,7 @@ class MultiYearDepositCommissionTest extends TestCase
 
         $this->assertNotNull($deposit);
         // Year 1 (4.00% = ₹3,200) and Year 2 (2.50% = ₹2,000) generated for 2-year scheme
-        $depositComms = $deposit->commissions()->orderBy('payout_year')->get();
+        $depositComms = $deposit->commissions()->reorder('payout_year')->get();
         $this->assertCount(2, $depositComms);
         $this->assertSame(3200.00, (float) $depositComms[0]->commission_amount);
         $this->assertSame(2000.00, (float) $depositComms[1]->commission_amount);
@@ -899,11 +899,33 @@ class MultiYearDepositCommissionTest extends TestCase
         $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
         $this->assertDatabaseHas('commission_ledgers', ['deposit_id' => $deposit->id]);
 
-        $response = $this->actingAs($this->superAdmin)->delete(route('admin.deposits.destroy', $deposit));
+        // BUG-0032: ACTIVE deposits cannot be deleted directly
+        $blockedResponse = $this->actingAs($this->superAdmin)->delete(route('admin.deposits.destroy', $deposit));
+        $blockedResponse->assertRedirect();
+        $blockedResponse->assertSessionHas('error');
+        $this->assertNotSoftDeleted('deposits', ['id' => $deposit->id]);
+
+        // DRAFT/PENDING deposits with only PENDING commissions can be deleted and cascade commissions
+        $draftDeposit = Deposit::create([
+            'deposit_number' => 'DEP_DEL_DR_'.uniqid(),
+            'customer_id' => $this->customer->id,
+            'deposit_scheme_id' => $scheme->id,
+            'branch_id' => $this->branch->id,
+            'agent_id' => $this->agent->id,
+            'amount' => 25000.00,
+            'start_date' => Carbon::today()->format('Y-m-d'),
+            'maturity_date' => Carbon::today()->addYears(1)->format('Y-m-d'),
+            'tenure' => 1,
+            'tenure_unit' => DepositScheme::TENURE_YEARS,
+            'status' => Deposit::STATUS_DRAFT,
+        ]);
+
+        $this->commissionService->calculateAndCreateForDeposit($draftDeposit, $this->superAdmin);
+        $response = $this->actingAs($this->superAdmin)->delete(route('admin.deposits.destroy', $draftDeposit));
         $response->assertRedirect(route('admin.deposits.index'));
 
-        $this->assertSoftDeleted('deposits', ['id' => $deposit->id]);
-        $this->assertSoftDeleted('commission_ledgers', ['deposit_id' => $deposit->id]);
+        $this->assertSoftDeleted('deposits', ['id' => $draftDeposit->id]);
+        $this->assertSoftDeleted('commission_ledgers', ['deposit_id' => $draftDeposit->id]);
     }
 
     public function test_admin_can_delete_lead_and_unlink_deposits(): void
@@ -942,11 +964,13 @@ class MultiYearDepositCommissionTest extends TestCase
             'status' => Deposit::STATUS_ACTIVE,
         ]);
 
+        // BUG-0073: Leads linked to deposits cannot be deleted
         $response = $this->actingAs($this->superAdmin)->delete(route('admin.leads.destroy', $lead));
-        $response->assertRedirect(route('admin.leads.index'));
+        $response->assertRedirect();
+        $response->assertSessionHas('error');
 
-        $this->assertSoftDeleted('leads', ['id' => $lead->id]);
-        $this->assertDatabaseHas('deposits', ['id' => $deposit->id, 'lead_id' => null]);
+        $this->assertNotSoftDeleted('leads', ['id' => $lead->id]);
+        $this->assertDatabaseHas('deposits', ['id' => $deposit->id, 'lead_id' => $lead->id]);
     }
 
     public function test_superadmin_can_delete_deposit_scheme_with_force(): void
@@ -1040,6 +1064,7 @@ class MultiYearDepositCommissionTest extends TestCase
             3 => ['spot' => 0.00, 'reg' => 3.00],
         ]);
 
+        $rd1Matrix = DepositScheme::getOfficialRdBenefitMatrix(1);
         $rd1Scheme = $ensureScheme('RD1Y', [
             'name' => 'RD 1 Year',
             'scheme_type' => DepositScheme::TYPE_RD,
@@ -1049,8 +1074,9 @@ class MultiYearDepositCommissionTest extends TestCase
             'tenure' => 1,
             'tenure_unit' => DepositScheme::TENURE_YEARS,
             'interest_rate' => 7.50,
-        ], [1 => ['spot' => 12.00, 'reg' => 0.00]]);
+        ], [1 => ['spot' => $rd1Matrix[1][1], 'reg' => 0.00]]);
 
+        $rd3Matrix = DepositScheme::getOfficialRdBenefitMatrix(3);
         $rd3Scheme = $ensureScheme('RD3Y', [
             'name' => 'RD 3 Year',
             'scheme_type' => DepositScheme::TYPE_RD,
@@ -1061,9 +1087,9 @@ class MultiYearDepositCommissionTest extends TestCase
             'tenure_unit' => DepositScheme::TENURE_YEARS,
             'interest_rate' => 8.50,
         ], [
-            1 => ['spot' => 12.00, 'reg' => 0.00],
-            2 => ['spot' => 0.00, 'reg' => 6.00],
-            3 => ['spot' => 0.00, 'reg' => 5.00],
+            1 => ['spot' => $rd3Matrix[1][1], 'reg' => 0.00],
+            2 => ['spot' => 0.00, 'reg' => $rd3Matrix[2][1]],
+            3 => ['spot' => 0.00, 'reg' => $rd3Matrix[3][1]],
         ]);
 
         $kspMatrix = DepositScheme::getOfficialKspBenefitMatrix();
@@ -1157,7 +1183,7 @@ class MultiYearDepositCommissionTest extends TestCase
         $this->assertSame(Commission::TYPE_REGULAR, $fd3Yr3->commission_type);
         $this->assertSame(3000.00, (float) $fd3Yr3->commission_amount);
 
-        // 3. RD 1 Year: 12 monthly Spot Commissions (12.000%), 0 Regular Commissions
+        // 3. RD 1 Year: 12 monthly Spot Commissions (8.000%), 0 Regular Commissions
         $rd1Deposit = Deposit::create([
             'deposit_number' => 'DEP_RD1_'.uniqid(),
             'customer_id' => $this->customer->id,
@@ -1177,9 +1203,9 @@ class MultiYearDepositCommissionTest extends TestCase
         $directRd1Comms = $rd1Comms->where('agent_id', $this->agent->id)->where('is_override', false);
 
         $this->assertCount(12, $directRd1Comms);
-        $this->assertTrue($directRd1Comms->every(fn ($c) => $c->commission_type === Commission::TYPE_SPOT && (int) $c->payout_year === 1 && (float) $c->commission_rate === 12.000 && (float) $c->commission_amount === 120.00));
+        $this->assertTrue($directRd1Comms->every(fn ($c) => $c->commission_type === Commission::TYPE_SPOT && (int) $c->payout_year === 1 && (float) $c->commission_rate === 8.000 && (float) $c->commission_amount === 80.00));
 
-        // 4. RD 3 Year: Year 1 = 12 Spot Commissions (12.000%), Year 2 = 12 Regular (6.000%), Year 3 = 12 Regular (5.000%)
+        // 4. RD 3 Year: Year 1 = 12 Spot Commissions (9.000%), Year 2 = 12 Regular (4.000%), Year 3 = 12 Regular (4.000%)
         $rd3Deposit = Deposit::create([
             'deposit_number' => 'DEP_RD3_'.uniqid(),
             'customer_id' => $this->customer->id,
@@ -1207,9 +1233,9 @@ class MultiYearDepositCommissionTest extends TestCase
         $this->assertCount(12, $rd3Yr2);
         $this->assertCount(12, $rd3Yr3);
 
-        $this->assertTrue($rd3Yr1->every(fn ($c) => $c->commission_type === Commission::TYPE_SPOT && (float) $c->commission_rate === 12.000 && (float) $c->commission_amount === 120.00));
-        $this->assertTrue($rd3Yr2->every(fn ($c) => $c->commission_type === Commission::TYPE_REGULAR && (float) $c->commission_rate === 6.000 && (float) $c->commission_amount === 60.00));
-        $this->assertTrue($rd3Yr3->every(fn ($c) => $c->commission_type === Commission::TYPE_REGULAR && (float) $c->commission_rate === 5.000 && (float) $c->commission_amount === 50.00));
+        $this->assertTrue($rd3Yr1->every(fn ($c) => $c->commission_type === Commission::TYPE_SPOT && (float) $c->commission_rate === 9.000 && (float) $c->commission_amount === 90.00));
+        $this->assertTrue($rd3Yr2->every(fn ($c) => $c->commission_type === Commission::TYPE_REGULAR && (float) $c->commission_rate === 4.000 && (float) $c->commission_amount === 40.00));
+        $this->assertTrue($rd3Yr3->every(fn ($c) => $c->commission_type === Commission::TYPE_REGULAR && (float) $c->commission_rate === 4.000 && (float) $c->commission_amount === 40.00));
 
         // 5. Kisan (KSP) 1 Year: Official Year 1 Spot Commission for FA (12.000% = ₹1,800.00 on ₹15,000), 0 Regular
         $ksp1Deposit = Deposit::create([

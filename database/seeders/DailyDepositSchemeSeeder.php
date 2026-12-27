@@ -58,19 +58,19 @@ class DailyDepositSchemeSeeder extends Seeder
             1 => [
                 'code' => 'DD1Y',
                 'name' => 'DD 1 Year (365 Days)',
-                'interest_rate' => 7.00,
+                'interest_rate' => 6.00,
                 'promotion_target_percentage' => 20.00,
             ],
             2 => [
                 'code' => 'DD2Y',
                 'name' => 'DD 2 Year (730 Days)',
-                'interest_rate' => 7.50,
+                'interest_rate' => 6.50,
                 'promotion_target_percentage' => 40.00,
             ],
             3 => [
                 'code' => 'DD3Y',
                 'name' => 'DD 3 Year (1095 Days)',
-                'interest_rate' => 8.00,
+                'interest_rate' => 7.00,
                 'promotion_target_percentage' => 50.00,
             ],
         ];

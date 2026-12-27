@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\DepositScheme;
+use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Tests\TestCase;
@@ -53,12 +54,13 @@ class DepositSchemeCodeGenerationFeatureTest extends TestCase
      */
     public function test_preview_code_endpoint_returns_generated_code_and_uniqueness(): void
     {
-        $admin = User::first() ?? User::create([
+        $role = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
+        $admin = User::create([
             'name' => 'Admin Test User',
             'email' => 'admin_preview_'.uniqid().'@example.com',
             'password' => bcrypt('password'),
-            'status' => 'active',
         ]);
+        $admin->roles()->attach($role->id);
 
         $response = $this->actingAs($admin)->getJson(route('admin.deposit-schemes.preview-code', [
             'name' => 'Kissan Dhan Samrudhi Plan',

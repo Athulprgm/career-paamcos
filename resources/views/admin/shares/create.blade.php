@@ -39,17 +39,17 @@
                 <div class="card-body p-4">
                     <div class="row g-3">
                         <!-- Holder Type -->
-                        <div class="col-md-4">
+                        <div class="col-md-5">
                             <label for="holder_type" class="form-label fw-medium">Shareholder Type <span class="text-danger">*</span></label>
                             <select name="holder_type" id="holder_type" class="form-select @error('holder_type') is-invalid @enderror" required>
-                                <option value="AGENT" {{ old('holder_type', $preselectedType) === 'AGENT' ? 'selected' : '' }}>Field Agent (Min 5 Initial)</option>
-                                <option value="CUSTOMER" {{ old('holder_type', $preselectedType) === 'CUSTOMER' ? 'selected' : '' }}>Customer / Member (Min 1 Initial)</option>
+                                <option value="AGENT" {{ old('holder_type', $preselectedType) === 'AGENT' ? 'selected' : '' }}>Field Agent (Min 5)</option>
+                                <option value="CUSTOMER" {{ old('holder_type', $preselectedType) === 'CUSTOMER' ? 'selected' : '' }}>Customer / Member (Min 1)</option>
                             </select>
                             @error('holder_type')<div class="invalid-feedback">{{ $message }}</div>@enderror
                         </div>
 
                         <!-- Holder Selector (Agent) -->
-                        <div class="col-md-8" id="agentSelectWrap">
+                        <div class="col-md-7" id="agentSelectWrap">
                             <label for="agent_holder_id" class="form-label fw-medium">Select Active Agent <span class="text-danger">*</span></label>
                             <select id="agent_holder_id" class="form-select @error('holder_id') is-invalid @enderror">
                                 <option value="">— Choose Agent —</option>
@@ -67,7 +67,7 @@
                         </div>
 
                         <!-- Holder Selector (Customer) -->
-                        <div class="col-md-8 d-none" id="customerSelectWrap">
+                        <div class="col-md-7 d-none" id="customerSelectWrap">
                             <label for="customer_holder_id" class="form-label fw-medium">Select Active Customer <span class="text-danger">*</span></label>
                             <select id="customer_holder_id" class="form-select @error('holder_id') is-invalid @enderror">
                                 <option value="">— Choose Customer —</option>

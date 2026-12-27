@@ -187,11 +187,17 @@
                         @if(is_array($req->requested_changes))
                             <div class="d-flex flex-column gap-1">
                                 @foreach($req->requested_changes as $key => $chg)
-                                    <div class="small">
+                                    <div class="small" style="max-width: 280px; overflow-wrap: anywhere;">
                                         <span class="badge bg-light text-dark border me-1">{{ $chg['field'] ?? ucfirst($key) }}</span>
-                                        <span class="text-danger text-decoration-line-through me-1">{{ $chg['old'] ?: 'None' }}</span>
-                                        <i class="bi bi-arrow-right small text-muted"></i>
-                                        <span class="text-success fw-bold ms-1">{{ $chg['new'] ?: 'None' }}</span>
+                                        @if($key === 'profile_image' || str_contains(strtolower((string) ($chg['field'] ?? '')), 'photo') || str_contains(strtolower((string) ($chg['field'] ?? '')), 'image'))
+                                            <span class="text-muted">{{ $chg['old'] ? 'Previous photo' : 'None' }}</span>
+                                            <i class="bi bi-arrow-right small text-muted mx-1"></i>
+                                            <span class="text-success fw-bold">New photo uploaded</span>
+                                        @else
+                                            <span class="text-danger text-decoration-line-through me-1">{{ \Illuminate\Support\Str::limit($chg['old'] ?: 'None', 32) }}</span>
+                                            <i class="bi bi-arrow-right small text-muted"></i>
+                                            <span class="text-success fw-bold ms-1">{{ \Illuminate\Support\Str::limit($chg['new'] ?: 'None', 32) }}</span>
+                                        @endif
                                     </div>
                                 @endforeach
                             </div>
@@ -212,10 +218,19 @@
                     </td>
                     <td>
                         @if($req->supporting_link)
-                            <a href="{{ $req->supporting_link }}" target="_blank" class="btn btn-outline-primary btn-sm py-0.5 px-2 rounded-pill d-inline-flex align-items-center gap-1" style="font-size: 0.78rem;" title="{{ $req->supporting_link }}">
-                                <i class="bi bi-link-45deg"></i>
-                                <span>Attached Link</span>
-                            </a>
+                            @php
+                                $safeLink = trim((string) $req->supporting_link);
+                                $isSafeHttpLink = filter_var($safeLink, FILTER_VALIDATE_URL) !== false
+                                    && \Illuminate\Support\Str::startsWith(strtolower($safeLink), ['http://', 'https://']);
+                            @endphp
+                            @if($isSafeHttpLink)
+                                <a href="{{ $safeLink }}" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary btn-sm py-0.5 px-2 rounded-pill d-inline-flex align-items-center gap-1" style="font-size: 0.78rem;" title="{{ $safeLink }}">
+                                    <i class="bi bi-link-45deg"></i>
+                                    <span>Attached Link</span>
+                                </a>
+                            @else
+                                <span class="text-muted small" title="Unsupported link protocol">{{ \Illuminate\Support\Str::limit($safeLink, 36) }}</span>
+                            @endif
                         @else
                             <span class="text-muted small">None</span>
                         @endif

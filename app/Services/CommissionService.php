@@ -16,6 +16,7 @@ use App\Models\DepositCollection;
 use App\Models\DepositScheme;
 use App\Models\DepositSchemeRankCommission;
 use App\Models\Lead;
+use App\Models\MailDeliveryLog;
 use App\Models\SchemeCommissionRule;
 use App\Models\User;
 use Carbon\Carbon;
@@ -1300,7 +1301,7 @@ class CommissionService
                     : ($scheme ? $this->resolveDynamicRule($scheme, $yr, $tenureMonths, $effectiveRank, $depositDate) : null);
 
                 $regularRate = $yrRule ? (float) $yrRule->regular_commission_rate : null;
-                $yrPeriod = $baseDate->copy()->addYears($yr - 1)->format('Y-m');
+                $yrPeriod = $baseDate->copy()->addYearsNoOverflow($yr - 1)->format('Y-m');
 
                 $regComm = $this->calculateAndCreateForDepositYear(
                     deposit: $deposit,
@@ -1462,6 +1463,21 @@ class CommissionService
             return $created;
         }
 
+        $hasBundledGapItems = $isGap && is_array($missingRanks) && $missingRanks !== [];
+        if ($hasBundledGapItems) {
+            $componentAnnualSum = '0.00';
+            foreach ($missingRanks as $item) {
+                $componentAnnualSum = $this->decimalAdd($componentAnnualSum, number_format((float) ($item['amount'] ?? 0), 2, '.', ''), 2);
+            }
+            if (is_array($ownAllocation) && $ownAllocation !== []) {
+                $componentAnnualSum = $this->decimalAdd($componentAnnualSum, number_format((float) ($ownAllocation['amount'] ?? 0), 2, '.', ''), 2);
+            }
+            if (bccomp($componentAnnualSum, '0.00', 2) > 0) {
+                $annualAmountStr = $componentAnnualSum;
+                $annualAmount = (float) $annualAmountStr;
+            }
+        }
+
         $sliceRate = (float) $this->roundHalfUpDecimal(bcdiv($annualRateDecimal, (string) $slicesInYear, 6), 3);
         $baseSliceAmountStr = bcdiv($annualAmountStr, (string) $slicesInYear, 2);
         $freqLabel = $payoutFreq->label();
@@ -1469,9 +1485,38 @@ class CommissionService
 
         for ($sliceIdx = 0; $sliceIdx < $slicesInYear; $sliceIdx++) {
             $sliceNum = $sliceIdx + 1;
-            $sliceAmountStr = ($sliceIdx === $slicesInYear - 1)
-                ? $this->decimalSub($annualAmountStr, $allocatedSum, 2)
-                : $baseSliceAmountStr;
+            $isLastSlice = ($sliceIdx === $slicesInYear - 1);
+
+            $sliceMissingRanks = null;
+            if ($hasBundledGapItems) {
+                $sliceMissingRanks = $this->scaleMissingRanksForSlice($missingRanks, $slicesInYear, $isLastSlice);
+            }
+
+            $sliceOwnAllocation = null;
+            if ($isGap && is_array($ownAllocation) && $ownAllocation !== []) {
+                $scaledOwn = $this->scaleMissingRanksForSlice([$ownAllocation], $slicesInYear, $isLastSlice);
+                $sliceOwnAllocation = $scaledOwn[0] ?? null;
+            }
+
+            if ($hasBundledGapItems) {
+                $sliceRateStr = '0.000';
+                $sliceAmountStr = '0.00';
+                foreach ($sliceMissingRanks as $item) {
+                    $sliceRateStr = bcadd($sliceRateStr, number_format((float) ($item['rate'] ?? 0), 3, '.', ''), 3);
+                    $sliceAmountStr = $this->decimalAdd($sliceAmountStr, number_format((float) ($item['amount'] ?? 0), 2, '.', ''), 2);
+                }
+                if (is_array($sliceOwnAllocation) && $sliceOwnAllocation !== []) {
+                    $sliceRateStr = bcadd($sliceRateStr, number_format((float) ($sliceOwnAllocation['rate'] ?? 0), 3, '.', ''), 3);
+                    $sliceAmountStr = $this->decimalAdd($sliceAmountStr, number_format((float) ($sliceOwnAllocation['amount'] ?? 0), 2, '.', ''), 2);
+                }
+                $effectiveSliceRate = (float) $sliceRateStr;
+            } else {
+                $sliceAmountStr = $isLastSlice
+                    ? $this->decimalSub($annualAmountStr, $allocatedSum, 2)
+                    : $baseSliceAmountStr;
+                $effectiveSliceRate = $sliceRate;
+            }
+
             $allocatedSum = $this->decimalAdd($allocatedSum, $sliceAmountStr, 2);
             $sliceAmount = (float) $sliceAmountStr;
 
@@ -1479,25 +1524,14 @@ class CommissionService
                 continue;
             }
 
-            $slicePeriod = $baseDate->copy()->addMonths($monthsCoveredBefore + ($sliceIdx * $stepMonths))->format('Y-m');
+            $slicePeriod = $baseDate->copy()->addMonthsNoOverflow($monthsCoveredBefore + ($sliceIdx * $stepMonths))->format('Y-m');
             $kindLabel = $isGap ? 'gap commission' : ($isOverride ? 'override commission' : 'commission');
             $customNotes = $isOverride
                 ? "Year {$year} ({$freqLabel} {$sliceNum}/{$slicesInYear}, {$slicePeriod}) {$kindLabel} from downline Agent {$sourceAgent?->name} for Deposit {$deposit->deposit_number}"
                 : "Year {$year} ({$freqLabel} {$sliceNum}/{$slicesInYear}, {$slicePeriod}) commission for Deposit {$deposit->deposit_number}";
             $customRemarks = $isOverride
-                ? "Year {$year} {$freqLabel} {$sliceNum}/{$slicesInYear} ".($isGap ? 'gap' : 'override')." at {$sliceRate}% ({$annualRate}% p.a.)"
-                : "Year {$year} {$freqLabel} {$sliceNum}/{$slicesInYear} at {$sliceRate}% ({$annualRate}% p.a.)";
-
-            $sliceMissingRanks = null;
-            if ($isGap && is_array($missingRanks) && $missingRanks !== []) {
-                $sliceMissingRanks = $this->scaleMissingRanksForSlice($missingRanks, $slicesInYear, $sliceIdx === $slicesInYear - 1);
-            }
-
-            $sliceOwnAllocation = null;
-            if ($isGap && is_array($ownAllocation) && $ownAllocation !== []) {
-                $scaledOwn = $this->scaleMissingRanksForSlice([$ownAllocation], $slicesInYear, $sliceIdx === $slicesInYear - 1);
-                $sliceOwnAllocation = $scaledOwn[0] ?? null;
-            }
+                ? "Year {$year} {$freqLabel} {$sliceNum}/{$slicesInYear} ".($isGap ? 'gap' : 'override')." at {$effectiveSliceRate}% ({$annualRate}% p.a.)"
+                : "Year {$year} {$freqLabel} {$sliceNum}/{$slicesInYear} at {$effectiveSliceRate}% ({$annualRate}% p.a.)";
 
             $comm = $this->calculateAndCreateForDepositYear(
                 deposit: $deposit,
@@ -1508,7 +1542,7 @@ class CommissionService
                 isOverride: $isOverride,
                 sourceAgent: $sourceAgent,
                 commissionType: Commission::TYPE_REGULAR,
-                customRate: $sliceRate,
+                customRate: $effectiveSliceRate,
                 period: $slicePeriod,
                 customAmount: $sliceAmount,
                 allowMultiplePerYear: true,
@@ -1638,7 +1672,7 @@ class CommissionService
             ->where('agent_id', $agent->id)
             ->where('commission_type', $commissionType)
             ->where('is_gap', $isGap)
-            ->where('status', '!=', Commission::STATUS_REJECTED)
+            ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
             ->where(function ($q) use ($year) {
                 $q->where('payout_year', $year);
                 if ($year === 1) {
@@ -1653,6 +1687,9 @@ class CommissionService
         $existing = $existingQuery->first();
 
         if ($existing) {
+            if ($existing->isRejected()) {
+                return null;
+            }
             if ($existing->payout_year === null && $year === 1) {
                 $existing->update(['payout_year' => 1]);
             }
@@ -1700,7 +1737,7 @@ class CommissionService
                 ->where('agent_id', $agent->id)
                 ->where('commission_type', $commissionType)
                 ->where('is_gap', $isGap)
-                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                 ->where(function ($q) use ($year) {
                     $q->where('payout_year', $year);
                     if ($year === 1) {
@@ -1715,6 +1752,9 @@ class CommissionService
             $existing = $lockedQuery->lockForUpdate()->first();
 
             if ($existing) {
+                if ($existing->isRejected()) {
+                    return null;
+                }
                 if ($existing->payout_year === null && $year === 1) {
                     $existing->update(['payout_year' => 1]);
                 }
@@ -1910,7 +1950,7 @@ class CommissionService
                 ->where('agent_id', $agent->id)
                 ->where('commission_type', $commissionType)
                 ->where('is_gap', $isGap)
-                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                 ->where(function ($q) use ($year) {
                     $q->where('payout_year', $year);
                     if ($year === 1) {
@@ -1924,7 +1964,7 @@ class CommissionService
 
             $existingAfterRace = $retryQuery->first();
             if ($existingAfterRace) {
-                return $existingAfterRace;
+                return $existingAfterRace->isRejected() ? null : $existingAfterRace;
             }
 
             throw $e;
@@ -2155,7 +2195,7 @@ class CommissionService
                 $skipForSchedule = Commission::where('deposit_id', $deposit->id)
                     ->where('agent_id', $agent->id)
                     ->where('is_override', false)
-                    ->where('status', '!=', Commission::STATUS_REJECTED)
+                    ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                     ->lockForUpdate()
                     ->exists();
             } elseif ($commissionPayoutFreq === PaymentFrequency::Yearly && $depositPayFreq !== PaymentFrequency::Yearly) {
@@ -2163,7 +2203,7 @@ class CommissionService
                     ->where('agent_id', $agent->id)
                     ->where('is_override', false)
                     ->where('payout_year', $policyYear)
-                    ->where('status', '!=', Commission::STATUS_REJECTED)
+                    ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                     ->lockForUpdate()
                     ->exists();
             }
@@ -2454,10 +2494,10 @@ class CommissionService
             return ['eligible' => false, 'reason' => 'No payment recorded for this collection.', 'rule' => null];
         }
 
-        // 6. Duplicate check: commission must not have already been generated for this collection
+        // 6. Duplicate check: commission must not have already been generated (or manually rejected) for this collection
         $alreadyGenerated = Commission::where('deposit_collection_id', $collection->id)
             ->where('agent_id', $agent->id)
-            ->where('status', '!=', Commission::STATUS_REJECTED)
+            ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
             ->exists();
         if ($alreadyGenerated) {
             return ['eligible' => false, 'reason' => 'Commission has already been generated for this collection.', 'rule' => null];
@@ -2549,7 +2589,7 @@ class CommissionService
             // Re-check duplicate inside transaction lock
             $existing = Commission::where('deposit_collection_id', $lockedColl->id)
                 ->where('agent_id', $lockedColl->agent_id)
-                ->where('status', '!=', Commission::STATUS_REJECTED)
+                ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                 ->lockForUpdate()
                 ->first();
 
@@ -2754,12 +2794,24 @@ class CommissionService
                     $bundleCommNum = Commission::generateCommissionNumber();
                     $recipientRank = $bundle['recipient_rank'];
                     $recipientLevel = $this->getRankOrder($recipientRank);
+                    $bundleOwnAlloc = ($bundleIsGap && is_array($bundle['own_allocation'] ?? null)) ? $bundle['own_allocation'] : null;
+                    $ownRankObj = $bundleOwnAlloc['rank'] ?? $bundle['original_rank'] ?? null;
                     $missingLabel = ($bundleIsGap && ! empty($bundle['missing_ranks']))
                         ? $this->formatRankRangesLabel(array_column($bundle['missing_ranks'], 'rank_level'))
                         : '';
                     $singleGapItem = ($bundleIsGap && is_array($bundle['missing_ranks']) && count($bundle['missing_ranks']) === 1)
                         ? $bundle['missing_ranks'][0]
                         : null;
+
+                    $resolvedOriginalRankId = $bundleOwnAlloc
+                        ? $ownRankObj?->id
+                        : ($bundleIsGap ? ($singleGapItem['rank_id'] ?? null) : $bundle['original_rank']?->id);
+                    $resolvedOriginalRankLevel = $bundleOwnAlloc
+                        ? ($this->getRankOrder($ownRankObj) ?: null)
+                        : ($bundleIsGap ? ($singleGapItem['rank_level'] ?? null) : ($this->getRankOrder($bundle['original_rank']) ?: null));
+                    $resolvedOriginalRankName = $bundleOwnAlloc
+                        ? $ownRankObj?->name
+                        : ($bundleIsGap ? ($singleGapItem['rank_name'] ?? null) : $bundle['original_rank']?->name);
 
                     $bundleComm = Commission::create([
                         'commission_number' => $bundleCommNum,
@@ -2789,19 +2841,23 @@ class CommissionService
                         'created_by' => $creator?->id ?? auth()->id(),
                         'member_code' => $recipient->member_code ?? $recipient->agent_id,
                         'rank_id' => $recipientRank?->id ?? $recipient->rank_id,
-                        'original_rank_id' => $bundleIsGap ? ($singleGapItem['rank_id'] ?? null) : $bundle['original_rank']?->id,
-                        'original_rank_level' => $bundleIsGap ? ($singleGapItem['rank_level'] ?? null) : ($this->getRankOrder($bundle['original_rank']) ?: null),
-                        'original_rank_name' => $bundleIsGap ? ($singleGapItem['rank_name'] ?? null) : $bundle['original_rank']?->name,
+                        'original_rank_id' => $resolvedOriginalRankId,
+                        'original_rank_level' => $resolvedOriginalRankLevel,
+                        'original_rank_name' => $resolvedOriginalRankName,
                         'recipient_rank_level' => $recipientLevel > 0 ? $recipientLevel : null,
                         'recipient_rank_name' => $recipientRank?->name,
                         'missing_ranks' => $bundleIsGap ? array_values($bundle['missing_ranks']) : null,
                         'allocation_reason' => $bundle['allocation_reason'],
-                        'notes' => $bundleIsGap
-                            ? "{$typeLabel} gap commission ({$missingLabel}, Collection [{$lockedColl->collection_number}]) from {$directAgent->name}"
-                            : "{$typeLabel} override commission (Collection [{$lockedColl->collection_number}]) from {$directAgent->name}",
-                        'payout_remarks' => $bundleIsGap
-                            ? "{$typeLabel} gap commission ({$missingLabel}) at {$bundleRate}%"
-                            : "{$typeLabel} override commission at {$bundleRate}%",
+                        'notes' => $bundleOwnAlloc
+                            ? "{$typeLabel} Super Admin + Gap commission ({$missingLabel}, Collection [{$lockedColl->collection_number}]) from {$directAgent->name}"
+                            : ($bundleIsGap
+                                ? "{$typeLabel} gap commission ({$missingLabel}, Collection [{$lockedColl->collection_number}]) from {$directAgent->name}"
+                                : "{$typeLabel} override commission (Collection [{$lockedColl->collection_number}]) from {$directAgent->name}"),
+                        'payout_remarks' => $bundleOwnAlloc
+                            ? "{$typeLabel} Super Admin + Gap ({$missingLabel}) at {$bundleRate}%"
+                            : ($bundleIsGap
+                                ? "{$typeLabel} gap commission ({$missingLabel}) at {$bundleRate}%"
+                                : "{$typeLabel} override commission at {$bundleRate}%"),
                     ]);
 
                     $this->recordRankAllocationsForCommission(
@@ -2818,7 +2874,8 @@ class CommissionService
                         isGap: $bundleIsGap,
                         missingRanks: $bundle['missing_ranks'],
                         originalRank: $bundle['original_rank'],
-                        allocationReason: $bundle['allocation_reason']
+                        allocationReason: $bundle['allocation_reason'],
+                        ownAllocation: $bundleOwnAlloc
                     );
 
                     AuditLog::record(
@@ -2832,6 +2889,8 @@ class CommissionService
                             'source_agent_id' => $directAgent->id,
                             'is_gap' => $bundleIsGap,
                             'allocation_type' => $bundleComm->allocation_type,
+                            'original_rank_id' => $resolvedOriginalRankId,
+                            'original_rank_level' => $resolvedOriginalRankLevel,
                             'missing_ranks' => $bundleIsGap ? $bundle['missing_ranks'] : null,
                             'allocation_reason' => $bundle['allocation_reason'],
                             'rate' => $bundleRate,
@@ -2963,36 +3022,110 @@ class CommissionService
     }
 
     /**
+     * Reverse all active (PENDING, APPROVED, PAYABLE) commissions linked to a DepositCollection.
+     * Already-PAID commissions are left untouched and logged as requiring manual clawback.
+     *
+     * @return int Number of commission ledger records reversed.
+     */
+    public function reverseForCollection(DepositCollection $collection, ?User $actor = null, ?string $reason = null): int
+    {
+        $cleanReason = trim((string) ($reason ?? 'Collection reversed'));
+        if ($cleanReason === '') {
+            $cleanReason = 'Collection reversed';
+        }
+
+        return DB::transaction(function () use ($collection, $actor, $cleanReason): int {
+            $commissions = Commission::where('deposit_collection_id', $collection->id)
+                ->whereIn('status', [Commission::STATUS_PENDING, Commission::STATUS_APPROVED, Commission::STATUS_PAYABLE])
+                ->lockForUpdate()
+                ->get();
+
+            $paidCount = Commission::where('deposit_collection_id', $collection->id)
+                ->where('status', Commission::STATUS_PAID)
+                ->lockForUpdate()
+                ->count();
+
+            if ($paidCount > 0) {
+                Log::warning("Collection [{$collection->collection_number}] reversed with {$paidCount} already-PAID commission(s) requiring manual clawback review.");
+            }
+
+            $actorId = $actor?->id ?? auth()->id();
+            $actorName = $actor?->name ?? (auth()->user()?->name ?? 'System');
+            $reversedCount = 0;
+
+            foreach ($commissions as $comm) {
+                $oldStatus = $comm->status;
+                $rejectionReason = "Collection [{$collection->collection_number}] reversed: {$cleanReason}";
+
+                $comm->update([
+                    'status' => Commission::STATUS_REJECTED,
+                    'rejected_by' => $actorId,
+                    'rejected_at' => now(),
+                    'rejection_reason' => $rejectionReason,
+                ]);
+
+                $this->reverseAllocationsForCommission($comm);
+
+                AuditLog::record(
+                    event: 'collection_commission_reversed',
+                    description: ($comm->isGap() ? 'Gap commission' : 'Commission')." [{$comm->commission_number}] reversed by {$actorName} due to reversal of Collection [{$collection->collection_number}]. Reason: {$cleanReason}",
+                    auditable: $comm,
+                    oldValues: ['status' => $oldStatus],
+                    newValues: [
+                        'status' => Commission::STATUS_REJECTED,
+                        'is_gap' => (bool) $comm->is_gap,
+                        'allocation_type' => $comm->allocation_type,
+                        'deposit_collection_id' => $collection->id,
+                        'rejection_reason' => $rejectionReason,
+                        'rejected_by' => $actorId,
+                        'rejected_at' => now()->toDateTimeString(),
+                    ],
+                    amount: (float) $comm->commission_amount
+                );
+
+                $reversedCount++;
+            }
+
+            return $reversedCount;
+        });
+    }
+
+    /**
      * Approve commission: PENDING -> APPROVED
      *
      * @throws ValidationException
      */
     public function approve(Commission $commission, User $user): Commission
     {
-        $this->authorizeAdminAction($commission, $user);
+        $approved = DB::transaction(function () use ($commission, $user): Commission {
+            /** @var Commission $locked */
+            $locked = Commission::whereKey($commission->id)->lockForUpdate()->firstOrFail();
 
-        if ($commission->deposit && in_array($commission->deposit->status, [Deposit::STATUS_REJECTED, Deposit::STATUS_DRAFT], true)) {
-            throw ValidationException::withMessages([
-                'status' => "Invalid status transition: Cannot approve commission for a {$commission->deposit->status} deposit.",
-            ]);
-        }
+            $this->authorizeAdminAction($locked, $user);
 
-        if ($commission->collection && $commission->collection->isCancelled()) {
-            throw ValidationException::withMessages([
-                'status' => 'Invalid status transition: Cannot approve commission for a cancelled collection.',
-            ]);
-        }
+            if (! $locked->canBeApproved()) {
+                throw ValidationException::withMessages([
+                    'status' => "Invalid status transition: Commission with status '{$locked->status}' cannot be approved.",
+                ]);
+            }
 
-        if (! $commission->canBeApproved()) {
-            throw ValidationException::withMessages([
-                'status' => "Invalid status transition: Commission with status '{$commission->status}' cannot be approved.",
-            ]);
-        }
+            $deposit = $locked->deposit_id ? Deposit::whereKey($locked->deposit_id)->first() : null;
+            if ($deposit && ! in_array(strtoupper((string) $deposit->status), [Deposit::STATUS_APPROVED, Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED], true)) {
+                throw ValidationException::withMessages([
+                    'status' => "Invalid status transition: Cannot approve commission for a {$deposit->status} deposit.",
+                ]);
+            }
 
-        return DB::transaction(function () use ($commission, $user) {
-            $oldStatus = $commission->status;
+            $collection = $locked->deposit_collection_id ? DepositCollection::whereKey($locked->deposit_collection_id)->first() : null;
+            if ($collection && ($collection->isCancelled() || in_array(strtoupper((string) $collection->status), ['REVERSED', 'REJECTED'], true))) {
+                throw ValidationException::withMessages([
+                    'status' => "Invalid status transition: Cannot approve commission for a {$collection->status} collection.",
+                ]);
+            }
 
-            $commission->update([
+            $oldStatus = $locked->status;
+
+            $locked->update([
                 'status' => Commission::STATUS_APPROVED,
                 'approved_by' => $user->id,
                 'approved_at' => now(),
@@ -3000,21 +3133,35 @@ class CommissionService
 
             AuditLog::record(
                 event: 'commission_approved',
-                description: "Commission [{$commission->commission_number}] was approved by {$user->name}.",
-                auditable: $commission,
+                description: "Commission [{$locked->commission_number}] was approved by {$user->name}.",
+                auditable: $locked,
                 oldValues: ['status' => $oldStatus],
                 newValues: ['status' => Commission::STATUS_APPROVED, 'approved_by' => $user->id, 'approved_at' => now()->toDateTimeString()],
-                amount: (float) $commission->calculated_amount
+                amount: (float) $locked->calculated_amount
             );
 
             try {
-                app(AgentNotificationService::class)->notifyCommissionEvent($commission, 'approved', performedBy: $user);
+                app(AgentNotificationService::class)->notifyCommissionEvent($locked, 'approved', performedBy: $user);
             } catch (\Throwable $e) {
                 Log::warning("Commission approved notification error: {$e->getMessage()}");
             }
 
-            return $commission;
+            return $locked;
         });
+
+        try {
+            app(MailDeliveryService::class)->sendCommissionStatus(
+                commission: $approved->fresh(),
+                eventType: 'approved',
+                triggerType: MailDeliveryLog::TRIGGER_AUTO,
+                actor: $user,
+                respectToggle: true,
+            );
+        } catch (\Throwable $e) {
+            Log::warning("Commission approved email error: {$e->getMessage()}");
+        }
+
+        return $approved;
     }
 
     /**
@@ -3024,49 +3171,52 @@ class CommissionService
      */
     public function reject(Commission $commission, string $reason, User $user): Commission
     {
-        $this->authorizeAdminAction($commission, $user);
+        return DB::transaction(function () use ($commission, $reason, $user): Commission {
+            /** @var Commission $locked */
+            $locked = Commission::whereKey($commission->id)->lockForUpdate()->firstOrFail();
 
-        if (! $commission->canBeRejected()) {
-            throw ValidationException::withMessages([
-                'status' => "Invalid status transition: Commission with status '{$commission->status}' cannot be rejected.",
-            ]);
-        }
+            $this->authorizeAdminAction($locked, $user);
 
-        return DB::transaction(function () use ($commission, $reason, $user) {
-            $oldStatus = $commission->status;
+            if (! $locked->canBeRejected()) {
+                throw ValidationException::withMessages([
+                    'status' => "Invalid status transition: Commission with status '{$locked->status}' cannot be rejected.",
+                ]);
+            }
 
-            $commission->update([
+            $oldStatus = $locked->status;
+
+            $locked->update([
                 'status' => Commission::STATUS_REJECTED,
                 'rejected_by' => $user->id,
                 'rejected_at' => now(),
                 'rejection_reason' => $reason,
             ]);
 
-            $this->reverseAllocationsForCommission($commission);
+            $this->reverseAllocationsForCommission($locked);
 
             AuditLog::record(
                 event: 'commission_rejected',
-                description: ($commission->isGap() ? 'Gap commission' : 'Commission')." [{$commission->commission_number}] was rejected by {$user->name}. Reason: {$reason}",
-                auditable: $commission,
+                description: ($locked->isGap() ? 'Gap commission' : 'Commission')." [{$locked->commission_number}] was rejected by {$user->name}. Reason: {$reason}",
+                auditable: $locked,
                 oldValues: ['status' => $oldStatus],
                 newValues: [
                     'status' => Commission::STATUS_REJECTED,
-                    'is_gap' => (bool) $commission->is_gap,
-                    'allocation_type' => $commission->allocation_type,
+                    'is_gap' => (bool) $locked->is_gap,
+                    'allocation_type' => $locked->allocation_type,
                     'rejected_by' => $user->id,
                     'rejected_at' => now()->toDateTimeString(),
                     'rejection_reason' => $reason,
                 ],
-                amount: (float) $commission->calculated_amount
+                amount: (float) $locked->calculated_amount
             );
 
             try {
-                app(AgentNotificationService::class)->notifyCommissionEvent($commission, 'rejected', $reason, performedBy: $user);
+                app(AgentNotificationService::class)->notifyCommissionEvent($locked, 'rejected', $reason, performedBy: $user);
             } catch (\Throwable $e) {
                 Log::warning("Commission rejected notification error: {$e->getMessage()}");
             }
 
-            return $commission;
+            return $locked;
         });
     }
 
@@ -3077,38 +3227,55 @@ class CommissionService
      */
     public function markPayable(Commission $commission, User $user): Commission
     {
-        $this->authorizeAdminAction($commission, $user);
+        $payable = DB::transaction(function () use ($commission, $user): Commission {
+            /** @var Commission $locked */
+            $locked = Commission::whereKey($commission->id)->lockForUpdate()->firstOrFail();
 
-        if (! $commission->canBeMarkedPayable()) {
-            throw ValidationException::withMessages([
-                'status' => "Invalid status transition: Only APPROVED commissions can be marked as PAYABLE. Current status: '{$commission->status}'.",
-            ]);
-        }
+            $this->authorizeAdminAction($locked, $user);
 
-        return DB::transaction(function () use ($commission, $user) {
-            $oldStatus = $commission->status;
+            if (! $locked->canBeMarkedPayable()) {
+                throw ValidationException::withMessages([
+                    'status' => "Invalid status transition: Only APPROVED commissions can be marked as PAYABLE. Current status: '{$locked->status}'.",
+                ]);
+            }
 
-            $commission->update([
+            $oldStatus = $locked->status;
+
+            $locked->update([
                 'status' => Commission::STATUS_PAYABLE,
             ]);
 
             AuditLog::record(
                 event: 'commission_marked_payable',
-                description: "Commission [{$commission->commission_number}] marked as PAYABLE by {$user->name}.",
-                auditable: $commission,
+                description: "Commission [{$locked->commission_number}] marked as PAYABLE by {$user->name}.",
+                auditable: $locked,
                 oldValues: ['status' => $oldStatus],
                 newValues: ['status' => Commission::STATUS_PAYABLE],
-                amount: (float) $commission->calculated_amount
+                amount: (float) $locked->calculated_amount
             );
 
             try {
-                app(AgentNotificationService::class)->notifyCommissionEvent($commission, 'payable', performedBy: $user);
+                app(AgentNotificationService::class)->notifyCommissionEvent($locked, 'payable', performedBy: $user);
             } catch (\Throwable $e) {
                 Log::warning("Commission payable notification error: {$e->getMessage()}");
             }
 
-            return $commission;
+            return $locked;
         });
+
+        try {
+            app(MailDeliveryService::class)->sendCommissionStatus(
+                commission: $payable->fresh(),
+                eventType: 'payable',
+                triggerType: MailDeliveryLog::TRIGGER_AUTO,
+                actor: $user,
+                respectToggle: true,
+            );
+        } catch (\Throwable $e) {
+            Log::warning("Commission payable email error: {$e->getMessage()}");
+        }
+
+        return $payable;
     }
 
     /**
@@ -3126,7 +3293,7 @@ class CommissionService
             ]);
         }
 
-        return DB::transaction(function () use ($commission, $paymentData, $user) {
+        $paid = DB::transaction(function () use ($commission, $paymentData, $user) {
             /** @var Commission $locked */
             $locked = Commission::where('id', $commission->id)->lockForUpdate()->firstOrFail();
 
@@ -3141,6 +3308,18 @@ class CommissionService
                 : Carbon::today()->toDateString();
 
             $oldStatus = $locked->status;
+            $paymentNote = trim((string) ($paymentData['notes'] ?? ''));
+            $updatedNotes = $locked->notes;
+            $updatedRemarks = $locked->payout_remarks;
+
+            if ($paymentNote !== '') {
+                $updatedNotes = ! empty($locked->notes)
+                    ? trim((string) $locked->notes)."\nPayment Note: {$paymentNote}"
+                    : "Payment Note: {$paymentNote}";
+                if (empty($updatedRemarks)) {
+                    $updatedRemarks = $paymentNote;
+                }
+            }
 
             $locked->update([
                 'status' => Commission::STATUS_PAID,
@@ -3149,13 +3328,15 @@ class CommissionService
                 'payment_date' => $paymentDate,
                 'payment_method' => $paymentData['payment_method'] ?? 'BANK_TRANSFER',
                 'payment_reference' => $paymentData['reference_number'] ?? null,
-                'notes' => $paymentData['notes'] ?? $locked->notes,
-                'payout_remarks' => $paymentData['notes'] ?? $locked->payout_remarks,
+                'notes' => $updatedNotes,
+                'payout_remarks' => $updatedRemarks,
             ]);
+
+            $recipientName = Agent::withTrashed()->find($locked->agent_id)?->name ?? 'Deleted Agent';
 
             AuditLog::record(
                 event: 'commission_paid',
-                description: "Paid commission [{$locked->commission_number}] of ₹".number_format($locked->calculated_amount, 2)." to Agent [{$locked->agent->name}] via {$locked->payment_method} by {$user->name}.",
+                description: "Paid commission [{$locked->commission_number}] of ₹".number_format($locked->calculated_amount, 2)." to Agent [{$recipientName}] via {$locked->payment_method} by {$user->name}.",
                 auditable: $locked,
                 oldValues: ['status' => $oldStatus],
                 newValues: [
@@ -3165,6 +3346,7 @@ class CommissionService
                     'payment_date' => $paymentDate,
                     'payment_method' => $locked->payment_method,
                     'payment_reference' => $locked->payment_reference,
+                    'payment_notes' => $paymentNote !== '' ? $paymentNote : null,
                 ],
                 amount: (float) $locked->calculated_amount
             );
@@ -3177,6 +3359,20 @@ class CommissionService
 
             return $locked;
         });
+
+        try {
+            app(MailDeliveryService::class)->sendCommissionStatus(
+                commission: $paid->fresh(),
+                eventType: 'paid',
+                triggerType: MailDeliveryLog::TRIGGER_AUTO,
+                actor: $user,
+                respectToggle: true,
+            );
+        } catch (\Throwable $e) {
+            Log::warning("Commission paid email error: {$e->getMessage()}");
+        }
+
+        return $paid;
     }
 
     /**
@@ -3663,15 +3859,15 @@ class CommissionService
         $current = $originatingAgent;
 
         while ($current->parent_agent_id) {
-            $ancestor = Agent::with('rank')->find($current->parent_agent_id);
+            $ancestor = Agent::withTrashed()->with('rank')->find($current->parent_agent_id);
             if (! $ancestor || isset($visited[(int) $ancestor->id])) {
                 break;
             }
             $visited[(int) $ancestor->id] = true;
             $current = $ancestor;
 
-            // Inactive / suspended / non-active members cannot collect rank or gap commissions
-            if (! $ancestor->isActive()) {
+            // Soft-deleted / inactive / suspended / non-active members cannot collect rank or gap commissions
+            if ($ancestor->trashed() || ! $ancestor->isActive()) {
                 continue;
             }
 
@@ -4288,8 +4484,8 @@ class CommissionService
     public function getTransactionBreakdown(Commission $commission): array
     {
         $commQuery = Commission::with([
-            'agent.rank',
-            'sourceAgent.rank',
+            'agent' => fn ($q) => $q->withTrashed()->with('rank'),
+            'sourceAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'originalRank',
             'lead',
             'deposit.scheme',
@@ -4313,8 +4509,8 @@ class CommissionService
             ->get();
 
         $allocQuery = CommissionRankAllocation::with([
-            'originatingAgent.rank',
-            'recipientAgent.rank',
+            'originatingAgent' => fn ($q) => $q->withTrashed()->with('rank'),
+            'recipientAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'originalRank',
             'recipientRank',
             'commission',
@@ -4368,6 +4564,27 @@ class CommissionService
             'gap_total' => (float) $gapSum,
             'grand_total' => (float) $grandSum,
         ];
+    }
+
+    /**
+     * Restrict a commission query to active rows OR manually rejected rows,
+     * while allowing system-reversed/recalculated rows (deposit/lead/collection reversal) to be regenerated.
+     */
+    protected function applyActiveOrManuallyRejectedConstraint($query): void
+    {
+        $query->where('status', '!=', Commission::STATUS_REJECTED)
+            ->orWhere(function ($rq): void {
+                $rq->where('status', Commission::STATUS_REJECTED)
+                    ->where(function ($rrq): void {
+                        $rrq->whereNull('rejection_reason')
+                            ->orWhere(function ($nrq): void {
+                                $nrq->where('rejection_reason', 'not like', 'Deposit [%] cancelled/rejected:%')
+                                    ->where('rejection_reason', 'not like', 'Deposit [%] modified:%')
+                                    ->where('rejection_reason', 'not like', 'Lead [%] cancelled/reversed:%')
+                                    ->where('rejection_reason', 'not like', 'Collection [%] reversed:%');
+                            });
+                    });
+            });
     }
 
     /**

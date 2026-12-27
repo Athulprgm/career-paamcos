@@ -2,11 +2,14 @@
 
 namespace App\Http\Controllers\Api\Agent;
 
+use App\Models\Agent;
 use App\Models\AgentProfileChangeRequest;
+use App\Models\User;
 use App\Services\ProfileImageService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class ProfileController extends BaseAgentApiController
@@ -20,7 +23,7 @@ class ProfileController extends BaseAgentApiController
 
         return response()->json(array_merge(
             $this->formatAgentUser($agent),
-            ['share_invoices' => $this->buildShareInvoicesPayload($agent)]
+            ['share_invoices' => $agent->isPigmiOnly() ? [] : $this->buildShareInvoicesPayload($agent)]
         ));
     }
 
@@ -30,6 +33,7 @@ class ProfileController extends BaseAgentApiController
     public function shareCard(): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
+        $this->ensureFullAgentAccess($agent);
 
         return response()->json([
             'share_card' => $this->buildShareCardPayload($agent),
@@ -138,14 +142,40 @@ class ProfileController extends BaseAgentApiController
             ], 422);
         }
 
+        $emailAction = $request->input('email_action');
+        $emailRules = ['nullable', 'email', 'max:255'];
+        if ($emailAction !== 'delete') {
+            $emailRules[] = Rule::unique('agents', 'email')
+                ->whereNull('deleted_at')
+                ->ignore($agent->id);
+            $emailRules[] = Rule::unique('users', 'email')
+                ->ignore($agent->user_id);
+            $emailRules[] = function ($attribute, $value, $fail) use ($agent): void {
+                if (empty($value) || strtolower((string) $value) === strtolower((string) $agent->email)) {
+                    return;
+                }
+                $lower = strtolower((string) $value);
+                $userExists = User::whereRaw('LOWER(email) = ?', [$lower])
+                    ->when($agent->user_id, fn ($q) => $q->where('id', '!=', $agent->user_id))
+                    ->exists();
+                $agentExists = Agent::whereRaw('LOWER(email) = ?', [$lower])
+                    ->whereNull('deleted_at')
+                    ->where('id', '!=', $agent->id)
+                    ->exists();
+                if ($userExists || $agentExists) {
+                    $fail('This email address is already registered to another account.');
+                }
+            };
+        }
+
         $validated = $request->validate([
             'name' => ['nullable', 'string', 'max:255'],
             'phone' => ['nullable', 'string', 'max:30'],
-            'email' => ['nullable', 'email', 'max:255'],
+            'email' => $emailRules,
             'email_action' => ['nullable', 'in:update,delete'],
             'place' => ['nullable', 'string', 'max:255'],
             'reason' => ['nullable', 'string', 'max:1000'],
-            'supporting_link' => ['nullable', 'string', 'max:1024'],
+            'supporting_link' => ['nullable', 'url:http,https', 'max:1024'],
             'is_urgent' => ['nullable', 'boolean'],
             'profile_image' => ['nullable', 'image', 'max:5120'],
         ]);
@@ -200,8 +230,9 @@ class ProfileController extends BaseAgentApiController
 
         $imagePath = null;
         if ($request->hasFile('profile_image')) {
-            $imagePath = app(ProfileImageService::class)->upload(
+            $imagePath = app(ProfileImageService::class)->saveImage(
                 $request->file('profile_image'),
+                null,
                 'agents/requests'
             );
             $requestedChanges['profile_image'] = [

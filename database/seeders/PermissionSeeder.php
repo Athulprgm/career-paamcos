@@ -70,11 +70,6 @@ class PermissionSeeder extends Seeder
                 'description' => 'View customer directory, profiles, and associated deposit portfolios.',
             ],
             [
-                'slug' => 'create-customers',
-                'name' => 'Create Customers',
-                'description' => 'Register and onboard new customers and account holders.',
-            ],
-            [
                 'slug' => 'edit-customers',
                 'name' => 'Edit Customers',
                 'description' => 'Update customer profile information, contact numbers, and addresses.',
@@ -255,7 +250,6 @@ class PermissionSeeder extends Seeder
             'view-ranks',
             'view-employees',
             'view-customers',
-            'create-customers',
             'edit-customers',
             'view-schemes',
             'view-deposits',
@@ -279,7 +273,6 @@ class PermissionSeeder extends Seeder
         ],
         'facilitator' => [
             'view-customers',
-            'create-customers',
             'view-leads',
             'manage-leads',
             'view-schemes',

@@ -57,10 +57,14 @@
 <!-- Sidebar -->
 <nav id="sidebar">
     @php
+        $isPigmiOnlyAgent = auth()->check()
+            && auth()->user()->isAgent()
+            && ! auth()->user()->isAdmin()
+            && (auth()->user()->agentProfile?->isPigmiOnly() ?? false);
         $navDashboardUrl = (auth()->check() && auth()->user()->isBranchAdmin())
             ? route('branch-admin.dashboard')
             : ((auth()->check() && auth()->user()->isAgent() && !auth()->user()->isAdmin())
-                ? route('agent.dashboard')
+                ? ($isPigmiOnlyAgent ? route('agent.pigmi.dashboard') : route('agent.dashboard'))
                 : ((auth()->check() && auth()->user()->isStaff() && !auth()->user()->isAdmin())
                     ? route('staff.dashboard')
                     : route('superadmin.dashboard')));
@@ -312,6 +316,14 @@
                         <span>Deposit Schemes</span>
                     </a>
                 </div>
+
+                <div class="tree-branch-item">
+                    <a href="{{ route('superadmin.financial-policies.index') }}"
+                       class="tree-link-node {{ request()->routeIs('superadmin.financial-policies.*') ? 'active' : '' }}">
+                        <i class="bi bi-shield-check"></i>
+                        <span>Closure &amp; Penalty Rules</span>
+                    </a>
+                </div>
                 @endif
             </div>
         </div>
@@ -360,8 +372,23 @@
             $isPigmiActive = request()->routeIs('admin.pigmi.*');
             $pendingPigmiCount = 0;
             try {
-                if (\Illuminate\Support\Facades\Schema::hasTable('pigmi_collections')) {
-                    $pendingPigmiCount = \App\Models\PigmiCollection::where('status', \App\Models\PigmiCollection::STATUS_PENDING)->count();
+                $navUser = auth()->user();
+                $navBranchId = ($navUser && ! $navUser->isSuperAdmin())
+                    ? ($navUser->branch_id ?? $navUser->staffProfile?->branch_id)
+                    : null;
+                $navIsRestrictedNoBranch = $navUser && ! $navUser->isSuperAdmin() && $navBranchId === null;
+
+                if ($navUser && ! $navIsRestrictedNoBranch) {
+                    if (\Illuminate\Support\Facades\Schema::hasTable('pigmi_collections')) {
+                        $pendingPigmiCount += \App\Models\PigmiCollection::where('status', \App\Models\PigmiCollection::STATUS_PENDING)
+                            ->when($navBranchId !== null, fn ($q) => $q->where('branch_id', $navBranchId))
+                            ->count();
+                    }
+                    if (\Illuminate\Support\Facades\Schema::hasTable('deposit_collection_submissions')) {
+                        $pendingPigmiCount += \App\Models\DepositCollectionSubmission::where('status', \App\Models\DepositCollectionSubmission::STATUS_PENDING)
+                            ->when($navBranchId !== null, fn ($q) => $q->where('branch_id', $navBranchId))
+                            ->count();
+                    }
                 }
             } catch (\Throwable $e) {
                 $pendingPigmiCount = 0;
@@ -736,6 +763,18 @@
                 </span>
             </a>
         </div>
+
+        <!-- Automated Mail Delivery & Period Reminders (Super Admin) -->
+        <div class="tree-diagram-wrap">
+            <a href="{{ route('superadmin.mail-delivery.index') }}"
+               class="tree-root-item {{ request()->routeIs('superadmin.mail-delivery.*') ? 'active' : '' }}"
+               data-tooltip="Mail Delivery & Reminders">
+                <span class="d-flex align-items-center gap-2">
+                    <i class="bi bi-send-check"></i>
+                    <span>Mail Delivery</span>
+                </span>
+            </a>
+        </div>
         @endif
 
         @if(auth()->check() && auth()->user()->isAdmin())
@@ -810,7 +849,7 @@
         <div class="d-flex align-items-center gap-2 min-w-0" style="min-width: 0; flex: 1;">
             @if($isAgentUserContext)
                 <!-- Agent Mobile App Brand Logo -->
-                <a href="{{ route('agent.dashboard') }}" class="d-flex d-md-none align-items-center gap-2 text-decoration-none flex-shrink-0" title="MultiCred">
+                <a href="{{ $isPigmiOnlyAgent ? route('agent.pigmi.dashboard') : route('agent.dashboard') }}" class="d-flex d-md-none align-items-center gap-2 text-decoration-none flex-shrink-0" title="MultiCred">
                     <div class="bg-primary bg-opacity-10 d-flex align-items-center justify-content-center p-1 border border-primary border-opacity-25 rounded-2" style="width: 32px; height: 32px;">
                         @if(file_exists(public_path('logo.png')))
                             <img src="{{ asset('logo.png') }}" alt="Logo" style="width: 22px; height: 22px; object-fit: contain;">
@@ -1214,9 +1253,11 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
+let _lastViewportIsMobile = isMobile();
 window.addEventListener('resize', function() {
+    const nowMobile = isMobile();
     hideSidebarTooltip();
-    if (!isMobile()) {
+    if (!nowMobile) {
         closeSidebar();
         if (localStorage.getItem('multicred_sidebar_collapsed') === '1') {
             document.body.classList.add('sidebar-collapsed');
@@ -1226,9 +1267,13 @@ window.addEventListener('resize', function() {
             document.documentElement.classList.remove('sidebar-collapsed');
         }
     } else {
+        if (!_lastViewportIsMobile) {
+            closeSidebar();
+        }
         document.body.classList.remove('sidebar-collapsed');
         document.documentElement.classList.remove('sidebar-collapsed');
     }
+    _lastViewportIsMobile = nowMobile;
 });
 
 function toggleNavGroup(el) {

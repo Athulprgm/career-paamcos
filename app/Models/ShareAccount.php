@@ -171,6 +171,30 @@ class ShareAccount extends Model
         return (int) $this->total_shares > 0;
     }
 
+    /**
+     * All issued certificate numbers for this shareholding account (latest first).
+     *
+     * @return array<int, string>
+     */
+    public function getCertificateNumbersAttribute(): array
+    {
+        $txs = $this->relationLoaded('approvedTransactions')
+            ? $this->getRelation('approvedTransactions')
+            : $this->approvedTransactions()->get(['id', 'certificate_number']);
+
+        return $txs->pluck('certificate_number')
+            ->map(fn ($v): string => strtoupper(trim((string) $v)))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    public function getLatestCertificateNumberAttribute(): ?string
+    {
+        return $this->certificate_numbers[0] ?? null;
+    }
+
     public function getStatusBadgeClass(): string
     {
         return match ($this->status) {
@@ -198,6 +222,11 @@ class ShareAccount extends Model
 
         return $query->where(function (Builder $q) use ($clean) {
             $q->where('share_account_number', 'like', "%{$clean}%")
+                ->orWhereHas('transactions', function (Builder $tq) use ($clean) {
+                    $tq->where('certificate_number', 'like', "%{$clean}%")
+                        ->orWhere('transaction_number', 'like', "%{$clean}%")
+                        ->orWhere('receipt_number', 'like', "%{$clean}%");
+                })
                 ->orWhereHas('agent', function (Builder $aq) use ($clean) {
                     $aq->where('name', 'like', "%{$clean}%")
                         ->orWhere('agent_id', 'like', "%{$clean}%")

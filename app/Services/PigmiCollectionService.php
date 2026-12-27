@@ -11,7 +11,10 @@ use App\Models\CareerLevel;
 use App\Models\CollectionAssignmentHistory;
 use App\Models\CollectionCustomerAssignment;
 use App\Models\Customer;
+use App\Models\CustomerKyc;
 use App\Models\DepositCollectionSubmission;
+use App\Models\DepositScheme;
+use App\Models\MailDeliveryLog;
 use App\Models\PigmiAgentSchemePermission;
 use App\Models\PigmiAgentSetting;
 use App\Models\PigmiCollection;
@@ -434,14 +437,51 @@ class PigmiCollectionService
                 $status = PigmiCustomerAccount::STATUS_COMPLETED;
             }
 
+            $depositId = array_key_exists('deposit_id', $data)
+                ? (! empty($data['deposit_id']) ? (int) $data['deposit_id'] : null)
+                : $account?->deposit_id;
+
+            $depositSchemeId = array_key_exists('deposit_scheme_id', $data)
+                ? (! empty($data['deposit_scheme_id']) ? (int) $data['deposit_scheme_id'] : null)
+                : $account?->deposit_scheme_id;
+
+            $tenureYears = array_key_exists('tenure_years', $data) && $data['tenure_years'] !== null && $data['tenure_years'] !== ''
+                ? max(1, min(3, (int) $data['tenure_years']))
+                : $account?->tenure_years;
+
+            if ($depositSchemeId === null && $tenureYears !== null) {
+                $depositSchemeId = DepositScheme::where('code', "DD{$tenureYears}Y")->value('id');
+            } elseif ($depositSchemeId !== null && $tenureYears === null) {
+                $linkedSchemeTenure = DepositScheme::where('id', $depositSchemeId)->value('tenure');
+                if ($linkedSchemeTenure !== null) {
+                    $tenureYears = max(1, min(3, (int) $linkedSchemeTenure));
+                }
+            }
+
+            $startDate = array_key_exists('start_date', $data) && ! empty($data['start_date'])
+                ? Carbon::parse((string) $data['start_date'])->toDateString()
+                : ($account?->start_date?->toDateString() ?? ($tenureYears !== null ? Carbon::today()->toDateString() : null));
+
+            $maturityDate = array_key_exists('maturity_date', $data) && ! empty($data['maturity_date'])
+                ? Carbon::parse((string) $data['maturity_date'])->toDateString()
+                : ($startDate !== null && $tenureYears !== null
+                    ? Carbon::parse($startDate)->addYearsNoOverflow($tenureYears)->toDateString()
+                    : $account?->maturity_date?->toDateString());
+
             $interestRate = array_key_exists('interest_rate', $data) && $data['interest_rate'] !== null && $data['interest_rate'] !== ''
                 ? round(max(0.00, min(100.00, (float) $data['interest_rate'])), 2)
-                : ($account ? (float) $account->interest_rate : $this->getDefaultInterestRate());
+                : ($account
+                    ? (float) $account->interest_rate
+                    : ($tenureYears !== null ? (float) PigmiCustomerAccount::standardRateForTenureYears($tenureYears) : $this->getDefaultInterestRate()));
 
             $payload = [
                 'assigned_agent_id' => $assignedAgentId,
                 'branch_id' => $customer->branch_id,
-                'deposit_id' => null,
+                'deposit_id' => $depositId,
+                'deposit_scheme_id' => $depositSchemeId,
+                'tenure_years' => $tenureYears,
+                'start_date' => $startDate,
+                'maturity_date' => $maturityDate,
                 'target_amount' => $targetAmount,
                 'total_verified_deposits' => $verifiedTotal,
                 'outstanding_balance' => $outstanding,
@@ -522,6 +562,9 @@ class PigmiCollectionService
 
             return $this->enrollOrUpdateCustomerAccount($customer, [
                 'assigned_agent_id' => $assignedAgentId,
+                'deposit_scheme_id' => $data['deposit_scheme_id'] ?? null,
+                'tenure_years' => $data['tenure_years'] ?? null,
+                'start_date' => $data['start_date'] ?? null,
                 'target_amount' => $targetAmount,
                 'daily_expected_amount' => array_key_exists('daily_expected_amount', $data) ? $data['daily_expected_amount'] : null,
                 'interest_rate' => array_key_exists('interest_rate', $data) ? $data['interest_rate'] : null,
@@ -572,12 +615,16 @@ class PigmiCollectionService
             && (bool) Setting::get('pigmi.auto_assign_registered_customers', true);
 
         return DB::transaction(function () use ($agent, $data, $actor, $mobile, $email, $shouldAutoAssign): PigmiCustomerAccount {
+            $dobInput = $data['date_of_birth'] ?? $data['dob'] ?? null;
+            $dob = is_string($dobInput) && trim($dobInput) !== '' ? trim($dobInput) : null;
+
             $customer = Customer::create([
                 'customer_number' => Customer::generateCustomerNumber(),
                 'customer_type' => Customer::TYPE_PIGMI,
                 'name' => trim((string) $data['name']),
                 'mobile' => $mobile,
                 'email' => $email,
+                'date_of_birth' => $dob,
                 'address' => isset($data['address']) && trim((string) $data['address']) !== '' ? trim((string) $data['address']) : null,
                 'pin_code' => isset($data['pin_code']) && trim((string) $data['pin_code']) !== '' ? trim((string) $data['pin_code']) : null,
                 'branch_id' => $agent->branch_id,
@@ -586,12 +633,17 @@ class PigmiCollectionService
                 'created_by' => $actor?->id,
             ]);
 
+            $this->syncOptionalCustomerKyc($customer, $data);
+
             $targetAmount = array_key_exists('target_amount', $data) && $data['target_amount'] !== null && $data['target_amount'] !== ''
                 ? round((float) $data['target_amount'], 2)
                 : 0.00;
 
             $account = $this->enrollOrUpdateCustomerAccount($customer, [
                 'assigned_agent_id' => $shouldAutoAssign ? $agent->id : null,
+                'deposit_scheme_id' => $data['deposit_scheme_id'] ?? null,
+                'tenure_years' => $data['tenure_years'] ?? null,
+                'start_date' => $data['start_date'] ?? null,
                 'target_amount' => $targetAmount,
                 'daily_expected_amount' => array_key_exists('daily_expected_amount', $data) ? $data['daily_expected_amount'] : null,
                 'interest_rate' => array_key_exists('interest_rate', $data) ? $data['interest_rate'] : null,
@@ -651,7 +703,7 @@ class PigmiCollectionService
     {
         $actor = $actor ?? auth()->user() ?? $agent->user;
 
-        if ((int) $account->assigned_agent_id !== (int) $agent->id) {
+        if (! app(CollectionAssignmentService::class)->isAgentAuthorizedForPigmiAccount($agent, $account)) {
             throw ValidationException::withMessages([
                 'customer_id' => 'This customer is not assigned to you for Pigmi Collection.',
             ]);
@@ -659,10 +711,30 @@ class PigmiCollectionService
 
         return DB::transaction(function () use ($agent, $account, $data, $actor): PigmiCustomerAccount {
             $customer = Customer::where('id', $account->customer_id)->lockForUpdate()->firstOrFail();
+
+            if (array_key_exists('mobile', $data)) {
+                $newMobile = trim((string) $data['mobile']);
+                if ($newMobile !== '' && Customer::where('mobile', $newMobile)->where('id', '!=', $customer->id)->exists()) {
+                    throw ValidationException::withMessages([
+                        'mobile' => 'A customer with this mobile number already exists.',
+                    ]);
+                }
+            }
+
+            if (array_key_exists('email', $data)) {
+                $newEmail = $data['email'] !== null ? trim((string) $data['email']) : '';
+                if ($newEmail !== '' && Customer::where('email', $newEmail)->where('id', '!=', $customer->id)->exists()) {
+                    throw ValidationException::withMessages([
+                        'email' => 'A customer with this email address already exists.',
+                    ]);
+                }
+            }
+
             $oldValues = [
                 'name' => $customer->name,
                 'mobile' => $customer->mobile,
                 'email' => $customer->email,
+                'date_of_birth' => $customer->date_of_birth?->toDateString(),
                 'address' => $customer->address,
                 'pin_code' => $customer->pin_code,
                 'daily_expected_amount' => $account->daily_expected_amount,
@@ -676,9 +748,16 @@ class PigmiCollectionService
                     $customerUpdates[$field] = $val === '' ? null : $val;
                 }
             }
+            if (array_key_exists('date_of_birth', $data) || array_key_exists('dob', $data)) {
+                $dobInput = $data['date_of_birth'] ?? $data['dob'] ?? null;
+                $dob = is_string($dobInput) && trim($dobInput) !== '' ? trim($dobInput) : null;
+                $customerUpdates['date_of_birth'] = $dob;
+            }
             if (! empty($customerUpdates)) {
                 $customer->update($customerUpdates);
             }
+
+            $this->syncOptionalCustomerKyc($customer, $data);
 
             $accountData = [];
             if (array_key_exists('daily_expected_amount', $data)) {
@@ -721,6 +800,43 @@ class PigmiCollectionService
 
             return $updatedAccount;
         });
+    }
+
+    /**
+     * Persist optional KYC ID document metadata when supplied from agent forms.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function syncOptionalCustomerKyc(Customer $customer, array $data): void
+    {
+        if (! array_key_exists('id_number', $data) && ! array_key_exists('id_type', $data)) {
+            return;
+        }
+
+        $idNumber = strtoupper(trim((string) ($data['id_number'] ?? '')));
+        $idType = strtoupper(trim((string) ($data['id_type'] ?? '')));
+
+        if ($idNumber === '') {
+            return;
+        }
+
+        $existingKyc = CustomerKyc::where('customer_id', $customer->id)->first();
+        $resolvedIdType = $idType !== '' ? $idType : ($existingKyc?->id_type ?: 'OTHER');
+        $sanitizedExpiry = NomineeKycSanitizer::sanitizeIdExpiryDate(
+            $resolvedIdType,
+            $data['id_expiry_date'] ?? $existingKyc?->getRawOriginal('id_expiry_date')
+        );
+
+        CustomerKyc::updateOrCreate(
+            ['customer_id' => $customer->id],
+            [
+                'id_type' => $resolvedIdType,
+                'id_number' => $idNumber,
+                'id_expiry_date' => $sanitizedExpiry?->toDateString(),
+                'status' => $existingKyc?->status ?: CustomerKyc::STATUS_PENDING,
+                'submitted_at' => $existingKyc?->submitted_at ?: now(),
+            ]
+        );
     }
 
     /**
@@ -966,35 +1082,71 @@ class PigmiCollectionService
         $dateCarbon = Carbon::parse($collectionDate);
         $dateString = $dateCarbon->toDateString();
 
-        $pigmiToday = PigmiCollection::where('agent_id', $agentId)
+        $appTz = (string) config('app.timezone', 'UTC');
+        $nowIst = Carbon::now(UpiPaymentValidationService::TIMEZONE);
+        $todayIstString = $nowIst->toDateString();
+        $todayUtcStart = $nowIst->copy()->startOfDay()->setTimezone($appTz)->toDateTimeString();
+        $todayUtcEnd = $nowIst->copy()->endOfDay()->setTimezone($appTz)->toDateTimeString();
+
+        $pigmiForDate = PigmiCollection::where('agent_id', $agentId)
             ->whereDate('collection_date', $dateString)
             ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED])
             ->lockForUpdate()
             ->selectRaw('COALESCE(SUM(amount), 0) as total_amount, COUNT(*) as total_count')
             ->first();
 
-        $depositToday = DepositCollectionSubmission::where('agent_id', $agentId)
+        $depositForDate = DepositCollectionSubmission::where('agent_id', $agentId)
             ->whereDate('collection_date', $dateString)
             ->whereNotIn('status', [DepositCollectionSubmission::STATUS_REJECTED, DepositCollectionSubmission::STATUS_REVERSED])
             ->lockForUpdate()
             ->selectRaw('COALESCE(SUM(amount), 0) as total_amount, COUNT(*) as total_count')
             ->first();
 
-        $todayAmount = (float) ($pigmiToday?->total_amount ?? 0) + (float) ($depositToday?->total_amount ?? 0);
-        $todayCount = (int) ($pigmiToday?->total_count ?? 0) + (int) ($depositToday?->total_count ?? 0);
+        $pigmiTodayCreated = PigmiCollection::where('agent_id', $agentId)
+            ->whereBetween('created_at', [$todayUtcStart, $todayUtcEnd])
+            ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED])
+            ->lockForUpdate()
+            ->selectRaw('COALESCE(SUM(amount), 0) as total_amount, COUNT(*) as total_count')
+            ->first();
 
-        if ($setting->daily_transaction_limit !== null && ($todayCount + 1) > (int) $setting->daily_transaction_limit) {
-            throw ValidationException::withMessages([
-                'amount' => "Daily transaction count limit ({$setting->daily_transaction_limit}) reached for {$dateString}.",
-            ]);
+        $depositTodayCreated = DepositCollectionSubmission::where('agent_id', $agentId)
+            ->whereBetween('created_at', [$todayUtcStart, $todayUtcEnd])
+            ->whereNotIn('status', [DepositCollectionSubmission::STATUS_REJECTED, DepositCollectionSubmission::STATUS_REVERSED])
+            ->lockForUpdate()
+            ->selectRaw('COALESCE(SUM(amount), 0) as total_amount, COUNT(*) as total_count')
+            ->first();
+
+        $dateAmount = (float) ($pigmiForDate?->total_amount ?? 0) + (float) ($depositForDate?->total_amount ?? 0);
+        $dateCount = (int) ($pigmiForDate?->total_count ?? 0) + (int) ($depositForDate?->total_count ?? 0);
+        $todayCreatedAmount = (float) ($pigmiTodayCreated?->total_amount ?? 0) + (float) ($depositTodayCreated?->total_amount ?? 0);
+        $todayCreatedCount = (int) ($pigmiTodayCreated?->total_count ?? 0) + (int) ($depositTodayCreated?->total_count ?? 0);
+
+        if ($setting->daily_transaction_limit !== null) {
+            $dailyTxnLimit = (int) $setting->daily_transaction_limit;
+            if (($dateCount + 1) > $dailyTxnLimit) {
+                throw ValidationException::withMessages([
+                    'amount' => "Daily transaction count limit ({$dailyTxnLimit}) reached for {$dateString}.",
+                ]);
+            }
+            if (($todayCreatedCount + 1) > $dailyTxnLimit) {
+                throw ValidationException::withMessages([
+                    'amount' => "Daily transaction count limit ({$dailyTxnLimit}) reached for today ({$todayIstString}).",
+                ]);
+            }
         }
 
         if ($setting->daily_collection_limit !== null) {
             $dailyLimit = (float) $setting->daily_collection_limit;
-            if (($todayAmount + $amount) > $dailyLimit) {
-                $remainingDaily = max(0.00, round($dailyLimit - $todayAmount, 2));
+            if (($dateAmount + $amount) > $dailyLimit) {
+                $remainingDaily = max(0.00, round($dailyLimit - $dateAmount, 2));
                 throw ValidationException::withMessages([
                     'amount' => 'Amount exceeds your remaining daily collection limit (₹'.number_format($remainingDaily, 2).' remaining out of ₹'.number_format($dailyLimit, 2).').',
+                ]);
+            }
+            if (($todayCreatedAmount + $amount) > $dailyLimit) {
+                $remainingToday = max(0.00, round($dailyLimit - $todayCreatedAmount, 2));
+                throw ValidationException::withMessages([
+                    'amount' => "Amount exceeds today's ({$todayIstString}) remaining daily collection limit (₹".number_format($remainingToday, 2).' remaining out of ₹'.number_format($dailyLimit, 2).').',
                 ]);
             }
         }
@@ -1014,11 +1166,31 @@ class PigmiCollectionService
                     ->lockForUpdate()
                     ->sum('amount');
 
+            $currentMonthUtcStart = $nowIst->copy()->startOfMonth()->startOfDay()->setTimezone($appTz)->toDateTimeString();
+            $currentMonthUtcEnd = $nowIst->copy()->endOfMonth()->endOfDay()->setTimezone($appTz)->toDateTimeString();
+
+            $currentMonthCreatedAmount = (float) PigmiCollection::where('agent_id', $agentId)
+                ->whereBetween('created_at', [$currentMonthUtcStart, $currentMonthUtcEnd])
+                ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED])
+                ->lockForUpdate()
+                ->sum('amount')
+                + (float) DepositCollectionSubmission::where('agent_id', $agentId)
+                    ->whereBetween('created_at', [$currentMonthUtcStart, $currentMonthUtcEnd])
+                    ->whereNotIn('status', [DepositCollectionSubmission::STATUS_REJECTED, DepositCollectionSubmission::STATUS_REVERSED])
+                    ->lockForUpdate()
+                    ->sum('amount');
+
             $monthlyLimit = (float) $setting->monthly_collection_limit;
             if (($monthAmount + $amount) > $monthlyLimit) {
                 $remainingMonthly = max(0.00, round($monthlyLimit - $monthAmount, 2));
                 throw ValidationException::withMessages([
                     'amount' => 'Amount exceeds your remaining monthly collection limit (₹'.number_format($remainingMonthly, 2).' remaining out of ₹'.number_format($monthlyLimit, 2).').',
+                ]);
+            }
+            if (($currentMonthCreatedAmount + $amount) > $monthlyLimit) {
+                $remainingCurrentMonth = max(0.00, round($monthlyLimit - $currentMonthCreatedAmount, 2));
+                throw ValidationException::withMessages([
+                    'amount' => 'Amount exceeds your remaining current-month collection limit (₹'.number_format($remainingCurrentMonth, 2).' remaining out of ₹'.number_format($monthlyLimit, 2).').',
                 ]);
             }
         }
@@ -1125,6 +1297,8 @@ class PigmiCollectionService
 
         $qrConfig = $isCash ? ['upi_id' => null, 'bank_name' => null] : $this->qrService->getBankQrConfig();
         $utrLockAcquired = false;
+        $committed = false;
+        $returnedExisting = false;
 
         try {
             if (! $isCash) {
@@ -1146,7 +1320,8 @@ class PigmiCollectionService
                 $qrConfig,
                 $idempotencyKey,
                 $actor,
-                $upiValidation
+                $upiValidation,
+                &$returnedExisting
             ): PigmiCollection {
                 // 1. Lock agent Pigmi settings row to serialize concurrent submissions by this agent
                 $setting = PigmiAgentSetting::where('agent_id', $agent->id)->lockForUpdate()->first();
@@ -1154,6 +1329,20 @@ class PigmiCollectionService
                     throw ValidationException::withMessages([
                         'agent' => 'Pigmi Collection permission is not enabled for your account. Contact Super Admin.',
                     ]);
+                }
+
+                if ($idempotencyKey !== null) {
+                    $existing = PigmiCollection::where('idempotency_key', $idempotencyKey)->first();
+                    if ($existing) {
+                        if ((int) $existing->agent_id !== (int) $agent->id) {
+                            throw ValidationException::withMessages([
+                                'idempotency_key' => 'Idempotency key belongs to another agent.',
+                            ]);
+                        }
+                        $returnedExisting = true;
+
+                        return $existing;
+                    }
                 }
 
                 if (! $setting->allowsPigmiDaily()) {
@@ -1227,35 +1416,47 @@ class PigmiCollectionService
                     $upiValidation->assertUniqueUtrAcrossModules($utr);
                 }
 
-                $collection = PigmiCollection::create([
-                    'collection_number' => $this->numberingService->generateNext('pigmi_collection'),
-                    'pigmi_customer_account_id' => $account->id,
-                    'customer_id' => $customer->id,
-                    'agent_id' => $agent->id,
-                    'branch_id' => $account->branch_id ?? $customer->branch_id ?? $agent->branch_id,
-                    'amount' => $amount,
-                    'collection_date' => $collectionDate,
-                    'transaction_date' => $txMeta['transaction_date'],
-                    'transaction_time' => $txMeta['transaction_time'],
-                    'transaction_at' => $txMeta['transaction_at'],
-                    'payment_method' => $paymentMethod,
-                    'utr_number' => $utr,
-                    'active_utr_key' => $isCash ? null : $utr,
-                    'screenshot_path' => $screenshotPath,
-                    'ocr_capture_used' => $ocrMeta['ocr_capture_used'],
-                    'ocr_raw_utr' => $ocrMeta['ocr_raw_utr'],
-                    'ocr_raw_date' => $ocrMeta['ocr_raw_date'],
-                    'ocr_raw_time' => $ocrMeta['ocr_raw_time'],
-                    'ocr_corrected' => $ocrMeta['ocr_corrected'],
-                    'ocr_correction_fields' => $ocrMeta['ocr_correction_fields'],
-                    'ocr_warnings' => $ocrMeta['ocr_warnings'],
-                    'qr_upi_id' => $qrConfig['upi_id'] ?: null,
-                    'qr_bank_name' => $qrConfig['bank_name'] ?: null,
-                    'status' => PigmiCollection::STATUS_PENDING,
-                    'remarks' => isset($data['remarks']) && trim((string) $data['remarks']) !== '' ? trim((string) $data['remarks']) : null,
-                    'idempotency_key' => $idempotencyKey,
-                    'created_by' => $actor?->id,
-                ]);
+                $collection = null;
+                for ($attempt = 0; $attempt < 5; $attempt++) {
+                    $collectionNumber = $this->numberingService->generateNext('pigmi_collection');
+                    try {
+                        $collection = DB::transaction(fn () => PigmiCollection::create([
+                            'collection_number' => $collectionNumber,
+                            'pigmi_customer_account_id' => $account->id,
+                            'customer_id' => $customer->id,
+                            'agent_id' => $agent->id,
+                            'branch_id' => $account->branch_id ?? $customer->branch_id ?? $agent->branch_id,
+                            'amount' => $amount,
+                            'collection_date' => $collectionDate,
+                            'transaction_date' => $txMeta['transaction_date'],
+                            'transaction_time' => $txMeta['transaction_time'],
+                            'transaction_at' => $txMeta['transaction_at'],
+                            'payment_method' => $paymentMethod,
+                            'utr_number' => $utr,
+                            'active_utr_key' => $isCash ? null : $utr,
+                            'screenshot_path' => $screenshotPath,
+                            'ocr_capture_used' => $ocrMeta['ocr_capture_used'],
+                            'ocr_raw_utr' => $ocrMeta['ocr_raw_utr'],
+                            'ocr_raw_date' => $ocrMeta['ocr_raw_date'],
+                            'ocr_raw_time' => $ocrMeta['ocr_raw_time'],
+                            'ocr_corrected' => $ocrMeta['ocr_corrected'],
+                            'ocr_correction_fields' => $ocrMeta['ocr_correction_fields'],
+                            'ocr_warnings' => $ocrMeta['ocr_warnings'],
+                            'qr_upi_id' => $qrConfig['upi_id'] ?: null,
+                            'qr_bank_name' => $qrConfig['bank_name'] ?: null,
+                            'status' => PigmiCollection::STATUS_PENDING,
+                            'remarks' => isset($data['remarks']) && trim((string) $data['remarks']) !== '' ? trim((string) $data['remarks']) : null,
+                            'idempotency_key' => $idempotencyKey,
+                            'created_by' => $actor?->id,
+                        ]));
+                        break;
+                    } catch (QueryException $e) {
+                        if ($this->isUniqueViolationFor($e, ['collection_number']) && $attempt < 4) {
+                            continue;
+                        }
+                        throw $e;
+                    }
+                }
 
                 AuditLog::record(
                     event: 'pigmi_collection_submitted',
@@ -1295,6 +1496,14 @@ class PigmiCollectionService
                 return $collection;
             });
 
+            $committed = true;
+
+            if ($returnedExisting) {
+                $upiValidation->deleteEvidencePhoto($screenshotPath);
+
+                return $collection->loadMissing(['customer', 'agent', 'pigmiCustomerAccount', 'branch']);
+            }
+
             $customerEmail = isset($data['customer_email']) && trim((string) $data['customer_email']) !== ''
                 ? trim((string) $data['customer_email'])
                 : null;
@@ -1304,11 +1513,16 @@ class PigmiCollectionService
 
             $sendEmail = ! array_key_exists('send_email', $data) || filter_var($data['send_email'], FILTER_VALIDATE_BOOLEAN);
 
-            // Never automatically mark a UPI payment as verified based on OCR or captured payment proof.
-            $hasUpiCaptureData = $isOcrCapture || $txMeta['transaction_date'] !== null || $txMeta['transaction_time'] !== null;
+            // Only auto-verify UPI payments when complete, unedited OCR capture proof metadata is present.
+            $hasCompleteUpiProof = $isOcrCapture
+                && $txMeta['transaction_date'] !== null
+                && $txMeta['transaction_time'] !== null
+                && preg_match('/^\d{12}$/', $utr) === 1
+                && ! $ocrMeta['ocr_corrected']
+                && empty($ocrMeta['ocr_warnings']);
             $autoVerify = $isCash
                 ? (bool) Setting::get('pigmi.auto_verify_cash', true)
-                : (! $hasUpiCaptureData && (bool) Setting::get('pigmi.auto_verify_upi', false));
+                : ($hasCompleteUpiProof && (bool) Setting::get('pigmi.auto_verify_upi', false));
             $verifier = $actor ?? $agent->user;
             if ($autoVerify && $verifier !== null && $collection->status === PigmiCollection::STATUS_PENDING) {
                 $collection = $this->verifyCollection(
@@ -1324,15 +1538,31 @@ class PigmiCollectionService
 
             return $collection->loadMissing(['customer', 'agent', 'pigmiCustomerAccount', 'branch']);
         } catch (QueryException $e) {
-            $upiValidation->deleteEvidencePhoto($screenshotPath);
-            if (str_contains(strtolower($e->getMessage()), 'active_utr_key') || str_contains(strtolower($e->getMessage()), 'duplicate')) {
+            if (! $committed) {
+                $upiValidation->deleteEvidencePhoto($screenshotPath);
+            }
+            if ($idempotencyKey !== null && $this->isUniqueViolation($e)) {
+                $existing = PigmiCollection::where('idempotency_key', $idempotencyKey)->first();
+                if ($existing) {
+                    if ((int) $existing->agent_id !== (int) $agent->id) {
+                        throw ValidationException::withMessages([
+                            'idempotency_key' => 'Idempotency key belongs to another agent.',
+                        ]);
+                    }
+
+                    return $existing->loadMissing(['customer', 'agent', 'pigmiCustomerAccount', 'branch']);
+                }
+            }
+            if (! $isCash && $this->isUniqueViolationFor($e, ['active_utr_key', 'utr_number'])) {
                 throw ValidationException::withMessages([
                     'utr_number' => "Duplicate UTR '{$utr}': this UPI transaction reference has already been submitted.",
                 ]);
             }
             throw $e;
         } catch (\Throwable $e) {
-            $upiValidation->deleteEvidencePhoto($screenshotPath);
+            if (! $committed) {
+                $upiValidation->deleteEvidencePhoto($screenshotPath);
+            }
             throw $e;
         } finally {
             if ($utrLockAcquired) {
@@ -1439,9 +1669,13 @@ class PigmiCollectionService
                 'ledger_after_balance' => $outstandingAfter,
             ]);
 
+            $balanceSummary = $hasFixedTarget
+                ? 'Confirmed customer outstanding balance updated from ₹'.number_format($outstandingBefore, 2).' to ₹'.number_format($outstandingAfter, 2).'.'
+                : 'Confirmed customer verified savings updated from ₹'.number_format($verifiedBefore, 2).' to ₹'.number_format($verifiedAfter, 2).'.';
+
             AuditLog::record(
                 event: 'pigmi_collection_verified',
-                description: "Verified Pigmi collection [{$lockedCollection->collection_number}] (Receipt: {$receiptNumber}, UTR: {$lockedCollection->utr_number}) for ₹".number_format($amount, 2).'. Confirmed customer balance updated from ₹'.number_format($outstandingBefore, 2).' to ₹'.number_format($outstandingAfter, 2).'.',
+                description: "Verified Pigmi collection [{$lockedCollection->collection_number}] (Receipt: {$receiptNumber}, UTR: {$lockedCollection->utr_number}) for ₹".number_format($amount, 2).'. '.$balanceSummary,
                 auditable: $lockedCollection,
                 oldValues: ['status' => PigmiCollection::STATUS_PENDING, 'outstanding_balance' => $outstandingBefore],
                 newValues: [
@@ -1466,9 +1700,39 @@ class PigmiCollectionService
 
         $customerEmail = trim((string) ($invoiceEmail ?: ($verified->customer?->email ?? '')));
         if ($sendEmail && $customerEmail !== '') {
+            $mailable = new PigmiCollectionInvoiceMail($verified);
             try {
-                Mail::to($customerEmail)->send(new PigmiCollectionInvoiceMail($verified));
+                Mail::to($customerEmail)->send($mailable);
+                app(MailDeliveryService::class)->recordLog([
+                    'mail_type' => MailDeliveryLog::TYPE_PIGMI_COLLECTION_INVOICE,
+                    'trigger_type' => MailDeliveryLog::TRIGGER_AUTO,
+                    'recipient_email' => strtolower($customerEmail),
+                    'recipient_name' => $verified->customer?->name,
+                    'recipient_type' => 'customer',
+                    'subject' => (string) ($mailable->envelope()->subject ?? 'Pigmi Collection Receipt'),
+                    'mailable_class' => PigmiCollectionInvoiceMail::class,
+                    'related_type' => PigmiCollection::class,
+                    'related_id' => $verified->id,
+                    'status' => MailDeliveryLog::STATUS_SENT,
+                    'sent_by' => $actor?->id,
+                    'sent_at' => now(),
+                ]);
             } catch (\Throwable $e) {
+                app(MailDeliveryService::class)->recordLog([
+                    'mail_type' => MailDeliveryLog::TYPE_PIGMI_COLLECTION_INVOICE,
+                    'trigger_type' => MailDeliveryLog::TRIGGER_AUTO,
+                    'recipient_email' => strtolower($customerEmail),
+                    'recipient_name' => $verified->customer?->name,
+                    'recipient_type' => 'customer',
+                    'subject' => (string) ($mailable->envelope()->subject ?? 'Pigmi Collection Receipt'),
+                    'mailable_class' => PigmiCollectionInvoiceMail::class,
+                    'related_type' => PigmiCollection::class,
+                    'related_id' => $verified->id,
+                    'status' => MailDeliveryLog::STATUS_FAILED,
+                    'error_message' => mb_substr($e->getMessage(), 0, 2000),
+                    'sent_by' => $actor?->id,
+                    'sent_at' => null,
+                ]);
                 Log::warning('Failed to send Pigmi collection invoice email.', [
                     'collection_id' => $verified->id,
                     'customer_email' => $customerEmail,
@@ -1498,7 +1762,23 @@ class PigmiCollectionService
             $collection->customer->updateQuietly(['email' => $targetEmail]);
         }
 
-        Mail::to($targetEmail)->send(new PigmiCollectionInvoiceMail($collection));
+        $mailable = new PigmiCollectionInvoiceMail($collection);
+        Mail::to($targetEmail)->send($mailable);
+
+        app(MailDeliveryService::class)->recordLog([
+            'mail_type' => MailDeliveryLog::TYPE_PIGMI_COLLECTION_INVOICE,
+            'trigger_type' => MailDeliveryLog::TRIGGER_MANUAL,
+            'recipient_email' => strtolower($targetEmail),
+            'recipient_name' => $collection->customer?->name,
+            'recipient_type' => 'customer',
+            'subject' => (string) ($mailable->envelope()->subject ?? 'Pigmi Collection Receipt'),
+            'mailable_class' => PigmiCollectionInvoiceMail::class,
+            'related_type' => PigmiCollection::class,
+            'related_id' => $collection->id,
+            'status' => MailDeliveryLog::STATUS_SENT,
+            'sent_by' => ($actor ?? auth()->user())?->id,
+            'sent_at' => now(),
+        ]);
 
         AuditLog::record(
             event: 'pigmi_collection_invoice_emailed',
@@ -1700,5 +1980,38 @@ class PigmiCollectionService
         } catch (\Throwable $e) {
             Log::warning("Pigmi notification error for collection {$collection->collection_number}: ".$e->getMessage());
         }
+    }
+
+    private function isUniqueViolation(QueryException $e): bool
+    {
+        $sqlState = (string) ($e->errorInfo[0] ?? '');
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+        $message = strtolower($e->getMessage());
+
+        return $sqlState === '23000'
+            || $sqlState === '23505'
+            || $driverCode === 1062
+            || $driverCode === 19
+            || str_contains($message, 'unique constraint')
+            || str_contains($message, 'duplicate entry');
+    }
+
+    /**
+     * @param  string[]  $columns
+     */
+    private function isUniqueViolationFor(QueryException $e, array $columns): bool
+    {
+        if (! $this->isUniqueViolation($e)) {
+            return false;
+        }
+
+        $message = strtolower($e->getMessage());
+        foreach ($columns as $column) {
+            if (str_contains($message, strtolower($column))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

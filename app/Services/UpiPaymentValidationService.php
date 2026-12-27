@@ -7,6 +7,7 @@ use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\DepositCollectionSubmission;
 use App\Models\PigmiCollection;
+use App\Models\Setting;
 use App\Models\ShareTransaction;
 use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
@@ -191,6 +192,14 @@ class UpiPaymentValidationService
             ]);
         }
 
+        $maxBackdateDays = max(0, (int) Setting::get('pigmi.max_backdate_days', 7));
+        $earliestAllowed = $nowIst->copy()->startOfDay()->subDays($maxBackdateDays);
+        if ($parsed->copy()->startOfDay()->lt($earliestAllowed)) {
+            throw ValidationException::withMessages([
+                'collection_date' => "Collection date cannot be older than {$maxBackdateDays} day(s) (earliest allowed: {$earliestAllowed->toDateString()}).",
+            ]);
+        }
+
         return $parsed->toDateString();
     }
 
@@ -320,7 +329,11 @@ class UpiPaymentValidationService
         }
 
         $existsInDepositCollections = DepositCollection::whereRaw('UPPER(reference_number) = ?', [$upper])
-            ->where('status', '!=', DepositCollection::STATUS_CANCELLED)
+            ->whereNotIn('status', [DepositCollection::STATUS_CANCELLED, 'REVERSED', 'REJECTED'])
+            ->where(function ($q): void {
+                $q->whereNull('verification_status')
+                    ->orWhereNotIn('verification_status', ['REVERSED', 'REJECTED']);
+            })
             ->lockForUpdate()
             ->exists();
 

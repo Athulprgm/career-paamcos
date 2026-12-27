@@ -1,6 +1,6 @@
 @extends('superadmin.layouts.app')
 
-@section('title', 'Financial Audit Logs — Collection Module')
+@section('page-title', 'Collection Audit Logs')
 
 @section('content')
 <div class="container-fluid py-3">
@@ -26,7 +26,7 @@
                         @forelse($logs as $log)
                             <tr>
                                 <td class="small text-muted text-nowrap">{{ $log->created_at?->format('d M Y H:i:s') }}</td>
-                                <td><span class="badge bg-dark-subtle text-dark">{{ $log->event }}</span></td>
+                                <td><span class="badge bg-secondary-subtle text-body border">{{ $log->event }}</span></td>
                                 <td class="small">{{ $log->description }}</td>
                                 <td class="text-end small fw-semibold">
                                     {{ $log->financial_amount !== null ? '₹'.number_format((float)$log->financial_amount, 2) : '—' }}

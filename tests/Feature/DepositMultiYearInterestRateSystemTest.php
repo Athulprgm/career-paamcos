@@ -580,4 +580,69 @@ class DepositMultiYearInterestRateSystemTest extends TestCase
         $this->assertEquals(50000.00, (float) $deposit->amount);
         $this->assertEquals(9.50, (float) $deposit->interest_rate);
     }
+
+    /**
+     * Temporary bypass: allow deposit creation and updates when start_date falls outside rate effective dates.
+     */
+    public function test_deposit_creation_and_update_temporarily_allow_start_date_outside_rate_effective_window(): void
+    {
+        DepositSchemeInterestRate::create([
+            'deposit_scheme_id' => $this->rdScheme->id,
+            'tenure' => 3,
+            'tenure_unit' => 'YEARS',
+            'interest_rate' => 9.00,
+            'effective_from' => '2025-01-01',
+            'effective_to' => '2025-12-31',
+            'status' => 'ACTIVE',
+        ]);
+
+        $nearestFutureRate = DepositSchemeInterestRate::create([
+            'deposit_scheme_id' => $this->rdScheme->id,
+            'tenure' => 3,
+            'tenure_unit' => 'YEARS',
+            'interest_rate' => 11.00,
+            'effective_from' => '2026-11-13',
+            'effective_to' => null,
+            'status' => 'ACTIVE',
+        ]);
+
+        $storeResponse = $this->actingAs($this->superAdmin)->post(route('admin.deposits.store'), [
+            'deposit_scheme_id' => $this->rdScheme->id,
+            'branch_id' => $this->branch->id,
+            'agent_id' => $this->agent->id,
+            'customer_id' => $this->customer->id,
+            'amount' => 5000,
+            'tenure' => 3,
+            'tenure_unit' => 'YEARS',
+            'start_date' => '2026-10-23',
+            'payment_mode' => 'CASH',
+            'status_action' => 'pending',
+        ]);
+
+        $storeResponse->assertRedirect();
+        $storeResponse->assertSessionHasNoErrors();
+
+        $deposit = Deposit::where('customer_id', $this->customer->id)->latest('id')->first();
+        $this->assertNotNull($deposit);
+        $this->assertEquals($nearestFutureRate->id, $deposit->deposit_interest_rate_id);
+        $this->assertEquals(11.00, (float) $deposit->interest_rate);
+        $this->assertEquals('2026-10-23', $deposit->start_date->format('Y-m-d'));
+
+        $updateResponse = $this->actingAs($this->superAdmin)->put(route('admin.deposits.update', $deposit), [
+            'deposit_scheme_id' => $this->rdScheme->id,
+            'agent_id' => $this->agent->id,
+            'amount' => 6000,
+            'tenure' => 3,
+            'tenure_unit' => 'YEARS',
+            'start_date' => '2026-10-20',
+        ]);
+
+        $updateResponse->assertRedirect();
+        $updateResponse->assertSessionHasNoErrors();
+
+        $deposit->refresh();
+        $this->assertEquals($nearestFutureRate->id, $deposit->deposit_interest_rate_id);
+        $this->assertEquals(11.00, (float) $deposit->interest_rate);
+        $this->assertEquals('2026-10-20', $deposit->start_date->format('Y-m-d'));
+    }
 }

@@ -18,9 +18,17 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class StaffController extends Controller
 {
+    /**
+     * Role slugs that may be assigned through Staff management.
+     *
+     * @var array<int, string>
+     */
+    protected const ALLOWED_ROLE_SLUGS = ['staff', 'employee', 'facilitator', 'finance'];
+
     /**
      * Get branch restriction for the current user.
      * Null means user is Super Admin (unrestricted).
@@ -30,6 +38,9 @@ class StaffController extends Controller
         $user = auth()->user();
         if ($user && $user->isSuperAdmin()) {
             return null;
+        }
+        if ($user && $user->isBranchAdmin() && ! $user->branch_id) {
+            abort(403, 'Access denied: No branch assigned to your account.');
         }
 
         return $user ? ($user->branch_id ?? $user->staffProfile?->branch_id) : null;
@@ -127,7 +138,7 @@ class StaffController extends Controller
 
         $positions = StaffPosition::active()->orderBy('sort_order')->orderBy('name')->get();
 
-        $roles = Role::with('permissions')->whereIn('slug', ['staff', 'employee', 'facilitator', 'finance'])
+        $roles = Role::with('permissions')->whereIn('slug', self::ALLOWED_ROLE_SLUGS)
             ->orderBy('name')
             ->get();
 
@@ -165,12 +176,47 @@ class StaffController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'employee_id' => ['required', 'string', 'max:50', 'unique:staff,employee_id', 'unique:staff,staff_code'],
-            'email' => ['required', 'email', 'max:255', 'unique:staff,email'],
+            'email' => [
+                'required',
+                'email',
+                'max:255',
+                'unique:staff,email',
+                Rule::unique('users', 'email'),
+                function ($attribute, $value, $fail): void {
+                    if (User::whereRaw('LOWER(email) = ?', [strtolower((string) $value)])->exists()) {
+                        $fail('This email address is already registered to another user account.');
+                    }
+                },
+            ],
             'password' => ['nullable', 'string', 'min:8'],
             'phone' => ['required', 'string', 'max:20'],
             'branch_id' => ['required', 'integer', 'exists:branches,id'],
             'position_id' => ['required', 'integer', 'exists:positions,id'],
-            'role_id' => ['nullable', 'integer', 'exists:roles,id'],
+            'role_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('roles', 'id')->where(fn ($query) => $query->whereIn('slug', self::ALLOWED_ROLE_SLUGS)),
+            ],
+            'role' => [
+                'nullable',
+                function ($attribute, $value, $fail): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+                    if (is_numeric($value)) {
+                        $role = Role::find((int) $value);
+                        if (! $role || ! in_array($role->slug, self::ALLOWED_ROLE_SLUGS, true)) {
+                            $fail('The selected staff role is not permitted.');
+                        }
+
+                        return;
+                    }
+                    $slug = strtolower(trim((string) $value));
+                    if (! in_array($slug, self::ALLOWED_ROLE_SLUGS, true)) {
+                        $fail('The selected staff role is not permitted.');
+                    }
+                },
+            ],
             'permissions' => ['nullable', 'array'],
             'permissions.*' => ['string', Rule::in($this->getAllowedPermissionSlugs())],
             'reporting_manager_id' => [
@@ -191,6 +237,7 @@ class StaffController extends Controller
         ], [
             'employee_id.unique' => 'This Employee ID is already registered.',
             'email.unique' => 'This email address is already registered to another staff member.',
+            'role_id.exists' => 'The selected staff role is not permitted.',
             'position_id.exists' => 'The selected staff position is invalid.',
             'branch_id.exists' => 'The selected branch is invalid.',
         ]);
@@ -201,11 +248,7 @@ class StaffController extends Controller
             ? (string) $request->password
             : PasswordGeneratorService::generate(10);
 
-        $roleId = $request->input('role_id');
-        if (! $roleId && $request->filled('role')) {
-            $roleVal = $request->input('role');
-            $roleId = is_numeric($roleVal) ? (int) $roleVal : Role::where('slug', $roleVal)->value('id');
-        }
+        $roleId = $this->resolveAllowedRoleId($validated['role_id'] ?? null, $validated['role'] ?? null);
 
         $staff = DB::transaction(function () use ($validated, $request, $rawPassword, $roleId) {
             $staff = Staff::create([
@@ -300,7 +343,7 @@ class StaffController extends Controller
 
         $positions = StaffPosition::active()->orderBy('sort_order')->orderBy('name')->get();
 
-        $roles = Role::with('permissions')->whereIn('slug', ['staff', 'employee', 'facilitator', 'finance'])
+        $roles = Role::with('permissions')->whereIn('slug', self::ALLOWED_ROLE_SLUGS)
             ->orderBy('name')
             ->get();
 
@@ -349,6 +392,10 @@ class StaffController extends Controller
     {
         $this->authorizeBranchAccess($staff->branch_id);
 
+        if ($staff->user && $staff->user->isAdmin()) {
+            abort(403, 'Unauthorized action: Administrative user accounts cannot be modified through Staff management.');
+        }
+
         $restrictedBranchId = $this->getRestrictedBranchId();
 
         if ($restrictedBranchId !== null) {
@@ -369,12 +416,46 @@ class StaffController extends Controller
                 'email',
                 'max:255',
                 Rule::unique('staff', 'email')->ignore($staff->id),
+                Rule::unique('users', 'email')->ignore($staff->user_id),
+                function ($attribute, $value, $fail) use ($staff): void {
+                    $query = User::whereRaw('LOWER(email) = ?', [strtolower((string) $value)]);
+                    if ($staff->user_id) {
+                        $query->where('id', '!=', $staff->user_id);
+                    }
+                    if ($query->exists()) {
+                        $fail('This email address is already registered to another user account.');
+                    }
+                },
             ],
             'password' => ['nullable', 'string', 'min:8'],
             'phone' => ['required', 'string', 'max:20'],
             'branch_id' => ['required', 'integer', 'exists:branches,id'],
             'position_id' => ['required', 'integer', 'exists:positions,id'],
-            'role_id' => ['nullable', 'integer', 'exists:roles,id'],
+            'role_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('roles', 'id')->where(fn ($query) => $query->whereIn('slug', self::ALLOWED_ROLE_SLUGS)),
+            ],
+            'role' => [
+                'nullable',
+                function ($attribute, $value, $fail): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+                    if (is_numeric($value)) {
+                        $role = Role::find((int) $value);
+                        if (! $role || ! in_array($role->slug, self::ALLOWED_ROLE_SLUGS, true)) {
+                            $fail('The selected staff role is not permitted.');
+                        }
+
+                        return;
+                    }
+                    $slug = strtolower(trim((string) $value));
+                    if (! in_array($slug, self::ALLOWED_ROLE_SLUGS, true)) {
+                        $fail('The selected staff role is not permitted.');
+                    }
+                },
+            ],
             'permissions' => ['nullable', 'array'],
             'permissions.*' => ['string', Rule::in($this->getAllowedPermissionSlugs())],
             'reporting_manager_id' => [
@@ -398,6 +479,7 @@ class StaffController extends Controller
         ], [
             'employee_id.unique' => 'This Employee ID is already registered.',
             'email.unique' => 'This email address is already registered to another staff member.',
+            'role_id.exists' => 'The selected staff role is not permitted.',
             'position_id.exists' => 'The selected staff position is invalid.',
             'branch_id.exists' => 'The selected branch is invalid.',
         ]);
@@ -406,11 +488,7 @@ class StaffController extends Controller
 
         $oldValues = $staff->only(['name', 'employee_id', 'email', 'phone', 'branch_id', 'position_id', 'status', 'permissions']);
 
-        $roleId = $request->input('role_id');
-        if (! $roleId && $request->filled('role')) {
-            $roleVal = $request->input('role');
-            $roleId = is_numeric($roleVal) ? (int) $roleVal : Role::where('slug', $roleVal)->value('id');
-        }
+        $roleId = $this->resolveAllowedRoleId($validated['role_id'] ?? null, $validated['role'] ?? null);
 
         DB::transaction(function () use ($staff, $validated, $request, $roleId) {
             $staff->update([
@@ -510,8 +588,8 @@ class StaffController extends Controller
         $employeeId = $staff->employee_id;
 
         DB::transaction(function () use ($staff, $staffName, $employeeId) {
-            // Delete user if associated and not super admin
-            if ($staff->user && ! $staff->user->isSuperAdmin()) {
+            // Delete user if associated and not an administrative account
+            if ($staff->user && ! $staff->user->isAdmin()) {
                 $staff->user->roles()->detach();
                 $staff->user->delete();
             }
@@ -535,20 +613,87 @@ class StaffController extends Controller
     }
 
     /**
+     * Resolve and strictly validate a staff role ID against ALLOWED_ROLE_SLUGS.
+     */
+    protected function resolveAllowedRoleId(mixed $roleIdInput, mixed $roleInput = null): ?int
+    {
+        $role = null;
+
+        if ($roleIdInput !== null && $roleIdInput !== '') {
+            $role = Role::find((int) $roleIdInput);
+        } elseif ($roleInput !== null && $roleInput !== '') {
+            if (is_numeric($roleInput)) {
+                $role = Role::find((int) $roleInput);
+            } else {
+                $slug = strtolower(trim((string) $roleInput));
+                if (! in_array($slug, self::ALLOWED_ROLE_SLUGS, true)) {
+                    throw ValidationException::withMessages([
+                        'role_id' => ['The selected staff role is not permitted.'],
+                    ]);
+                }
+                $role = Role::firstOrCreate(
+                    ['slug' => $slug],
+                    ['name' => ucfirst($slug), 'status' => 'active']
+                );
+            }
+        } else {
+            return null;
+        }
+
+        if (! $role || ! in_array($role->slug, self::ALLOWED_ROLE_SLUGS, true)) {
+            throw ValidationException::withMessages([
+                'role_id' => ['The selected staff role is not permitted.'],
+            ]);
+        }
+
+        return (int) $role->id;
+    }
+
+    /**
      * Ensure a User account exists and is synchronized for the staff member.
      */
     protected function syncStaffUser(Staff $staff, ?string $rawPassword = null, ?int $roleId = null): User
     {
         $user = $staff->user_id ? User::find($staff->user_id) : null;
-        if (! $user && ! empty($staff->email)) {
-            $user = User::whereRaw('LOWER(email) = ?', [strtolower($staff->email)])->first();
+
+        if ($user) {
+            $user->loadMissing('roles');
+            if ($user->isAdmin() || $user->isAgent()) {
+                throw ValidationException::withMessages([
+                    'email' => ['Cannot overwrite an administrative or agent account via Staff management.'],
+                ]);
+            }
+        } elseif (! empty($staff->email)) {
+            $existingByEmail = User::whereRaw('LOWER(email) = ?', [strtolower($staff->email)])->first();
+            if ($existingByEmail) {
+                throw ValidationException::withMessages([
+                    'email' => ['This email address is already registered to another user account.'],
+                ]);
+            }
         }
 
-        $defaultRoleId = Role::where('slug', 'staff')->value('id');
-        $roleToAssign = $roleId ?: ($user?->roles()->first()?->id ?: $defaultRoleId);
+        $defaultRoleId = (int) Role::firstOrCreate(
+            ['slug' => 'staff'],
+            ['name' => 'Staff', 'status' => 'active']
+        )->id;
+
+        if ($roleId !== null) {
+            $requestedRole = Role::find($roleId);
+            if (! $requestedRole || ! in_array($requestedRole->slug, self::ALLOWED_ROLE_SLUGS, true)) {
+                throw ValidationException::withMessages([
+                    'role_id' => ['The selected staff role is not permitted.'],
+                ]);
+            }
+            $roleToAssign = (int) $requestedRole->id;
+        } else {
+            $existingAllowedRoleId = $user?->roles()
+                ->whereIn('slug', self::ALLOWED_ROLE_SLUGS)
+                ->value('roles.id');
+            $roleToAssign = $existingAllowedRoleId ? (int) $existingAllowedRoleId : $defaultRoleId;
+        }
 
         if (! $user) {
-            $password = $rawPassword ?: 'password123';
+            $password = $rawPassword ?: PasswordGeneratorService::generate(12);
             $user = User::create([
                 'name' => $staff->name,
                 'email' => $staff->email,
@@ -568,11 +713,9 @@ class StaffController extends Controller
             $user->update($data);
         }
 
-        if ($roleToAssign) {
-            $user->roles()->sync([$roleToAssign]);
-        }
+        $user->roles()->sync([$roleToAssign]);
 
-        if ($staff->user_id !== $user->id) {
+        if ((int) $staff->user_id !== (int) $user->id) {
             $staff->user_id = $user->id;
             $staff->saveQuietly();
         }

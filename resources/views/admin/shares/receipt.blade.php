@@ -24,6 +24,10 @@
     </div>
 
     <div class="receipt-sheet">
+        <div class="d-flex justify-content-between align-items-center pb-2 mb-3 border-bottom small">
+            <span class="badge bg-success-subtle text-success border border-success-subtle text-uppercase">Pride Authorized Receipt Voucher</span>
+            <span class="font-monospace text-muted">Ref: {{ $shareTransaction->receipt_number }}</span>
+        </div>
         <div class="brand-bar d-flex justify-content-between align-items-start gap-3">
             <div>
                 <h4 class="fw-bold mb-1" style="color: #14532d;">Pristine Agro Co-operative Society</h4>
@@ -100,11 +104,15 @@
         </div>
 
         <div class="row pt-3 mt-4 border-top small text-muted">
-            <div class="col-6">
-                <div>Recorded by: {{ $shareTransaction->creator?->name ?? 'System' }}</div>
+            <div class="col-4">
+                <div>Prepared / Maker: <strong class="text-dark">{{ $shareTransaction->creator?->name ?? 'System' }}</strong></div>
                 <div>Generated on {{ now()->format('d M Y, h:i A') }}</div>
             </div>
-            <div class="col-6 text-end">
+            <div class="col-4 text-center">
+                <div class="fw-semibold text-dark mt-3">Member / Receiver Signature</div>
+                <div>{{ $shareTransaction->holder_name }}</div>
+            </div>
+            <div class="col-4 text-end">
                 <div class="fw-semibold text-dark mt-3">Authorized Cashier / Officer</div>
                 <div>Pristine Agro Co-operative Society</div>
             </div>

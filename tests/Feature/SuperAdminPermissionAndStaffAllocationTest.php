@@ -123,6 +123,13 @@ class SuperAdminPermissionAndStaffAllocationTest extends TestCase
             'permissions' => ['view-deposits'],
         ]);
 
+        foreach (['view-deposits', 'view-commissions', 'create-deposits'] as $slug) {
+            Permission::firstOrCreate(
+                ['slug' => $slug],
+                ['name' => ucfirst(str_replace('-', ' ', $slug)), 'group' => 'operations']
+            );
+        }
+
         $response = $this->actingAs($this->superAdmin)
             ->post(route('superadmin.permissions.allocate-staff'), [
                 'staff_id' => $staff->id,
@@ -302,6 +309,8 @@ class SuperAdminPermissionAndStaffAllocationTest extends TestCase
      */
     public function test_super_admin_can_seed_default_permissions(): void
     {
+        Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Admin', 'status' => 'active']);
+
         $response = $this->actingAs($this->superAdmin)
             ->post(route('superadmin.permissions.seed'));
 

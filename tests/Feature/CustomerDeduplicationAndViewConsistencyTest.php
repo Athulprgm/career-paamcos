@@ -199,7 +199,7 @@ class CustomerDeduplicationAndViewConsistencyTest extends TestCase
             'deposit_scheme_id' => $this->scheme->id,
             'amount' => 10000,
             'start_date' => now()->toDateString(),
-            'status_action' => 'active',
+            'status_action' => 'pending',
         ]);
 
         $firstDeposit = Deposit::where('lead_id', $lead->id)->firstOrFail();

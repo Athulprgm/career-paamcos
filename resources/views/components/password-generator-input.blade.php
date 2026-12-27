@@ -105,7 +105,11 @@
 <script>
 (function() {
     const input = document.getElementById('{{ $id }}');
+    @if($hasPasswordToggle)
     const toggleBtn = document.getElementById('{{ $id }}_toggle_btn');
+    @else
+    const toggleBtn = null;
+    @endif
     const genBtn = document.getElementById('{{ $id }}_generate_btn');
     const feedbackBox = document.getElementById('{{ $id }}_feedback');
 

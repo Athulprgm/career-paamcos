@@ -253,10 +253,17 @@
                 </div>
 
                 <div class="mt-4 pt-3 border-top">
-                    <a href="{{ route('admin.agents.edit', $agent) }}" class="btn btn-outline-secondary btn-sm w-100 rounded-pill d-inline-flex align-items-center justify-content-center gap-1">
-                        <i class="bi bi-person-gear"></i>
-                        <span>View Agent in Directory</span>
-                    </a>
+                    @if($agent)
+                        <a href="{{ route('admin.agents.edit', $agent) }}" class="btn btn-outline-secondary btn-sm w-100 rounded-pill d-inline-flex align-items-center justify-content-center gap-1">
+                            <i class="bi bi-person-gear"></i>
+                            <span>View Agent in Directory</span>
+                        </a>
+                    @else
+                        <div class="btn btn-outline-secondary btn-sm w-100 rounded-pill disabled d-inline-flex align-items-center justify-content-center gap-1" aria-disabled="true">
+                            <i class="bi bi-person-x"></i>
+                            <span>Agent Profile Unavailable / Archived</span>
+                        </div>
+                    @endif
                 </div>
             </div>
         </div>
@@ -369,18 +376,27 @@
                 </div>
 
                 @if($changeRequest->supporting_link)
+                @php
+                    $safeLink = trim((string) $changeRequest->supporting_link);
+                    $isSafeHttpLink = filter_var($safeLink, FILTER_VALIDATE_URL) !== false
+                        && \Illuminate\Support\Str::startsWith(strtolower($safeLink), ['http://', 'https://']);
+                @endphp
                 <div>
                     <label class="form-label text-muted small fw-semibold mb-1">Supporting Verification Document / Link:</label>
                     <div class="p-3 rounded-3 d-flex align-items-center justify-content-between gap-3"
                          style="background: rgba(20, 83, 45, 0.05); border: 1px solid rgba(20, 83, 45, 0.15);">
-                        <div class="d-flex align-items-center gap-2 text-primary small text-truncate">
+                        <div class="d-flex align-items-center gap-2 {{ $isSafeHttpLink ? 'text-primary' : 'text-muted' }} small text-truncate">
                             <i class="bi bi-link-45deg fs-4"></i>
-                            <span class="font-monospace text-truncate">{{ $changeRequest->supporting_link }}</span>
+                            <span class="font-monospace text-truncate">{{ $safeLink }}</span>
                         </div>
-                        <a href="{{ $changeRequest->supporting_link }}" target="_blank" class="btn btn-primary btn-sm rounded-pill px-3 flex-shrink-0 d-inline-flex align-items-center gap-1">
-                            <span>Open Link</span>
-                            <i class="bi bi-box-arrow-up-right small"></i>
-                        </a>
+                        @if($isSafeHttpLink)
+                            <a href="{{ $safeLink }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm rounded-pill px-3 flex-shrink-0 d-inline-flex align-items-center gap-1">
+                                <span>Open Link</span>
+                                <i class="bi bi-box-arrow-up-right small"></i>
+                            </a>
+                        @else
+                            <span class="badge bg-secondary-subtle text-secondary border flex-shrink-0">Unsupported Link</span>
+                        @endif
                     </div>
                 </div>
                 @endif

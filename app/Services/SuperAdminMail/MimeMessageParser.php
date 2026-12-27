@@ -3,6 +3,11 @@
 namespace App\Services\SuperAdminMail;
 
 use Carbon\Carbon;
+use DOMComment;
+use DOMDocument;
+use DOMElement;
+use DOMNode;
+use DOMProcessingInstruction;
 
 class MimeMessageParser
 {
@@ -153,13 +158,15 @@ class MimeMessageParser
         $html = implode("\n<hr style=\"border:none;border-top:1px solid #e2e8f0;margin:16px 0;\">\n", $state['html_parts']);
         $text = implode("\n\n", $state['text_parts']);
 
+        $allowedCidDataUris = [];
         if ($html !== '' && ! empty($state['inline_cid'])) {
             foreach ($state['inline_cid'] as $cid => $dataUri) {
                 $html = str_ireplace('cid:'.$cid, $dataUri, $html);
+                $allowedCidDataUris[] = $dataUri;
             }
         }
 
-        $sanitizedHtml = $html !== '' ? $this->sanitizeHtml($html) : '';
+        $sanitizedHtml = $html !== '' ? $this->sanitizeHtml($html, $allowedCidDataUris) : '';
         $plainForSnippet = $text !== '' ? $text : strip_tags($sanitizedHtml);
         $snippet = $this->makeSnippet($plainForSnippet);
 
@@ -259,16 +266,314 @@ class MimeMessageParser
     }
 
     /**
-     * Sanitize email HTML for safe sandboxed iframe rendering.
+     * Sanitize email HTML using a strict DOMDocument allowlist for safe rendering.
+     *
+     * @param  list<string>  $allowedCidDataUris
      */
-    public function sanitizeHtml(string $html): string
+    public function sanitizeHtml(string $html, array $allowedCidDataUris = []): string
     {
-        $clean = preg_replace('#<(script|iframe|object|embed|applet|meta|base|link|form)\b[^>]*>.*?</\1>#is', '', $html) ?? $html;
-        $clean = preg_replace('#<(script|iframe|object|embed|applet|meta|base|link)\b[^>]*/?>#is', '', $clean) ?? $clean;
-        $clean = preg_replace('/\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)/i', '', $clean) ?? $clean;
-        $clean = preg_replace('/(href|src)\s*=\s*(["\'])\s*javascript:[^"\']*\2/i', '$1=$2#$2', $clean) ?? $clean;
+        if (trim($html) === '') {
+            return '';
+        }
 
-        return trim($clean);
+        $previousErrors = libxml_use_internal_errors(true);
+
+        try {
+            $dom = new DOMDocument('1.0', 'UTF-8');
+            $rootId = '__mc_mail_root__';
+            $wrapped = '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div id="'.$rootId.'">'.$html.'</div></body></html>';
+            $loaded = $dom->loadHTML($wrapped, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+            libxml_clear_errors();
+
+            if (! $loaded) {
+                return '';
+            }
+
+            $root = $dom->getElementById($rootId);
+            if (! $root instanceof DOMElement) {
+                return '';
+            }
+
+            $this->sanitizeNodeChildren($root, $allowedCidDataUris);
+
+            $output = '';
+            foreach ($root->childNodes as $child) {
+                $output .= (string) $dom->saveHTML($child);
+            }
+
+            return trim($output);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previousErrors);
+        }
+    }
+
+    /**
+     * Recursively sanitize all child nodes of a DOM element against strict allowlists.
+     *
+     * @param  list<string>  $allowedCidDataUris
+     */
+    protected function sanitizeNodeChildren(DOMNode $parent, array $allowedCidDataUris): void
+    {
+        $dropWithChildren = [
+            'script', 'style', 'iframe', 'frame', 'frameset', 'object',
+            'applet', 'svg', 'math', 'form', 'button', 'select', 'textarea',
+            'option', 'optgroup', 'title', 'head', 'noscript',
+            'template', 'audio', 'video', 'canvas', 'portal',
+        ];
+
+        // Void HTML5 elements that libxml2's HTML4 parser may wrap around following siblings.
+        $dropVoidOnly = [
+            'embed', 'input', 'meta', 'link', 'base', 'source', 'track',
+        ];
+
+        $allowedTags = [
+            'a', 'abbr', 'b', 'blockquote', 'br', 'caption', 'center', 'cite', 'code',
+            'col', 'colgroup', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em',
+            'figcaption', 'figure', 'font', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+            'hr', 'i', 'img', 'ins', 'kbd', 'li', 'mark', 'ol', 'p', 'pre', 'q',
+            's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'summary', 'sup',
+            'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul',
+        ];
+
+        $children = [];
+        foreach ($parent->childNodes as $child) {
+            $children[] = $child;
+        }
+
+        foreach ($children as $child) {
+            if ($child instanceof DOMComment || $child instanceof DOMProcessingInstruction) {
+                $parent->removeChild($child);
+
+                continue;
+            }
+
+            if (! $child instanceof DOMElement) {
+                continue;
+            }
+
+            $tag = strtolower($child->nodeName);
+
+            if (in_array($tag, $dropWithChildren, true)) {
+                $parent->removeChild($child);
+
+                continue;
+            }
+
+            $this->sanitizeNodeChildren($child, $allowedCidDataUris);
+
+            if (in_array($tag, $dropVoidOnly, true) || ! in_array($tag, $allowedTags, true)) {
+                while ($child->firstChild !== null) {
+                    $parent->insertBefore($child->firstChild, $child);
+                }
+                $parent->removeChild($child);
+
+                continue;
+            }
+
+            $this->sanitizeElementAttributes($child, $tag, $allowedCidDataUris);
+        }
+    }
+
+    /**
+     * Strip disallowed or dangerous attributes from an allowlisted element.
+     *
+     * @param  list<string>  $allowedCidDataUris
+     */
+    protected function sanitizeElementAttributes(DOMElement $element, string $tag, array $allowedCidDataUris): void
+    {
+        $globalAllowed = ['title', 'dir', 'lang', 'align', 'valign', 'style'];
+        $tagAllowed = [
+            'a' => ['href', 'target', 'rel', 'name'],
+            'img' => ['src', 'alt', 'width', 'height', 'border', 'align'],
+            'table' => ['border', 'cellpadding', 'cellspacing', 'width', 'height', 'align', 'bgcolor', 'summary'],
+            'thead' => ['align', 'valign', 'bgcolor'],
+            'tbody' => ['align', 'valign', 'bgcolor'],
+            'tfoot' => ['align', 'valign', 'bgcolor'],
+            'tr' => ['align', 'valign', 'bgcolor'],
+            'td' => ['colspan', 'rowspan', 'width', 'height', 'align', 'valign', 'bgcolor', 'nowrap', 'scope'],
+            'th' => ['colspan', 'rowspan', 'width', 'height', 'align', 'valign', 'bgcolor', 'nowrap', 'scope'],
+            'col' => ['span', 'width'],
+            'colgroup' => ['span', 'width'],
+            'font' => ['color', 'size', 'face'],
+            'ol' => ['start', 'type', 'reversed'],
+            'hr' => ['width', 'size', 'align', 'noshade'],
+        ];
+
+        $allowedAttrs = array_merge($globalAllowed, $tagAllowed[$tag] ?? []);
+
+        $attrNames = [];
+        foreach ($element->attributes as $attribute) {
+            $attrNames[] = $attribute->nodeName;
+        }
+
+        $hasSafeHref = false;
+        foreach ($attrNames as $rawAttrName) {
+            $attrName = strtolower($rawAttrName);
+            $attrValue = $element->getAttribute($rawAttrName);
+
+            if (str_starts_with($attrName, 'on') || $attrName === 'srcdoc' || ! in_array($attrName, $allowedAttrs, true)) {
+                $element->removeAttribute($rawAttrName);
+
+                continue;
+            }
+
+            if ($attrName === 'style') {
+                $safeStyle = $this->sanitizeInlineStyle($attrValue);
+                if ($safeStyle === '') {
+                    $element->removeAttribute($rawAttrName);
+                } else {
+                    $element->setAttribute('style', $safeStyle);
+                }
+
+                continue;
+            }
+
+            if ($attrName === 'href' && $tag === 'a') {
+                $safeUrl = $this->sanitizeUrl($attrValue, false, $allowedCidDataUris);
+                if ($safeUrl === null) {
+                    $element->removeAttribute($rawAttrName);
+                } else {
+                    $element->setAttribute('href', $safeUrl);
+                    $hasSafeHref = true;
+                }
+
+                continue;
+            }
+
+            if ($attrName === 'src' && $tag === 'img') {
+                $safeUrl = $this->sanitizeUrl($attrValue, true, $allowedCidDataUris);
+                if ($safeUrl === null) {
+                    $element->removeAttribute($rawAttrName);
+                } else {
+                    $element->setAttribute('src', $safeUrl);
+                }
+
+                continue;
+            }
+
+            if (in_array($attrName, ['bgcolor', 'color'], true) && preg_match('/^(?:#[0-9a-f]{3,8}|[a-z]{3,20})$/i', trim($attrValue)) !== 1) {
+                $element->removeAttribute($rawAttrName);
+            }
+        }
+
+        if ($tag === 'a') {
+            if ($hasSafeHref) {
+                $element->setAttribute('rel', 'noopener noreferrer');
+                $href = strtolower($element->getAttribute('href'));
+                if (str_starts_with($href, 'http://') || str_starts_with($href, 'https://')) {
+                    $element->setAttribute('target', '_blank');
+                }
+            } else {
+                $element->removeAttribute('target');
+                $element->removeAttribute('rel');
+            }
+        }
+    }
+
+    /**
+     * Validate href/src URLs strictly against allowed schemes or safe relative URLs.
+     *
+     * @param  list<string>  $allowedCidDataUris
+     */
+    protected function sanitizeUrl(string $url, bool $isImageSrc, array $allowedCidDataUris = []): ?string
+    {
+        $trimmed = trim($url);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (
+            $isImageSrc
+            && in_array($trimmed, $allowedCidDataUris, true)
+            && preg_match('#^data:image/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$#i', $trimmed) === 1
+        ) {
+            return $trimmed;
+        }
+
+        $decoded = $trimmed;
+        for ($i = 0; $i < 3; $i++) {
+            $next = rawurldecode(html_entity_decode($decoded, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            if ($next === $decoded) {
+                break;
+            }
+            $decoded = $next;
+        }
+
+        $normalized = preg_replace('/[\x00-\x20\x7F]+/', '', $decoded) ?? '';
+        if ($normalized === '' || str_starts_with($normalized, '//') || str_starts_with($normalized, '\\\\')) {
+            return null;
+        }
+
+        $allowedSchemes = $isImageSrc
+            ? ['http', 'https']
+            : ['http', 'https', 'mailto', 'tel'];
+
+        $colonPos = strpos($normalized, ':');
+        if ($colonPos !== false) {
+            $firstDelimiter = strcspn($normalized, '/?#');
+            if ($colonPos < $firstDelimiter) {
+                $scheme = strtolower(substr($normalized, 0, $colonPos));
+                if (! in_array($scheme, $allowedSchemes, true)) {
+                    return null;
+                }
+            }
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
+            return null;
+        }
+
+        return $trimmed;
+    }
+
+    /**
+     * Filter inline CSS declarations down to safe formatting properties.
+     */
+    protected function sanitizeInlineStyle(string $style): string
+    {
+        $allowedProperties = [
+            'color', 'background-color', 'font-size', 'font-family', 'font-weight',
+            'font-style', 'text-align', 'text-decoration', 'line-height', 'letter-spacing',
+            'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+            'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+            'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+            'border-color', 'border-width', 'border-style', 'border-radius',
+            'border-collapse', 'border-spacing', 'width', 'max-width', 'min-width',
+            'height', 'max-height', 'min-height', 'vertical-align', 'white-space',
+            'word-break', 'overflow-wrap', 'display', 'list-style-type',
+        ];
+
+        $decoded = html_entity_decode($style, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $declarations = explode(';', $decoded);
+        $safe = [];
+
+        foreach ($declarations as $declaration) {
+            $colonPos = strpos($declaration, ':');
+            if ($colonPos === false) {
+                continue;
+            }
+
+            $property = strtolower(trim(substr($declaration, 0, $colonPos)));
+            $value = trim(substr($declaration, $colonPos + 1));
+
+            if ($property === '' || $value === '' || ! in_array($property, $allowedProperties, true)) {
+                continue;
+            }
+
+            $checkValue = preg_replace('/[\x00-\x20\x7F]+/', '', strtolower($value)) ?? '';
+            if (preg_match('/(?:expression|url\(|javascript|vbscript|data:|behavior|@import|-moz-binding|binding|\\\\|\/\*|\*\/|<|>)/i', $checkValue) === 1) {
+                continue;
+            }
+
+            if ($property === 'display' && ! in_array(strtolower($value), ['block', 'inline', 'inline-block', 'table', 'table-row', 'table-cell', 'none'], true)) {
+                continue;
+            }
+
+            $safe[] = $property.': '.$value;
+        }
+
+        return implode('; ', $safe);
     }
 
     /**
@@ -319,7 +624,8 @@ class MimeMessageParser
         $isAttachment = $disposition === 'attachment'
             || ($filename !== null && $filename !== '' && ! in_array($mimeType, ['text/plain', 'text/html'], true));
 
-        if ($contentId !== null && $contentId !== '' && str_starts_with($mimeType, 'image/')) {
+        $safeInlineImageMimes = ['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp'];
+        if ($contentId !== null && $contentId !== '' && in_array($mimeType, $safeInlineImageMimes, true)) {
             $state['inline_cid'][$contentId] = 'data:'.$mimeType.';base64,'.base64_encode($decodedBody);
             if ($disposition === 'inline' || ! $isAttachment) {
                 return;

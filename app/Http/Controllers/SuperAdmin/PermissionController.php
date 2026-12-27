@@ -10,12 +10,54 @@ use App\Models\Staff;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class PermissionController extends Controller
 {
+    /**
+     * Core system permission slugs referenced by RBAC middleware and controllers.
+     *
+     * @var array<int, string>
+     */
+    private const PROTECTED_CORE_SLUGS = [
+        'view-deposits',
+        'create-deposits',
+        'manage-deposits',
+        'view-commissions',
+        'approve-commissions',
+        'create-settlements',
+        'view-reports',
+        'export-reports',
+        'view-employees',
+        'view-shares',
+        'create-shares',
+        'verify-shares',
+        'approve-shares',
+        'manage-shares',
+        'view-leads',
+        'manage-leads',
+        'manage-settings',
+        'view-pigmi',
+        'view-pigmi-reports',
+        'verify-pigmi-payments',
+        'manage-pigmi-customers',
+        'manage-pigmi-agents',
+        'manage-pigmi-qr',
+    ];
+
+    /**
+     * Deprecated permission slugs that must not be restored during seeding.
+     *
+     * @var array<int, string>
+     */
+    private const DEPRECATED_SLUGS = [
+        'create-customers',
+    ];
+
     /**
      * Display permissions list, role matrices, and staff permission allocation.
      */
@@ -47,8 +89,22 @@ class PermissionController extends Controller
             return $p;
         });
 
-        // Group permissions by category
+        // Group filtered permissions strictly for Tab 1 (Permissions Directory)
         $groupedPermissions = $allPermissions->groupBy('group');
+
+        // Unfiltered catalog strictly for Tabs 2 (Staff Allocation) & 3 (Role Defaults)
+        $allGroupedPermissions = Permission::with('roles')
+            ->orderBy('group')
+            ->orderBy('name')
+            ->get()
+            ->map(function ($p) {
+                if (empty($p->group)) {
+                    $p->group = 'general';
+                }
+
+                return $p;
+            })
+            ->groupBy('group');
 
         // All distinct groups in system for filter / create
         $availableGroups = Permission::select('group')
@@ -96,6 +152,7 @@ class PermissionController extends Controller
         return view('superadmin.permissions.index', compact(
             'allPermissions',
             'groupedPermissions',
+            'allGroupedPermissions',
             'availableGroups',
             'roles',
             'staffMembers',
@@ -112,27 +169,28 @@ class PermissionController extends Controller
      */
     public function store(Request $request): RedirectResponse
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'slug' => ['nullable', 'string', 'max:255', 'unique:permissions,slug'],
-            'group' => ['required', 'string', 'max:100'],
-            'description' => ['nullable', 'string', 'max:500'],
-            'assign_roles' => ['nullable', 'array'],
-            'assign_roles.*' => ['integer', 'exists:roles,id'],
-        ]);
+        $rawSlug = $request->filled('slug')
+            ? (string) $request->input('slug')
+            : (string) $request->input('name', '');
+        $normalizedSlug = Str::slug($rawSlug);
 
-        $slug = ! empty($validated['slug'])
-            ? Str::slug($validated['slug'])
-            : Str::slug($validated['name']);
+        $validator = Validator::make(
+            array_merge($request->all(), ['slug' => $normalizedSlug]),
+            [
+                'name' => ['required', 'string', 'max:255'],
+                'slug' => ['required', 'string', 'max:255', Rule::unique('permissions', 'slug')],
+                'group' => ['required', 'string', 'max:100'],
+                'description' => ['nullable', 'string', 'max:500'],
+                'assign_roles' => ['nullable', 'array'],
+                'assign_roles.*' => ['integer', 'exists:roles,id'],
+            ],
+            [
+                'slug.required' => 'The permission slug must contain at least one letter or number.',
+            ]
+        );
 
-        // Ensure unique slug
-        $baseSlug = $slug;
-        $counter = 1;
-        while (Permission::where('slug', $slug)->exists()) {
-            $slug = "{$baseSlug}-{$counter}";
-            $counter++;
-        }
-
+        $validated = $validator->validate();
+        $slug = $validated['slug'];
         $group = Str::lower(trim($validated['group']));
 
         $permission = Permission::create([
@@ -159,25 +217,42 @@ class PermissionController extends Controller
     }
 
     /**
-     * Update the specified permission.
+     * Update the specified permission and rewrite staff JSON allocations on slug rename.
      */
     public function update(Request $request, Permission $permission): RedirectResponse
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'slug' => ['required', 'string', 'max:255', Rule::unique('permissions', 'slug')->ignore($permission->id)],
-            'group' => ['required', 'string', 'max:100'],
-            'description' => ['nullable', 'string', 'max:500'],
-        ]);
+        $normalizedSlug = Str::slug((string) $request->input('slug', ''));
 
+        $validator = Validator::make(
+            array_merge($request->all(), ['slug' => $normalizedSlug]),
+            [
+                'name' => ['required', 'string', 'max:255'],
+                'slug' => ['required', 'string', 'max:255', Rule::unique('permissions', 'slug')->ignore($permission->id)],
+                'group' => ['required', 'string', 'max:100'],
+                'description' => ['nullable', 'string', 'max:500'],
+            ],
+            [
+                'slug.required' => 'The permission slug must contain at least one letter or number.',
+            ]
+        );
+
+        $validated = $validator->validate();
         $oldValues = $permission->only(['name', 'slug', 'group', 'description']);
+        $oldSlug = $permission->slug;
+        $newSlug = $validated['slug'];
 
-        $permission->update([
-            'name' => trim($validated['name']),
-            'slug' => Str::slug($validated['slug']),
-            'group' => Str::lower(trim($validated['group'])),
-            'description' => ! empty($validated['description']) ? trim($validated['description']) : null,
-        ]);
+        DB::transaction(function () use ($permission, $validated, $oldSlug, $newSlug): void {
+            $permission->update([
+                'name' => trim($validated['name']),
+                'slug' => $newSlug,
+                'group' => Str::lower(trim($validated['group'])),
+                'description' => ! empty($validated['description']) ? trim($validated['description']) : null,
+            ]);
+
+            if ($oldSlug !== $newSlug) {
+                $this->rewriteStaffPermissionSlug($oldSlug, $newSlug);
+            }
+        });
 
         AuditLog::record(
             event: 'permission_updated',
@@ -192,16 +267,23 @@ class PermissionController extends Controller
     }
 
     /**
-     * Delete the specified permission.
+     * Delete the specified non-core permission and prune it from role and staff allocations.
      */
     public function destroy(Permission $permission): RedirectResponse
     {
+        if (in_array($permission->slug, self::PROTECTED_CORE_SLUGS, true)) {
+            return redirect()->route('superadmin.permissions.index')
+                ->with('error', "Cannot delete core system permission '{$permission->slug}' because it is required by system access controls.");
+        }
+
         $permName = $permission->name;
         $permSlug = $permission->slug;
 
-        // Detach from all roles
-        $permission->roles()->detach();
-        $permission->delete();
+        DB::transaction(function () use ($permission, $permSlug): void {
+            $this->pruneStaffPermissionSlug($permSlug);
+            $permission->roles()->detach();
+            $permission->delete();
+        });
 
         AuditLog::record(
             event: 'permission_deleted',
@@ -222,13 +304,13 @@ class PermissionController extends Controller
         $validated = $request->validate([
             'staff_id' => ['required', 'integer', 'exists:staff,id'],
             'permissions' => ['nullable', 'array'],
-            'permissions.*' => ['string'],
+            'permissions.*' => ['string', Rule::exists('permissions', 'slug')],
         ]);
 
         $staff = Staff::with('user')->findOrFail($validated['staff_id']);
         $oldPerms = $staff->permissions;
 
-        $newPerms = array_values(array_unique($request->input('permissions', [])));
+        $newPerms = array_values(array_unique($validated['permissions'] ?? []));
 
         $staff->update([
             'permissions' => $newPerms,
@@ -274,12 +356,23 @@ class PermissionController extends Controller
     }
 
     /**
-     * Seed or re-synchronize default system permissions and role assignments.
+     * Seed or re-synchronize default system permissions while excluding deprecated slugs.
      */
     public function seed(): RedirectResponse
     {
-        $seeder = new PermissionSeeder;
-        $seeder->run();
+        DB::transaction(function (): void {
+            $seeder = new PermissionSeeder;
+            $seeder->run();
+
+            foreach (self::DEPRECATED_SLUGS as $deprecatedSlug) {
+                $deprecated = Permission::where('slug', $deprecatedSlug)->first();
+                if ($deprecated) {
+                    $deprecated->roles()->detach();
+                    $deprecated->delete();
+                }
+                $this->pruneStaffPermissionSlug($deprecatedSlug);
+            }
+        });
 
         AuditLog::record(
             event: 'permissions_seeded',
@@ -289,5 +382,49 @@ class PermissionController extends Controller
 
         return redirect()->route('superadmin.permissions.index')
             ->with('success', 'Standard system permissions have been successfully seeded and mapped to system roles.');
+    }
+
+    /**
+     * Replace a renamed permission slug inside staff JSON permission lists.
+     */
+    protected function rewriteStaffPermissionSlug(string $oldSlug, string $newSlug): void
+    {
+        Staff::whereNotNull('permissions')->chunkById(100, function ($staffBatch) use ($oldSlug, $newSlug): void {
+            foreach ($staffBatch as $staff) {
+                $perms = $staff->permissions;
+                if (! is_array($perms) || ! in_array($oldSlug, $perms, true)) {
+                    continue;
+                }
+
+                $updated = array_values(array_unique(array_map(
+                    static fn (mixed $slug): string => $slug === $oldSlug ? $newSlug : (string) $slug,
+                    $perms
+                )));
+
+                $staff->update(['permissions' => $updated]);
+            }
+        });
+    }
+
+    /**
+     * Remove a deleted or deprecated permission slug from staff JSON permission lists.
+     */
+    protected function pruneStaffPermissionSlug(string $removedSlug): void
+    {
+        Staff::whereNotNull('permissions')->chunkById(100, function ($staffBatch) use ($removedSlug): void {
+            foreach ($staffBatch as $staff) {
+                $perms = $staff->permissions;
+                if (! is_array($perms) || ! in_array($removedSlug, $perms, true)) {
+                    continue;
+                }
+
+                $updated = array_values(array_filter(
+                    $perms,
+                    static fn (mixed $slug): bool => $slug !== $removedSlug
+                ));
+
+                $staff->update(['permissions' => $updated]);
+            }
+        });
     }
 }

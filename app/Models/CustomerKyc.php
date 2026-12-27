@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Services\NomineeKycSanitizer;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
@@ -26,6 +28,7 @@ class CustomerKyc extends Model
         'customer_id',
         'id_type',
         'id_number',
+        'id_expiry_date',
         'id_document_path',
         'address_proof_path',
         'status',
@@ -40,6 +43,41 @@ class CustomerKyc extends Model
         'submitted_at' => 'datetime',
         'verified_at' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        static::saving(function (CustomerKyc $kyc): void {
+            $rawExpiry = $kyc->attributes['id_expiry_date'] ?? null;
+            $sanitized = NomineeKycSanitizer::sanitizeIdExpiryDate($kyc->id_type, $rawExpiry);
+            $kyc->attributes['id_expiry_date'] = $sanitized?->toDateString();
+        });
+    }
+
+    // ─── Sanitized Accessors / Mutators ──────────────────────────────────────
+
+    public function setIdExpiryDateAttribute(mixed $value): void
+    {
+        $sanitized = NomineeKycSanitizer::sanitizeIdExpiryDate($this->attributes['id_type'] ?? null, $value);
+        $this->attributes['id_expiry_date'] = $sanitized?->toDateString();
+    }
+
+    public function getIdExpiryDateAttribute(mixed $value): ?Carbon
+    {
+        return NomineeKycSanitizer::sanitizeIdExpiryDate($this->attributes['id_type'] ?? null, $value);
+    }
+
+    public function isAadhaar(): bool
+    {
+        return NomineeKycSanitizer::isAadhaarIdType($this->id_type);
+    }
+
+    public function getDisplayIdExpiryDateAttribute(): string
+    {
+        return NomineeKycSanitizer::formatIdExpiryForDisplay(
+            $this->id_type,
+            $this->attributes['id_expiry_date'] ?? null
+        );
+    }
 
     // ─── Relationships ────────────────────────────────────────────────────────
 

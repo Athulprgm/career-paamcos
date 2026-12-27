@@ -17,6 +17,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class AgentPasswordController extends Controller
@@ -78,6 +81,16 @@ class AgentPasswordController extends Controller
 
         $agents = $query->orderBy('name')->paginate(20)->withQueryString();
 
+        $passwordAvailability = [];
+        $pageAgentsWithPasswordIds = [];
+        foreach ($agents->getCollection() as $agentItem) {
+            $hasPwd = $agentItem->hasViewablePassword();
+            $passwordAvailability[$agentItem->id] = $hasPwd;
+            if ($hasPwd) {
+                $pageAgentsWithPasswordIds[] = $agentItem->id;
+            }
+        }
+
         $baseStatsQuery = Agent::excludeSuperAdmin();
         $totalCount = (clone $baseStatsQuery)->count();
         $availableCount = (clone $baseStatsQuery)
@@ -95,7 +108,9 @@ class AgentPasswordController extends Controller
             'totalCount',
             'availableCount',
             'missingCount',
-            'activeCount'
+            'activeCount',
+            'passwordAvailability',
+            'pageAgentsWithPasswordIds'
         ));
     }
 
@@ -132,29 +147,26 @@ class AgentPasswordController extends Controller
     }
 
     /**
-     * Decrypt and return passwords for the requested (or all non-super-admin) agents (Super Admin only).
+     * Decrypt and return passwords for the explicitly requested non-super-admin agents (Super Admin only).
      */
     public function revealAll(Request $request): JsonResponse
     {
         $actor = $this->authorizeSuperAdmin($request);
 
         $validated = $request->validate([
-            'agent_ids' => ['nullable', 'array', 'max:200'],
-            'agent_ids.*' => ['integer'],
+            'agent_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'agent_ids.*' => ['integer', 'distinct', 'exists:agents,id'],
         ]);
 
-        $query = Agent::excludeSuperAdmin()->with('user.roles');
+        $agents = Agent::excludeSuperAdmin()
+            ->with('user.roles')
+            ->whereIn('id', $validated['agent_ids'])
+            ->get();
 
-        if (! empty($validated['agent_ids'])) {
-            $query->whereIn('id', $validated['agent_ids']);
-        } else {
-            $query->whereNotNull('encrypted_password')
-                ->where('encrypted_password', '!=', '');
-        }
-
-        $agents = $query->get();
         $passwords = [];
         $revealedCount = 0;
+        $revealedAgentIds = [];
+        $revealedAgentCodes = [];
 
         foreach ($agents as $agent) {
             if ($agent->isSuperAdmin()) {
@@ -169,6 +181,8 @@ class AgentPasswordController extends Controller
 
             if ($pwd !== null) {
                 $revealedCount++;
+                $revealedAgentIds[] = (int) $agent->id;
+                $revealedAgentCodes[] = (string) ($agent->member_code ?? $agent->agent_id);
             }
         }
 
@@ -176,7 +190,11 @@ class AgentPasswordController extends Controller
             event: 'agent_passwords_bulk_viewed',
             description: "Super Admin [{$actor->name}] revealed passwords for {$revealedCount} agent(s).",
             user: $actor,
-            newValues: ['agent_count' => $revealedCount]
+            newValues: [
+                'agent_count' => $revealedCount,
+                'agent_ids' => $revealedAgentIds,
+                'agent_codes' => $revealedAgentCodes,
+            ]
         );
 
         return response()->json([
@@ -199,7 +217,7 @@ class AgentPasswordController extends Controller
         }
 
         $validated = $request->validate([
-            'password' => ['nullable', 'string', 'min:6', 'max:64'],
+            'password' => ['nullable', 'string', 'min:8', 'max:64'],
             'send_welcome_email' => ['nullable', 'boolean'],
         ]);
 
@@ -209,10 +227,20 @@ class AgentPasswordController extends Controller
 
         DB::transaction(function () use ($agent, $rawPassword, $actor): void {
             $hashed = Hash::make($rawPassword);
-            $agent->update(['password' => $hashed]);
+            $linkedUser = $this->syncAgentUserPassword($agent, $hashed);
 
-            $this->syncAgentUserPassword($agent, $hashed);
+            $agent->update(['password' => $hashed]);
             $agent->saveViewablePassword($rawPassword);
+
+            if ($linkedUser) {
+                $linkedUser->tokens()->delete();
+                $linkedUser->setRememberToken(Str::random(60));
+                $linkedUser->saveQuietly();
+
+                if (Schema::hasTable('sessions')) {
+                    DB::table('sessions')->where('user_id', $linkedUser->id)->delete();
+                }
+            }
 
             AuditLog::record(
                 event: 'agent_password_reset',
@@ -277,8 +305,9 @@ class AgentPasswordController extends Controller
 
     /**
      * Synchronize the hashed password on the agent's linked User account (creating one if absent).
+     * Never links or overwrites non-agent user accounts (super_admin, admin, staff, employee, facilitator, finance).
      */
-    protected function syncAgentUserPassword(Agent $agent, string $hashedPassword): void
+    protected function syncAgentUserPassword(Agent $agent, string $hashedPassword): ?User
     {
         $agentRole = Role::firstOrCreate(['slug' => 'agent'], [
             'name' => 'Agent',
@@ -289,10 +318,35 @@ class AgentPasswordController extends Controller
         $user = $agent->user_id ? User::find($agent->user_id) : null;
 
         if (! $user && ! empty($agent->email)) {
-            $user = User::whereRaw('LOWER(email) = ?', [strtolower($agent->email)])->first();
+            $candidate = User::whereRaw('LOWER(email) = ?', [strtolower($agent->email)])
+                ->with('roles')
+                ->first();
+
+            if ($candidate) {
+                $hasDisallowedRole = $candidate->roles->contains(fn (Role $role): bool => $role->slug !== 'agent');
+                $linkedToOtherAgent = Agent::where('user_id', $candidate->id)
+                    ->where('id', '!=', $agent->id)
+                    ->exists();
+
+                if ($hasDisallowedRole || ! $candidate->isAgent() || $linkedToOtherAgent || $candidate->isSuperAdmin()) {
+                    throw ValidationException::withMessages([
+                        'email' => ['Cannot reset password: this email belongs to a non-agent or another user account.'],
+                    ]);
+                }
+
+                $user = $candidate;
+            }
         }
 
         if ($user) {
+            $user->loadMissing('roles');
+            $hasDisallowedRole = $user->roles->contains(fn (Role $role): bool => $role->slug !== 'agent');
+            if ($user->isSuperAdmin() || $user->isAdmin() || $user->isStaff() || $hasDisallowedRole) {
+                throw ValidationException::withMessages([
+                    'email' => ['Cannot reset password for a non-agent user account via Agent Passwords.'],
+                ]);
+            }
+
             $user->update(['password' => $hashedPassword]);
             $user->roles()->syncWithoutDetaching([$agentRole->id]);
 
@@ -300,11 +354,11 @@ class AgentPasswordController extends Controller
                 $agent->updateQuietly(['user_id' => $user->id]);
             }
 
-            return;
+            return $user;
         }
 
         if (empty($agent->email)) {
-            return;
+            return null;
         }
 
         $newUser = User::create([
@@ -318,5 +372,7 @@ class AgentPasswordController extends Controller
 
         $newUser->roles()->syncWithoutDetaching([$agentRole->id]);
         $agent->updateQuietly(['user_id' => $newUser->id]);
+
+        return $newUser;
     }
 }

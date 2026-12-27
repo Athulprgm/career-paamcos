@@ -4,21 +4,20 @@ namespace App\Http\Controllers;
 
 use App\Models\Agent;
 use App\Models\AuditLog;
-use App\Models\Role;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Cache;
 
 class AgentMagicLoginController extends Controller
 {
     /**
-     * Authenticate an agent via a cryptographically signed direct login link.
+     * Authenticate an agent via a short-lived, single-use, cryptographically signed direct login link.
      */
     public function login(Request $request, Agent $agent): RedirectResponse
     {
-        // 1. Verify URL signature and expiration
+        // 1. Verify URL signature and expiration (defense-in-depth alongside route 'signed' middleware)
         if (! $request->hasValidSignature()) {
             AuditLog::record(
                 event: 'agent_magic_login_failed',
@@ -32,9 +31,10 @@ class AgentMagicLoginController extends Controller
             ]);
         }
 
-        // 2. Verify hash integrity
-        $expectedHash = sha1($agent->id.$agent->email.$agent->created_at);
-        if (! hash_equals($expectedHash, (string) $request->query('hash', ''))) {
+        // 2. Verify nonce and keyed HMAC-SHA256 hash integrity
+        $nonce = (string) $request->query('nonce', '');
+        $providedHash = (string) $request->query('hash', '');
+        if ($nonce === '' || strlen($nonce) < 16 || ! hash_equals($agent->magicLoginHash($nonce), $providedHash)) {
             AuditLog::record(
                 event: 'agent_magic_login_failed',
                 description: "Failed login link attempt for Agent [{$agent->name}] ({$agent->agent_id}): Hash verification failed.",
@@ -47,7 +47,36 @@ class AgentMagicLoginController extends Controller
             ]);
         }
 
-        // 3. Verify agent account status
+        $nonceCacheKey = 'magic_login_used:'.hash_hmac('sha256', $agent->id.'|'.$nonce, (string) config('app.key'));
+        if (Cache::has($nonceCacheKey)) {
+            AuditLog::record(
+                event: 'agent_magic_login_failed',
+                description: "Replayed login link blocked for Agent [{$agent->name}] ({$agent->agent_id}).",
+                auditable: $agent,
+                newValues: ['ip' => $request->ip(), 'reason' => 'nonce_replayed']
+            );
+
+            return redirect()->route('login')->withErrors([
+                'login' => 'This agent login link has already been used. Please request a new link from your administrator.',
+            ]);
+        }
+
+        $agent->loadMissing(['user.roles', 'branch']);
+
+        // 3. Block Super Admin profiles and non-active agents
+        if ($agent->isSuperAdmin()) {
+            AuditLog::record(
+                event: 'agent_magic_login_failed',
+                description: "Magic login blocked for Super Admin profile [{$agent->agent_id}].",
+                auditable: $agent,
+                newValues: ['ip' => $request->ip(), 'reason' => 'super_admin_blocked']
+            );
+
+            return redirect()->route('login')->withErrors([
+                'login' => 'Magic login links cannot be used for privileged administrator accounts.',
+            ]);
+        }
+
         if ($agent->isPending()) {
             AuditLog::record(
                 event: 'agent_magic_login_failed',
@@ -74,53 +103,69 @@ class AgentMagicLoginController extends Controller
             ]);
         }
 
-        // 4. Ensure synced User account exists
-        $user = $agent->user;
-        if (! $user && ! empty($agent->email)) {
-            $user = User::whereRaw('LOWER(email) = ?', [strtolower($agent->email)])->first();
+        if ($agent->branch_id !== null && $agent->branch && ! $agent->branch->is_active) {
+            AuditLog::record(
+                event: 'agent_magic_login_failed',
+                description: "Login link blocked for Agent [{$agent->name}] ({$agent->agent_id}): Assigned branch is inactive.",
+                auditable: $agent,
+                newValues: ['branch_id' => $agent->branch_id, 'reason' => 'branch_inactive']
+            );
+
+            return redirect()->route('login')->withErrors([
+                'login' => 'Your assigned branch is currently inactive. Please contact the Super Admin.',
+            ]);
         }
 
-        $agentRole = Role::firstOrCreate(['slug' => 'agent'], [
-            'name' => 'Agent',
-            'description' => 'Business and commission member with Member Code, rank, upline/downline hierarchy.',
-            'status' => 'active',
-        ]);
+        // 4. Require an existing, strictly agent-only linked User account (fail closed — never create with weak password or hijack by email)
+        $user = $agent->user_id ? User::with('roles')->find($agent->user_id) : null;
+        if (! $user || ! $user->isAgent() || $user->isAdmin() || $user->isStaff()) {
+            AuditLog::record(
+                event: 'agent_magic_login_failed',
+                description: "Login link blocked for Agent [{$agent->name}] ({$agent->agent_id}): Missing or disallowed linked user account.",
+                auditable: $agent,
+                newValues: ['ip' => $request->ip(), 'reason' => 'invalid_linked_user']
+            );
 
-        if (! $user) {
-            $user = User::create([
-                'name' => $agent->name,
-                'email' => $agent->email,
-                'password' => Hash::make(uniqid('agent_pwd_', true)),
-                'branch_id' => $agent->branch_id,
-                'profile_image' => $agent->profile_image,
-                'email_verified_at' => now(),
+            return redirect()->route('login')->withErrors([
+                'login' => 'No valid active agent login account is linked to this profile. Please contact your administrator.',
             ]);
-            $user->roles()->syncWithoutDetaching([$agentRole->id]);
-            $agent->updateQuietly(['user_id' => $user->id]);
-        } else {
-            $user->roles()->syncWithoutDetaching([$agentRole->id]);
-            if ((int) $agent->user_id !== (int) $user->id) {
-                $agent->updateQuietly(['user_id' => $user->id]);
-            }
         }
 
         // 5. If already logged in as this exact agent user, proceed
-        if (Auth::check() && Auth::id() === $user->id) {
-            return redirect()->route('agent.dashboard')->with('info', "You are currently signed in as {$agent->name}.");
+        if (Auth::check() && (int) Auth::id() === (int) $user->id) {
+            $redirectRoute = $agent->isPigmiOnly() ? 'agent.pigmi.dashboard' : 'agent.dashboard';
+
+            return redirect()->route($redirectRoute)->with('info', "You are currently signed in as {$agent->name}.");
         }
 
-        // If authenticated as a different account (e.g. administrator testing link), rotate session cleanly
+        // Never swap an active authenticated session (especially admin/super_admin) on a GET request
         if (Auth::check()) {
-            Auth::logout();
-            $request->session()->invalidate();
-            $request->session()->regenerateToken();
+            $currentUser = Auth::user();
+            AuditLog::record(
+                event: 'agent_magic_login_blocked_session_swap',
+                description: "Blocked magic login GET session swap from [{$currentUser?->email}] to Agent [{$agent->agent_id}].",
+                auditable: $agent,
+                user: $currentUser,
+                newValues: ['ip' => $request->ip()]
+            );
+
+            return redirect()->back()->withErrors([
+                'login' => 'Please sign out of your current account before opening an agent magic login link.',
+            ]);
         }
 
-        // 6. Log in the agent and regenerate session
-        Auth::login($user, remember: true);
+        // 6. Atomically consume the single-use nonce before establishing the session
+        if (! Cache::add($nonceCacheKey, true, now()->addMinutes(Agent::MAGIC_LOGIN_EXPIRY_MINUTES + 10))) {
+            return redirect()->route('login')->withErrors([
+                'login' => 'This agent login link has already been used. Please request a new link from your administrator.',
+            ]);
+        }
+
+        // 7. Log in the agent without persistent remember-me cookie and regenerate session
+        Auth::login($user, remember: false);
         $request->session()->regenerate();
 
-        // 7. Audit log the successful sign-in
+        // 8. Audit log the successful sign-in
         AuditLog::record(
             event: 'agent_magic_login',
             description: "Agent [{$agent->name}] ({$agent->agent_id}) signed in successfully via direct magic login link.",
@@ -134,6 +179,8 @@ class AgentMagicLoginController extends Controller
             ]
         );
 
-        return redirect()->route('agent.dashboard')->with('success', "Welcome back, {$agent->name}! You have signed in successfully.");
+        $redirectRoute = $agent->isPigmiOnly() ? 'agent.pigmi.dashboard' : 'agent.dashboard';
+
+        return redirect()->route($redirectRoute)->with('success', "Welcome back, {$agent->name}! You have signed in successfully.");
     }
 }

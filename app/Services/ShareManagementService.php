@@ -11,6 +11,7 @@ use App\Models\ShareAccount;
 use App\Models\ShareTransaction;
 use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -96,40 +97,7 @@ class ShareManagementService
             $actor
         );
 
-        // Idempotency replay guard (scoped to matching shareholder)
-        if ($idempotencyKey !== null) {
-            $existing = ShareTransaction::where('idempotency_key', $idempotencyKey)->first();
-            if ($existing) {
-                $matchesHolder = $existing->holder_type === $holderType
-                    && ($holderType === ShareAccount::HOLDER_AGENT
-                        ? (int) $existing->agent_id === (int) $agent?->id
-                        : (int) $existing->customer_id === (int) $customer?->id);
-
-                if (! $matchesHolder) {
-                    throw ValidationException::withMessages([
-                        'idempotency_key' => 'This idempotency key is already associated with a different shareholder transaction.',
-                    ]);
-                }
-
-                return $existing;
-            }
-        }
-
-        // Duplicate payment reference guard for non-cash modes (case-insensitive)
-        if ($paymentReference !== null && $paymentMode !== ShareTransaction::PAYMENT_MODE_CASH) {
-            $duplicateRefExists = ShareTransaction::where('payment_mode', $paymentMode)
-                ->whereRaw('LOWER(payment_reference) = ?', [strtolower($paymentReference)])
-                ->where('status', '!=', ShareTransaction::STATUS_REJECTED)
-                ->exists();
-
-            if ($duplicateRefExists) {
-                throw ValidationException::withMessages([
-                    'payment_reference' => "Payment reference '{$paymentReference}' under {$paymentMode} has already been recorded.",
-                ]);
-            }
-        }
-
-        $transaction = DB::transaction(function () use (
+        [$transaction, $isReplay] = DB::transaction(function () use (
             $holderType,
             $agent,
             $customer,
@@ -142,7 +110,56 @@ class ShareManagementService
             $remarks,
             $idempotencyKey,
             $actor
-        ): ShareTransaction {
+        ): array {
+            // Serialize idempotency, payment reference uniqueness, and initial purchase checks inside the transaction
+            $now = now();
+            DB::table('settings')->insertOrIgnore([
+                'key' => 'numbering.share_purchase_next',
+                'value' => '1',
+                'type' => 'integer',
+                'group' => 'numbering',
+                'description' => 'Next share purchase transaction number sequence',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            Setting::where('key', 'numbering.share_purchase_next')->lockForUpdate()->first();
+
+            // Idempotency replay guard (scoped to matching shareholder) inside lock
+            if ($idempotencyKey !== null) {
+                $existing = ShareTransaction::where('idempotency_key', $idempotencyKey)
+                    ->lockForUpdate()
+                    ->first();
+                if ($existing) {
+                    $matchesHolder = $existing->holder_type === $holderType
+                        && ($holderType === ShareAccount::HOLDER_AGENT
+                            ? (int) $existing->agent_id === (int) $agent?->id
+                            : (int) $existing->customer_id === (int) $customer?->id);
+
+                    if (! $matchesHolder) {
+                        throw ValidationException::withMessages([
+                            'idempotency_key' => 'This idempotency key is already associated with a different shareholder transaction.',
+                        ]);
+                    }
+
+                    return [$existing, true];
+                }
+            }
+
+            // Duplicate payment reference guard for non-cash modes (case-insensitive) inside lock
+            if ($paymentReference !== null && $paymentMode !== ShareTransaction::PAYMENT_MODE_CASH) {
+                $duplicateRefExists = ShareTransaction::where('payment_mode', $paymentMode)
+                    ->whereRaw('LOWER(payment_reference) = ?', [strtolower($paymentReference)])
+                    ->where('status', '!=', ShareTransaction::STATUS_REJECTED)
+                    ->lockForUpdate()
+                    ->exists();
+
+                if ($duplicateRefExists) {
+                    throw ValidationException::withMessages([
+                        'payment_reference' => "Payment reference '{$paymentReference}' under {$paymentMode} has already been recorded.",
+                    ]);
+                }
+            }
+
             $account = $this->resolveOrCreateShareAccount(
                 holderType: $holderType,
                 agent: $agent,
@@ -236,10 +253,12 @@ class ShareManagementService
                 user: $actor
             );
 
-            return $tx;
+            return [$tx, false];
         });
 
-        $this->dispatchNotification($transaction, 'recorded', performedBy: $actor);
+        if (! $isReplay) {
+            $this->dispatchNotification($transaction, 'recorded', performedBy: $actor);
+        }
 
         return $transaction;
     }
@@ -291,17 +310,37 @@ class ShareManagementService
     }
 
     /**
-     * Final approval & share allotment: PENDING_VERIFICATION|VERIFIED -> APPROVED.
+     * Final approval & share allotment: VERIFIED -> APPROVED.
      * Atomically updates shareholder balance, allocates distinctive share numbers, and issues certificate.
      */
     public function approveTransaction(ShareTransaction $transaction, User $actor, ?string $remarks = null): ShareTransaction
     {
         $approvedTx = DB::transaction(function () use ($transaction, $actor, $remarks): ShareTransaction {
-            $lockedTx = ShareTransaction::where('id', $transaction->id)->lockForUpdate()->firstOrFail();
+            $lockedTx = ShareTransaction::with('agent')->where('id', $transaction->id)->lockForUpdate()->firstOrFail();
 
             if (! $lockedTx->canBeApproved()) {
                 throw ValidationException::withMessages([
-                    'status' => "Share transaction '{$lockedTx->transaction_number}' in status '{$lockedTx->status}' cannot be approved.",
+                    'status' => "Share transaction '{$lockedTx->transaction_number}' in status '{$lockedTx->status}' cannot be approved. Verification is required prior to approval.",
+                ]);
+            }
+
+            if ($lockedTx->created_by !== null && (int) $lockedTx->created_by === (int) $actor->id) {
+                throw ValidationException::withMessages([
+                    'status' => 'Segregation of duties violation: The creator of a share purchase cannot approve it.',
+                ]);
+            }
+
+            if ($lockedTx->verified_by !== null && (int) $lockedTx->verified_by === (int) $actor->id) {
+                throw ValidationException::withMessages([
+                    'status' => 'Segregation of duties violation: The verifier of a share payment cannot approve the same allotment.',
+                ]);
+            }
+
+            if ($lockedTx->holder_type === ShareAccount::HOLDER_AGENT
+                && $lockedTx->agent?->user_id !== null
+                && (int) $lockedTx->agent->user_id === (int) $actor->id) {
+                throw ValidationException::withMessages([
+                    'status' => 'Segregation of duties violation: You cannot approve a share allotment for your own agent account.',
                 ]);
             }
 
@@ -324,7 +363,7 @@ class ShareManagementService
             }
 
             [$rangeFrom, $rangeTo] = $this->allocateDistinctiveShareRange((int) $lockedTx->shares_count);
-            $certificateNumber = $lockedTx->certificate_number ?: $this->numberingService->generateNext('share_certificate');
+            $certificateNumber = $this->allocateUniqueCertificateNumber($lockedTx);
 
             $balanceAfter = $balanceBefore + (int) $lockedTx->shares_count;
             $newTotalAmount = $this->calculateAmount($balanceAfter);
@@ -341,16 +380,25 @@ class ShareManagementService
                 'approved_at' => now(),
             ];
 
-            if ($lockedTx->verified_by === null) {
-                $updatePayload['verified_by'] = $actor->id;
-                $updatePayload['verified_at'] = now();
-            }
-
             if ($remarks !== null && trim($remarks) !== '') {
                 $updatePayload['verification_remarks'] = trim($remarks);
             }
 
-            $lockedTx->update($updatePayload);
+            for ($attempt = 0; $attempt < 5; $attempt++) {
+                try {
+                    $lockedTx->update($updatePayload);
+                    break;
+                } catch (QueryException $e) {
+                    $msg = strtolower($e->getMessage());
+                    if ((str_contains($msg, 'certificate_number') || str_contains($msg, 'unique') || str_contains($msg, 'duplicate')) && $attempt < 4) {
+                        $certificateNumber = $this->numberingService->generateNext('share_certificate');
+                        $updatePayload['certificate_number'] = $certificateNumber;
+
+                        continue;
+                    }
+                    throw $e;
+                }
+            }
 
             $lockedAccount->update([
                 'total_shares' => $balanceAfter,
@@ -537,30 +585,124 @@ class ShareManagementService
     }
 
     /**
+     * Allocate or validate a guaranteed-unique, normalized share certificate number for a transaction.
+     */
+    protected function allocateUniqueCertificateNumber(ShareTransaction $lockedTx): string
+    {
+        $existing = strtoupper(trim((string) ($lockedTx->certificate_number ?? '')));
+
+        if ($existing !== '') {
+            $collision = ShareTransaction::withTrashed()
+                ->where('id', '!=', $lockedTx->id)
+                ->where('certificate_number', $existing)
+                ->lockForUpdate()
+                ->exists();
+
+            if (! $collision) {
+                $this->numberingService->recordUsage('share_certificate', $existing);
+
+                return $existing;
+            }
+        }
+
+        return $this->numberingService->generateNext('share_certificate');
+    }
+
+    /**
+     * Audit and repair approved share transactions that have missing, blank, or non-normalized certificate numbers.
+     *
+     * @return array{checked: int, repaired: int, normalized: int}
+     */
+    public function repairMissingOrMalformedCertificates(bool $dryRun = false): array
+    {
+        $checked = 0;
+        $repaired = 0;
+        $normalized = 0;
+
+        $approved = ShareTransaction::where('status', ShareTransaction::STATUS_APPROVED)
+            ->orderBy('id')
+            ->get();
+
+        foreach ($approved as $tx) {
+            $checked++;
+            $raw = (string) ($tx->getRawOriginal('certificate_number') ?? '');
+            $trimmed = strtoupper(trim($raw));
+
+            if ($trimmed === '') {
+                $repaired++;
+                if (! $dryRun) {
+                    DB::transaction(function () use ($tx): void {
+                        $locked = ShareTransaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
+                        $certNo = $this->allocateUniqueCertificateNumber($locked);
+                        $locked->update(['certificate_number' => $certNo]);
+
+                        AuditLog::record(
+                            event: 'share_certificate_repaired',
+                            description: "Repaired missing certificate number on approved share transaction [{$locked->transaction_number}] -> {$certNo}.",
+                            auditable: $locked,
+                            newValues: ['certificate_number' => $certNo],
+                            branchId: $locked->branch_id
+                        );
+                    });
+                }
+
+                continue;
+            }
+
+            if ($raw !== $trimmed) {
+                $normalized++;
+                if (! $dryRun) {
+                    DB::transaction(function () use ($tx, $trimmed): void {
+                        $locked = ShareTransaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
+                        $collision = ShareTransaction::withTrashed()
+                            ->where('id', '!=', $locked->id)
+                            ->where('certificate_number', $trimmed)
+                            ->exists();
+
+                        $finalCert = $collision
+                            ? $this->numberingService->generateNext('share_certificate')
+                            : $trimmed;
+
+                        $locked->update(['certificate_number' => $finalCert]);
+                        $this->numberingService->recordUsage('share_certificate', $finalCert);
+                    });
+                }
+            }
+        }
+
+        return [
+            'checked' => $checked,
+            'repaired' => $repaired,
+            'normalized' => $normalized,
+        ];
+    }
+
+    /**
      * Atomically allocate sequential distinctive share serial numbers.
      *
      * @return array{0: int, 1: int}
      */
     protected function allocateDistinctiveShareRange(int $sharesCount): array
     {
-        $nextSetting = Setting::where('key', 'numbering.share_distinctive_next')->lockForUpdate()->first();
-        $maxExistingTo = (int) (ShareTransaction::withTrashed()->max('share_range_to') ?? 0);
+        $now = now();
+        DB::table('settings')->insertOrIgnore([
+            'key' => 'numbering.share_distinctive_next',
+            'value' => '1',
+            'type' => 'integer',
+            'group' => 'numbering',
+            'description' => 'Next distinctive share serial number',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
 
-        $startFrom = max($maxExistingTo + 1, (int) ($nextSetting?->value ?? 1));
+        $nextSetting = Setting::where('key', 'numbering.share_distinctive_next')->lockForUpdate()->firstOrFail();
+        $maxExistingTo = (int) (ShareTransaction::withTrashed()->lockForUpdate()->max('share_range_to') ?? 0);
+
+        $startFrom = max($maxExistingTo + 1, (int) ($nextSetting->value ?? 1));
         $endTo = $startFrom + $sharesCount - 1;
         $nextCounter = $endTo + 1;
 
-        if ($nextSetting) {
-            $nextSetting->update(['value' => (string) $nextCounter]);
-        } else {
-            Setting::create([
-                'key' => 'numbering.share_distinctive_next',
-                'value' => (string) $nextCounter,
-                'type' => 'integer',
-                'group' => 'numbering',
-                'description' => 'Next distinctive share serial number',
-            ]);
-        }
+        $nextSetting->update(['value' => (string) $nextCounter]);
 
         Setting::clearRuntimeCache();
 

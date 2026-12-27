@@ -5,6 +5,7 @@ namespace App\Http\Controllers\SuperAdmin;
 use App\Http\Controllers\Controller;
 use App\Models\AgentProfileChangeRequest;
 use App\Services\AgentNotificationService;
+use DomainException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -88,11 +89,19 @@ class AgentProfileRequestController extends Controller
             return back()->with('error', 'This request has already been approved.');
         }
 
+        if ($agentProfileChangeRequest->isRejected()) {
+            return back()->with('error', 'Rejected requests cannot be approved. Ask the agent to submit a new request.');
+        }
+
         $validated = $request->validate([
             'admin_remarks' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $agentProfileChangeRequest->applyChanges(Auth::user(), $validated['admin_remarks'] ?? null);
+        try {
+            $agentProfileChangeRequest->applyChanges(Auth::user(), $validated['admin_remarks'] ?? null);
+        } catch (DomainException $e) {
+            return back()->with('error', $e->getMessage());
+        }
 
         try {
             app(AgentNotificationService::class)->notifyProfileRequestEvent($agentProfileChangeRequest->fresh(), 'approved');
@@ -117,11 +126,19 @@ class AgentProfileRequestController extends Controller
             return back()->with('error', 'This request has already been rejected.');
         }
 
+        if ($agentProfileChangeRequest->isApproved()) {
+            return back()->with('error', 'Approved requests cannot be rejected because changes have already been applied.');
+        }
+
         $validated = $request->validate([
             'admin_remarks' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $agentProfileChangeRequest->reject(Auth::user(), $validated['admin_remarks'] ?? null);
+        try {
+            $agentProfileChangeRequest->reject(Auth::user(), $validated['admin_remarks'] ?? null);
+        } catch (DomainException $e) {
+            return back()->with('error', $e->getMessage());
+        }
 
         try {
             app(AgentNotificationService::class)->notifyProfileRequestEvent($agentProfileChangeRequest->fresh(), 'rejected');

@@ -118,14 +118,6 @@
                 <label class="form-label text-muted small mb-1">From Date</label>
                 <input type="date" name="date_from" value="{{ $filters['date_from'] ?? '' }}" class="form-control form-control-sm">
             </div>
-            <div style="min-width: 140px;">
-                <label class="form-label text-muted small mb-1">Method</label>
-                <select name="payment_method" class="form-select form-select-sm">
-                    <option value="">All Methods</option>
-                    <option value="UPI_QR" {{ strtoupper((string) ($filters['payment_method'] ?? '')) === 'UPI_QR' ? 'selected' : '' }}>UPI / Bank QR</option>
-                    <option value="CASH" {{ strtoupper((string) ($filters['payment_method'] ?? '')) === 'CASH' ? 'selected' : '' }}>Cash</option>
-                </select>
-            </div>
             <div style="min-width: 130px;">
                 <label class="form-label text-muted small mb-1">To Date</label>
                 <input type="date" name="date_to" value="{{ $filters['date_to'] ?? '' }}" class="form-control form-control-sm">

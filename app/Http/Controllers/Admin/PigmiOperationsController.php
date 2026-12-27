@@ -11,14 +11,18 @@ use App\Models\CollectionCustomerAssignment;
 use App\Models\Customer;
 use App\Models\DepositCollectionSubmission;
 use App\Models\DepositScheme;
+use App\Models\MailDeliveryLog;
 use App\Models\PigmiCollection;
 use App\Services\CollectionAssignmentService;
 use App\Services\DepositSchemeCollectionService;
+use App\Services\MailDeliveryService;
 use App\Services\PigmiCollectionService;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class PigmiOperationsController extends Controller
@@ -35,14 +39,35 @@ class PigmiOperationsController extends Controller
         if ($user && $user->isSuperAdmin()) {
             return null;
         }
+        if ($user && $user->isBranchAdmin() && ! $user->branch_id) {
+            abort(403, 'Access denied: No branch assigned to your account.');
+        }
 
         return $user ? ($user->branch_id ?? $user->staffProfile?->branch_id) : null;
+    }
+
+    private function authorizeStaffPermission(string ...$slugs): void
+    {
+        $user = auth()->user();
+        if (! $user) {
+            abort(403);
+        }
+        if ($user->isAdmin()) {
+            return;
+        }
+        foreach ($slugs as $slug) {
+            if ($user->hasPermission($slug)) {
+                return;
+            }
+        }
+
+        abort(403, 'Access denied: Required Pigmi collection privileges are missing.');
     }
 
     private function authorizeBranchScope(?int $branchId): void
     {
         $restricted = $this->getRestrictedBranchId();
-        if ($restricted !== null && $branchId !== null && (int) $branchId !== $restricted) {
+        if ($restricted !== null && ($branchId === null || (int) $branchId !== $restricted)) {
             abort(403, 'Unauthorized access: You are restricted to your assigned branch.');
         }
     }
@@ -204,6 +229,7 @@ class PigmiOperationsController extends Controller
      */
     public function verifyDepositSubmission(Request $request, DepositCollectionSubmission $submission): RedirectResponse
     {
+        $this->authorizeStaffPermission('verify-pigmi-payments');
         $submission->loadMissing('deposit');
         $this->authorizeBranchScope($submission->branch_id ?? $submission->deposit?->branch_id);
 
@@ -214,6 +240,7 @@ class PigmiOperationsController extends Controller
 
     public function rejectDepositSubmission(Request $request, DepositCollectionSubmission $submission): RedirectResponse
     {
+        $this->authorizeStaffPermission('verify-pigmi-payments');
         $submission->loadMissing('deposit');
         $this->authorizeBranchScope($submission->branch_id ?? $submission->deposit?->branch_id);
 
@@ -228,6 +255,7 @@ class PigmiOperationsController extends Controller
 
     public function reversePigmiCollection(Request $request, PigmiCollection $pigmiCollection): RedirectResponse
     {
+        $this->authorizeStaffPermission('verify-pigmi-payments');
         $pigmiCollection->loadMissing('pigmiCustomerAccount');
         $this->authorizeBranchScope($pigmiCollection->branch_id ?? $pigmiCollection->pigmiCustomerAccount?->branch_id);
 
@@ -242,6 +270,7 @@ class PigmiOperationsController extends Controller
 
     public function reverseDepositSubmission(Request $request, DepositCollectionSubmission $submission): RedirectResponse
     {
+        $this->authorizeStaffPermission('verify-pigmi-payments');
         $submission->loadMissing('deposit');
         $this->authorizeBranchScope($submission->branch_id ?? $submission->deposit?->branch_id);
 
@@ -252,6 +281,29 @@ class PigmiOperationsController extends Controller
         $this->depositCollectionService->reverseSubmission($submission, $request->user(), $validated['reversal_reason']);
 
         return back()->with('success', "Deposit collection [{$submission->collection_number}] reversed cleanly.");
+    }
+
+    public function sendDepositSubmissionEmail(Request $request, DepositCollectionSubmission $submission): RedirectResponse
+    {
+        $this->authorizeStaffPermission('verify-pigmi-payments');
+        $submission->loadMissing(['deposit', 'customer']);
+        $this->authorizeBranchScope($submission->branch_id ?? $submission->deposit?->branch_id);
+
+        $validated = $request->validate([
+            'email' => ['nullable', 'email', 'max:255'],
+            'custom_message' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $log = app(MailDeliveryService::class)->sendDepositCollectionReceipt(
+            submission: $submission,
+            recipientEmail: $validated['email'] ?? null,
+            customMessage: $validated['custom_message'] ?? null,
+            triggerType: MailDeliveryLog::TRIGGER_MANUAL,
+            actor: $request->user(),
+            throwOnFailure: true,
+        );
+
+        return back()->with('success', "Deposit collection receipt sent to {$log?->recipient_email}.");
     }
 
     /**
@@ -271,19 +323,22 @@ class PigmiOperationsController extends Controller
             ->orderBy('name')
             ->get();
 
-        $agentSummaries = $agents->map(function (Agent $agent): array {
+        $agentSummaries = $agents->map(function (Agent $agent) use ($restrictedBranchId): array {
             $pigmiCash = (float) PigmiCollection::where('agent_id', $agent->id)
+                ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
                 ->where('payment_method', PigmiCollection::PAYMENT_METHOD_CASH)
                 ->where('status', PigmiCollection::STATUS_VERIFIED)
                 ->sum('amount');
 
             $depositCash = (float) DepositCollectionSubmission::where('agent_id', $agent->id)
+                ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
                 ->where('payment_method', DepositCollectionSubmission::METHOD_CASH)
                 ->where('status', DepositCollectionSubmission::STATUS_VERIFIED)
                 ->sum('amount');
 
             $totalCollected = round($pigmiCash + $depositCash, 2);
             $totalSettled = round((float) AgentCashSettlement::where('agent_id', $agent->id)
+                ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
                 ->where('status', AgentCashSettlement::STATUS_SETTLED)
                 ->sum('settled_amount'), 2);
 
@@ -305,39 +360,98 @@ class PigmiOperationsController extends Controller
 
     public function storeSettlement(Request $request): RedirectResponse
     {
+        $this->authorizeStaffPermission('create-settlements', 'verify-pigmi-payments');
+
         $validated = $request->validate([
             'agent_id' => ['required', 'integer', 'exists:agents,id'],
-            'settled_amount' => ['required', 'numeric', 'min:1'],
-            'settlement_date' => ['required', 'date'],
+            'settled_amount' => ['required', 'numeric', 'min:0.01'],
+            'settlement_date' => ['required', 'date', 'before_or_equal:today'],
             'reference_number' => ['nullable', 'string', 'max:100'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
+        $restrictedBranchId = $this->getRestrictedBranchId();
         $agent = Agent::findOrFail((int) $validated['agent_id']);
         $this->authorizeBranchScope($agent->branch_id);
 
-        DB::transaction(function () use ($agent, $validated, $request): void {
-            $settlement = AgentCashSettlement::create([
-                'settlement_number' => 'STL-'.now()->format('Ymd').'-'.Str::upper(Str::random(5)),
-                'agent_id' => $agent->id,
-                'branch_id' => $agent->branch_id,
-                'settlement_date' => $validated['settlement_date'],
-                'cash_collected_amount' => $validated['settled_amount'],
-                'settled_amount' => $validated['settled_amount'],
-                'status' => AgentCashSettlement::STATUS_SETTLED,
-                'reference_number' => $validated['reference_number'] ?? null,
-                'received_by' => $request->user()?->id,
-                'settled_at' => now(),
-                'notes' => $validated['notes'] ?? null,
-            ]);
+        DB::transaction(function () use ($agent, $validated, $request, $restrictedBranchId): void {
+            // Lock the agent row first to serialize concurrent settlements even when 0 settlement rows exist.
+            $lockedAgent = Agent::where('id', $agent->id)->lockForUpdate()->firstOrFail();
+            $this->authorizeBranchScope($lockedAgent->branch_id);
+
+            $pigmiCash = (float) PigmiCollection::where('agent_id', $lockedAgent->id)
+                ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
+                ->where('payment_method', PigmiCollection::PAYMENT_METHOD_CASH)
+                ->where('status', PigmiCollection::STATUS_VERIFIED)
+                ->sum('amount');
+
+            $depositCash = (float) DepositCollectionSubmission::where('agent_id', $lockedAgent->id)
+                ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
+                ->where('payment_method', DepositCollectionSubmission::METHOD_CASH)
+                ->where('status', DepositCollectionSubmission::STATUS_VERIFIED)
+                ->sum('amount');
+
+            $totalCollected = round($pigmiCash + $depositCash, 2);
+            $totalSettled = round((float) AgentCashSettlement::where('agent_id', $lockedAgent->id)
+                ->when($restrictedBranchId !== null, fn ($q) => $q->where('branch_id', $restrictedBranchId))
+                ->where('status', AgentCashSettlement::STATUS_SETTLED)
+                ->lockForUpdate()
+                ->sum('settled_amount'), 2);
+            $pendingSettlement = round($totalCollected - $totalSettled, 2);
+            $settledAmount = round((float) $validated['settled_amount'], 2);
+
+            if ($pendingSettlement <= 0) {
+                throw ValidationException::withMessages([
+                    'settled_amount' => 'No pending unsettled cash balance is available for this agent'
+                        .($pendingSettlement < 0 ? ' (net balance is negative after reversal: ₹'.number_format($pendingSettlement, 2).').' : '.'),
+                ]);
+            }
+
+            if ($settledAmount > $pendingSettlement) {
+                throw ValidationException::withMessages([
+                    'settled_amount' => 'Settlement amount (₹'.number_format($settledAmount, 2).') exceeds pending unsettled cash balance (₹'.number_format($pendingSettlement, 2).').',
+                ]);
+            }
+
+            $settlement = null;
+            for ($attempt = 0; $attempt < 5; $attempt++) {
+                $candidateNumber = 'STL-'.now()->format('Ymd').'-'.Str::upper(Str::random(5));
+                try {
+                    $settlement = DB::transaction(fn () => AgentCashSettlement::create([
+                        'settlement_number' => $candidateNumber,
+                        'agent_id' => $lockedAgent->id,
+                        'branch_id' => $lockedAgent->branch_id ?? $restrictedBranchId,
+                        'settlement_date' => $validated['settlement_date'],
+                        'cash_collected_amount' => $totalCollected,
+                        'settled_amount' => $settledAmount,
+                        'status' => AgentCashSettlement::STATUS_SETTLED,
+                        'reference_number' => $validated['reference_number'] ?? null,
+                        'received_by' => $request->user()?->id,
+                        'settled_at' => now(),
+                        'notes' => $validated['notes'] ?? null,
+                    ]));
+                    break;
+                } catch (QueryException $e) {
+                    $msg = strtolower($e->getMessage());
+                    $isUnique = ($e->errorInfo[0] ?? '') === '23000'
+                        || ($e->errorInfo[0] ?? '') === '23505'
+                        || (int) ($e->errorInfo[1] ?? 0) === 1062
+                        || (int) ($e->errorInfo[1] ?? 0) === 19
+                        || str_contains($msg, 'unique constraint')
+                        || str_contains($msg, 'duplicate entry');
+                    if (! $isUnique || ! str_contains($msg, 'settlement_number') || $attempt === 4) {
+                        throw $e;
+                    }
+                }
+            }
 
             AuditLog::record(
                 event: 'agent_cash_settled',
-                description: 'Settled ₹'.number_format((float) $validated['settled_amount'], 2)." cash for agent [{$agent->name}] ({$agent->agent_id}).",
+                description: 'Settled ₹'.number_format($settledAmount, 2)." cash for agent [{$lockedAgent->name}] ({$lockedAgent->agent_id}).",
                 auditable: $settlement,
-                newValues: $settlement->only(['settlement_number', 'agent_id', 'settled_amount', 'settlement_date']),
-                amount: (float) $validated['settled_amount'],
-                branchId: $agent->branch_id,
+                newValues: $settlement->only(['settlement_number', 'agent_id', 'cash_collected_amount', 'settled_amount', 'settlement_date']),
+                amount: $settledAmount,
+                branchId: $settlement->branch_id,
                 user: $request->user()
             );
         });

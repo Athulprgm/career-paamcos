@@ -22,7 +22,15 @@ class BranchLoginTest extends TestCase
     {
         parent::setUp();
 
+        $superAdminRole = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
         $this->superAdmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))->first();
+        if (! $this->superAdmin) {
+            $this->superAdmin = User::factory()->create([
+                'email' => 'branch_login_sa_'.uniqid().'@multicred.test',
+                'password' => Hash::make('password'),
+            ]);
+            $this->superAdmin->roles()->syncWithoutDetaching([$superAdminRole->id]);
+        }
     }
 
     public function test_branch_model_has_login_url_accessor(): void

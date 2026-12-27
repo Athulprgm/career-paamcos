@@ -546,7 +546,7 @@
                 </div>
                 <div class="d-flex justify-content-between small mb-3" style="color: var(--text-muted); font-size: 0.71rem;">
                     <span>Pending Authorization: ₹{{ $fmt::formatIndianNumber($treasury['pending_approval_amount'], 0) }}</span>
-                    <span>Gross Spread: +₹{{ $fmt::formatIndianNumber($treasury['interest_spread'], 0) }}</span>
+                    <span>Projected Interest Obligation: ₹{{ $fmt::formatIndianNumber($treasury['interest_spread'], 0) }}</span>
                 </div>
 
                 <div class="d-grid gap-2" style="grid-template-columns: 1fr 1fr;">
@@ -576,10 +576,14 @@
                         @foreach($topAgents as $agent)
                             <a href="{{ route('admin.agents.show', $agent) }}" class="mx-advisor-chip" title="{{ $agent->name }} • ₹{{ $fmt::formatIndianNumber((float) ($agent->deposits_sum_amount ?? 0), 0) }}">
                                 <div class="mx-advisor-avatar">
+                                    @php
+                                        $advisorInitials = strtoupper(mb_substr($agent->name, 0, 2));
+                                    @endphp
                                     @if($agent->profile_image_url)
-                                        <img src="{{ $agent->profile_image_url }}" alt="{{ $agent->name }}" class="w-100 h-100 object-fit-cover bg-white" onerror="this.style.display='none'; this.parentElement.innerText='{{ strtoupper(substr($agent->name, 0, 2)) }}';">
+                                        <img src="{{ $agent->profile_image_url }}" alt="{{ $agent->name }}" class="w-100 h-100 object-fit-cover bg-white" onerror="this.style.display='none'; if (this.nextElementSibling) { this.nextElementSibling.classList.remove('d-none'); }">
+                                        <span class="d-none">{{ $advisorInitials }}</span>
                                     @else
-                                        {{ strtoupper(substr($agent->name, 0, 2)) }}
+                                        {{ $advisorInitials }}
                                     @endif
                                 </div>
                                 <span class="mx-advisor-name">{{ ucfirst(explode(' ', trim($agent->name))[0]) }}</span>
@@ -860,8 +864,8 @@ document.addEventListener('DOMContentLoaded', function() {
         donutEmpty: dark ? '#1E2C24' : '#E2E8E4',
         donutBorder: dark ? '#111A15' : '#FFFFFF',
         schemeColors: dark
-            ? ['#10B981', '#34D399', '#FB923C', '#6EE7B7', '#FBBF24']
-            : ['#14532D', '#059669', '#C2410C', '#15803D', '#D97706']
+            ? ['#10B981', '#38BDF8', '#FB923C', '#A78BFA', '#FBBF24']
+            : ['#14532D', '#0284C7', '#C2410C', '#7C3AED', '#D97706']
     });
 
     let currentRange = '12m';

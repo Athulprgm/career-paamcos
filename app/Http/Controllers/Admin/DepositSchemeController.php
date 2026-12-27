@@ -517,12 +517,14 @@ class DepositSchemeController extends Controller
 
             if ($request->has('tenure_rates_submitted') || ($request->has('tenure_rates') && is_array($request->input('tenure_rates')))) {
                 $rawRates = $request->input('tenure_rates', []);
+                $rawRates = is_array($rawRates) ? $rawRates : [];
                 if (count($rawRates) === 1) {
                     $first = reset($rawRates);
                     $sameTenure = (int) ($first['tenure'] ?? 0) === (int) $scheme->tenure;
                     $sameUnit = strtoupper(trim((string) ($first['tenure_unit'] ?? ''))) === strtoupper(trim((string) $scheme->tenure_unit));
                     $sameRate = abs((float) ($first['interest_rate'] ?? 0) - (float) $scheme->interest_rate) < 0.001;
-                    if ($sameTenure && $sameUnit && $sameRate) {
+                    $sameSeniorExtra = abs((float) ($first['senior_citizen_extra_rate'] ?? $scheme->senior_citizen_extra_rate ?? 0) - (float) ($scheme->senior_citizen_extra_rate ?? 0)) < 0.001;
+                    if ($sameTenure && $sameUnit && $sameRate && $sameSeniorExtra) {
                         $rawRates = [];
                     }
                 }
@@ -885,12 +887,14 @@ class DepositSchemeController extends Controller
 
             if ($request->has('tenure_rates_submitted') || ($request->has('tenure_rates') && is_array($request->input('tenure_rates')))) {
                 $rawRates = $request->input('tenure_rates', []);
+                $rawRates = is_array($rawRates) ? $rawRates : [];
                 if (count($rawRates) === 1) {
                     $first = reset($rawRates);
                     $sameTenure = (int) ($first['tenure'] ?? 0) === (int) $depositScheme->tenure;
                     $sameUnit = strtoupper(trim((string) ($first['tenure_unit'] ?? ''))) === strtoupper(trim((string) $depositScheme->tenure_unit));
                     $sameRate = abs((float) ($first['interest_rate'] ?? 0) - (float) $depositScheme->interest_rate) < 0.001;
-                    if ($sameTenure && $sameUnit && $sameRate) {
+                    $sameSeniorExtra = abs((float) ($first['senior_citizen_extra_rate'] ?? $depositScheme->senior_citizen_extra_rate ?? 0) - (float) ($depositScheme->senior_citizen_extra_rate ?? 0)) < 0.001;
+                    if ($sameTenure && $sameUnit && $sameRate && $sameSeniorExtra) {
                         $rawRates = [];
                     }
                 }

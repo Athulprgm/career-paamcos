@@ -46,39 +46,39 @@
 
 {{-- Summary Cards --}}
 <div class="row g-3 mb-4">
-    <div class="col-6 col-md-3">
-        <div class="stat-card">
+    <div class="col-6 col-xl-3">
+        <div class="stat-card h-100">
             <div class="stat-icon black"><i class="bi bi-life-preserver"></i></div>
             <div class="min-w-0">
                 <div class="stat-value num-tabular">{{ $counts['total'] }}</div>
-                <div class="stat-label text-truncate">Total Tickets</div>
+                <div class="stat-label lh-sm">Total Tickets</div>
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
-        <div class="stat-card">
+    <div class="col-6 col-xl-3">
+        <div class="stat-card h-100">
             <div class="stat-icon dark"><i class="bi bi-envelope-open"></i></div>
             <div class="min-w-0">
                 <div class="stat-value num-tabular">{{ $counts['open'] + $counts['in_progress'] }}</div>
-                <div class="stat-label text-truncate">Active</div>
+                <div class="stat-label lh-sm">Active</div>
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
-        <div class="stat-card">
+    <div class="col-6 col-xl-3">
+        <div class="stat-card h-100">
             <div class="stat-icon emerald"><i class="bi bi-check2-circle"></i></div>
             <div class="min-w-0">
                 <div class="stat-value num-tabular">{{ $counts['resolved'] + $counts['closed'] }}</div>
-                <div class="stat-label text-truncate">Resolved / Closed</div>
+                <div class="stat-label lh-sm">Resolved / Closed</div>
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
-        <div class="stat-card">
+    <div class="col-6 col-xl-3">
+        <div class="stat-card h-100">
             <div class="stat-icon black"><i class="bi bi-chat-dots-fill"></i></div>
             <div class="min-w-0">
                 <div class="stat-value num-tabular">{{ $counts['unread'] }}</div>
-                <div class="stat-label text-truncate">Unread Replies</div>
+                <div class="stat-label lh-sm">Unread Replies</div>
             </div>
         </div>
     </div>

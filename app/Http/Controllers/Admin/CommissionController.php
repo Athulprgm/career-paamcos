@@ -8,7 +8,9 @@ use App\Models\Branch;
 use App\Models\Commission;
 use App\Models\DepositCollection;
 use App\Models\DepositScheme;
+use App\Models\MailDeliveryLog;
 use App\Services\CommissionService;
+use App\Services\PrideVoucherService;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Validation\ValidationException;
@@ -30,6 +32,10 @@ class CommissionController extends Controller
             return null;
         }
         if ($user && $user->isBranchAdmin()) {
+            if (! $user->branch_id) {
+                abort(403, 'Access denied: No branch assigned to your account.');
+            }
+
             return $user->branch_id;
         }
         if ($user && $user->isAgent()) {
@@ -40,13 +46,13 @@ class CommissionController extends Controller
     }
 
     /**
-     * Get agent restriction for current user (null for non-agent).
+     * Get agent restriction for current user (null for non-agent, -1 when agent has no linked profile).
      */
     protected function getRestrictedAgentId(): ?int
     {
         $user = auth()->user();
-        if ($user && $user->isAgent() && ! $user->isAdmin()) {
-            return $user->agentProfile?->id;
+        if ($user && $user->isAgent() && ! $user->isAdmin() && ! $user->isSuperAdmin()) {
+            return $user->agentProfile?->id ?? -1;
         }
 
         return null;
@@ -160,8 +166,8 @@ class CommissionController extends Controller
 
         // Recent Commissions
         $recentCommissions = (clone $query)->with([
-            'agent.rank',
-            'sourceAgent.rank',
+            'agent' => fn ($q) => $q->withTrashed()->with('rank'),
+            'sourceAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'originalRank',
             'customer',
             'lead',
@@ -232,17 +238,15 @@ class CommissionController extends Controller
         $restrictedAgentId = $this->getRestrictedAgentId();
 
         $query = Commission::with([
-            'agent.careerLevel',
-            'agent.rank',
-            'sourceAgent.rank',
+            'agent' => fn ($q) => $q->withTrashed()->with(['careerLevel', 'rank']),
+            'sourceAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'originalRank',
             'lead',
             'branch',
             'customer',
             'deposit.scheme',
             'deposit.lead',
-            'deposit.agent.careerLevel',
-            'deposit.agent.rank',
+            'deposit.agent' => fn ($q) => $q->withTrashed()->with(['careerLevel', 'rank']),
             'deposit.customer',
             'deposit.branch',
             'collection',
@@ -325,14 +329,26 @@ class CommissionController extends Controller
         );
 
         $depositIds = $commissions->pluck('deposit_id')->filter()->unique()->values();
-        $depositTotalsMap = $depositIds->isNotEmpty()
-            ? Commission::whereIn('deposit_id', $depositIds)
-                ->where('status', '!=', Commission::STATUS_REJECTED)
+        $depositTotalsMap = collect();
+        if ($depositIds->isNotEmpty()) {
+            $depositTotalsQuery = Commission::whereIn('deposit_id', $depositIds)
+                ->where('status', '!=', Commission::STATUS_REJECTED);
+
+            if ($restrictedBranchId !== null) {
+                $depositTotalsQuery->whereHas('agent', function ($q) use ($restrictedBranchId): void {
+                    $q->withTrashed()->where('branch_id', $restrictedBranchId);
+                });
+            }
+            if ($restrictedAgentId !== null) {
+                $depositTotalsQuery->where('agent_id', $restrictedAgentId);
+            }
+
+            $depositTotalsMap = $depositTotalsQuery
                 ->selectRaw('deposit_id, COUNT(*) as valid_count, SUM(COALESCE(commission_amount, 0)) as valid_sum')
                 ->groupBy('deposit_id')
                 ->get()
-                ->keyBy('deposit_id')
-            : collect();
+                ->keyBy('deposit_id');
+        }
 
         $branches = $restrictedBranchId !== null
             ? Branch::where('id', $restrictedBranchId)->get()
@@ -489,8 +505,8 @@ class CommissionController extends Controller
         $restrictedAgentId = $this->getRestrictedAgentId();
 
         $query = Commission::with([
-            'agent.rank',
-            'sourceAgent.rank',
+            'agent' => fn ($q) => $q->withTrashed()->with('rank'),
+            'sourceAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'originalRank',
             'lead',
             'branch',
@@ -572,17 +588,15 @@ class CommissionController extends Controller
         $restrictedAgentId = $this->getRestrictedAgentId();
 
         $query = Commission::with([
-            'agent.careerLevel',
-            'agent.rank',
-            'sourceAgent.rank',
+            'agent' => fn ($q) => $q->withTrashed()->with(['careerLevel', 'rank']),
+            'sourceAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'originalRank',
             'lead',
             'branch',
             'customer',
             'deposit.scheme',
             'deposit.lead',
-            'deposit.agent.careerLevel',
-            'deposit.agent.rank',
+            'deposit.agent' => fn ($q) => $q->withTrashed()->with(['careerLevel', 'rank']),
             'deposit.customer',
             'deposit.branch',
             'collection',
@@ -653,8 +667,8 @@ class CommissionController extends Controller
         $this->authorizeCommissionAccess($commission);
 
         $commission->load([
-            'agent.rank',
-            'sourceAgent.rank',
+            'agent' => fn ($q) => $q->withTrashed()->with(['rank', 'branch']),
+            'sourceAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'originalRank',
             'lead',
             'branch',
@@ -664,7 +678,7 @@ class CommissionController extends Controller
             'collection',
             'rule',
             'rankAllocations.originalRank',
-            'rankAllocations.recipientAgent.rank',
+            'rankAllocations.recipientAgent' => fn ($q) => $q->withTrashed()->with('rank'),
             'creator',
             'approver',
             'payer',
@@ -674,28 +688,81 @@ class CommissionController extends Controller
 
         $transactionBreakdown = $this->commissionService->getTransactionBreakdown($commission);
 
-        // Enforce agent isolation: non-admin agents only see their own commission & rank allocations
+        // Enforce branch and agent isolation on transaction distribution breakdown
+        $restrictedBranchId = $this->getRestrictedBranchId();
         $restrictedAgentId = $this->getRestrictedAgentId();
-        if ($restrictedAgentId !== null) {
-            $ownComms = $transactionBreakdown['commissions']
-                ->where('agent_id', $restrictedAgentId)
+        if ($restrictedBranchId !== null || $restrictedAgentId !== null) {
+            $scopedComms = $transactionBreakdown['commissions'];
+            if ($restrictedBranchId !== null) {
+                $scopedComms = $scopedComms
+                    ->filter(function (Commission $c) use ($restrictedBranchId): bool {
+                        $agentBranchId = $c->agent !== null ? $c->agent->branch_id : $c->branch_id;
+
+                        return $agentBranchId !== null && (int) $agentBranchId === (int) $restrictedBranchId;
+                    })
+                    ->values();
+            }
+            if ($restrictedAgentId !== null) {
+                $scopedComms = $scopedComms
+                    ->filter(fn (Commission $c): bool => (int) $c->agent_id === (int) $restrictedAgentId)
+                    ->values();
+            }
+
+            $allowedCommIds = $scopedComms->pluck('id')->map(fn ($id): int => (int) $id)->all();
+            $scopedAllocs = $transactionBreakdown['rank_allocations']
+                ->filter(function ($alloc) use ($restrictedBranchId, $restrictedAgentId, $allowedCommIds): bool {
+                    if ($restrictedBranchId !== null && ! in_array((int) $alloc->commission_ledger_id, $allowedCommIds, true)) {
+                        return false;
+                    }
+                    if ($restrictedAgentId !== null && (int) $alloc->recipient_agent_id !== (int) $restrictedAgentId) {
+                        return false;
+                    }
+
+                    return true;
+                })
                 ->values();
-            $ownAllocs = $transactionBreakdown['rank_allocations']
-                ->where('recipient_agent_id', $restrictedAgentId)
-                ->values();
-            $activeOwn = $ownComms->reject(fn (Commission $c): bool => $c->isRejected());
+
+            $activeScoped = $scopedComms->reject(fn (Commission $c): bool => $c->isRejected());
+            $directSum = '0.00';
+            $overrideSum = '0.00';
+            $gapSum = '0.00';
+
+            foreach ($activeScoped as $row) {
+                $amt = number_format((float) $row->calculated_amount, 2, '.', '');
+                if ($row->isGap()) {
+                    $gapParts = $row->getGapComponentSummary();
+                    if ($gapParts['has_own']) {
+                        $gapSum = $this->commissionService->decimalAdd($gapSum, number_format($gapParts['gap_amount'], 2, '.', ''), 2);
+                        $overrideSum = $this->commissionService->decimalAdd($overrideSum, number_format($gapParts['own_amount'], 2, '.', ''), 2);
+                    } else {
+                        $gapSum = $this->commissionService->decimalAdd($gapSum, $amt, 2);
+                    }
+                } elseif ($row->isOccupiedOverride()) {
+                    $overrideSum = $this->commissionService->decimalAdd($overrideSum, $amt, 2);
+                } else {
+                    $directSum = $this->commissionService->decimalAdd($directSum, $amt, 2);
+                }
+            }
+            $grandSum = $this->commissionService->decimalAdd($this->commissionService->decimalAdd($directSum, $overrideSum, 2), $gapSum, 2);
 
             $transactionBreakdown = [
-                'commissions' => $ownComms,
-                'rank_allocations' => $ownAllocs,
-                'direct_total' => (float) $activeOwn->filter(fn (Commission $c): bool => $c->isDirect())->sum('calculated_amount'),
-                'override_total' => (float) $activeOwn->filter(fn (Commission $c): bool => $c->isOccupiedOverride())->sum('calculated_amount'),
-                'gap_total' => (float) $activeOwn->filter(fn (Commission $c): bool => $c->isGap())->sum('calculated_amount'),
-                'grand_total' => (float) $activeOwn->sum('calculated_amount'),
+                'commissions' => $scopedComms,
+                'rank_allocations' => $scopedAllocs,
+                'direct_total' => (float) $directSum,
+                'override_total' => (float) $overrideSum,
+                'gap_total' => (float) $gapSum,
+                'grand_total' => (float) $grandSum,
             ];
         }
 
-        return view('admin.commissions.show', compact('commission', 'transactionBreakdown'));
+        $mailLogs = MailDeliveryLog::with('sentBy:id,name')
+            ->where('related_type', Commission::class)
+            ->where('related_id', $commission->id)
+            ->latest('id')
+            ->limit(10)
+            ->get();
+
+        return view('admin.commissions.show', compact('commission', 'transactionBreakdown', 'mailLogs'));
     }
 
     /**
@@ -787,6 +854,11 @@ class CommissionController extends Controller
                 ->with('error', "Only commissions in PAYABLE status can be paid. Current status: {$commission->status}.");
         }
 
+        $commission->load([
+            'agent' => fn ($q) => $q->withTrashed(),
+            'branch',
+        ]);
+
         return view('admin.commissions.pay', compact('commission'));
     }
 
@@ -837,5 +909,17 @@ class CommissionController extends Controller
         } catch (ValidationException $e) {
             return redirect()->back()->with('error', $e->validator->errors()->first());
         }
+    }
+
+    /**
+     * Printable Authorized Pride Voucher for Commission Disbursement.
+     */
+    public function voucher(Commission $commission)
+    {
+        $this->authorizeCommissionAccess($commission);
+
+        $voucher = app(PrideVoucherService::class)->forCommission($commission);
+
+        return view('admin.vouchers.pride-voucher', compact('voucher'));
     }
 }

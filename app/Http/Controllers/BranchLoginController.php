@@ -161,9 +161,6 @@ class BranchLoginController extends Controller
                 $user = $matchedAgent->user ?? User::whereRaw('LOWER(email) = ?', [strtolower($matchedAgent->email)])->first();
                 if ($user) {
                     $loginType = 'agent_code';
-                    if (! $matchedAgent->user_id) {
-                        $matchedAgent->updateQuietly(['user_id' => $user->id]);
-                    }
                 }
             }
         }
@@ -183,24 +180,28 @@ class BranchLoginController extends Controller
             $loginType = 'username';
         }
 
-        // Verify credentials
+        // Verify credentials strictly against user's password (allow legacy fallback only if user has no password hash)
         $passwordMatches = false;
         if ($user) {
-            if ($this->verifyPassword($password, $user->password)) {
+            if (! empty($user->password) && $this->verifyPassword($password, $user->password)) {
                 $passwordMatches = true;
                 if (Hash::needsRehash($user->password)) {
                     $user->update(['password' => Hash::make($password)]);
                 }
-            } elseif ($user->isBranchAdmin() && ! empty($branch->password) && $this->verifyPassword($password, $branch->password)) {
+            } elseif (empty($user->password) && $user->isBranchAdmin() && ! empty($branch->password) && $this->verifyPassword($password, $branch->password)) {
                 $passwordMatches = true;
                 $user->update(['password' => Hash::make($password)]);
-            } elseif ($matchedAgent && ! empty($matchedAgent->password) && $this->verifyPassword($password, $matchedAgent->password)) {
+            } elseif (empty($user->password) && $matchedAgent && ! empty($matchedAgent->password) && $this->verifyPassword($password, $matchedAgent->password)) {
                 $passwordMatches = true;
                 $user->update(['password' => Hash::make($password)]);
-            } elseif ($user->isAgent() && ! empty($user->agentProfile?->password) && $this->verifyPassword($password, $user->agentProfile->password)) {
+            } elseif (empty($user->password) && $user->isAgent() && ! empty($user->agentProfile?->password) && $this->verifyPassword($password, $user->agentProfile->password)) {
                 $passwordMatches = true;
                 $user->update(['password' => Hash::make($password)]);
             }
+        }
+
+        if ($passwordMatches && $user && $matchedAgent && ! $matchedAgent->user_id) {
+            $matchedAgent->updateQuietly(['user_id' => $user->id]);
         }
 
         if (! $passwordMatches || ! $user) {

@@ -4,9 +4,12 @@ namespace App\Http\Controllers\Api\Agent;
 
 use App\Models\AgentRank;
 use App\Models\Branch;
+use App\Models\DepositPenaltyPolicy;
+use App\Models\DepositPreclosurePolicy;
 use App\Models\DepositScheme;
 use App\Models\ShareAccount;
 use App\Models\ShareTransaction;
+use App\Services\NomineeKycSanitizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -17,6 +20,8 @@ class LookupsController extends BaseAgentApiController
      */
     public function bootstrap(Request $request): JsonResponse
     {
+        $this->getAuthenticatedAgent();
+
         $branches = Branch::where('is_active', true)
             ->orWhereNull('is_active')
             ->orderBy('name')
@@ -60,6 +65,17 @@ class LookupsController extends BaseAgentApiController
                 ];
             });
 
+        $preclosurePolicies = DepositPreclosurePolicy::active()
+            ->effectiveOn(now()->toDateString())
+            ->whereNull('deposit_scheme_id')
+            ->orderBy('scheme_category')
+            ->orderBy('tenure_years')
+            ->get()
+            ->map(fn (DepositPreclosurePolicy $p): array => $p->toSnapshot())
+            ->values();
+
+        $rdPenaltyPolicy = DepositPenaltyPolicy::resolveFor(now()->toDateString());
+
         return response()->json([
             'branches' => $branches,
             'schemes' => $schemes,
@@ -70,6 +86,19 @@ class LookupsController extends BaseAgentApiController
                 'min_customer_initial_shares' => ShareAccount::MIN_CUSTOMER_INITIAL_SHARES,
                 'payment_modes' => ShareTransaction::PAYMENT_MODES,
             ],
+            'nominee_genders' => NomineeKycSanitizer::GENDER_OPTIONS,
+            'dd_pigmy_rates' => [
+                1 => ['interest_rate' => 6.00, 'holding_months' => 7, 'pre_eligibility_deduction_percent' => 4.00],
+                2 => ['interest_rate' => 6.50, 'holding_months' => 18, 'pre_eligibility_deduction_percent' => 5.00],
+                3 => ['interest_rate' => 7.00, 'holding_months' => 24, 'pre_eligibility_deduction_percent' => 5.00],
+            ],
+            'preclosure_policies' => $preclosurePolicies,
+            'rd_penalty_policy' => $rdPenaltyPolicy ? [
+                'policy_version' => (int) $rdPenaltyPolicy->policy_version,
+                'grace_period_days' => (int) $rdPenaltyPolicy->grace_period_days,
+                'penalty_percent' => (float) $rdPenaltyPolicy->penalty_percent,
+                'penalty_frequency' => (string) $rdPenaltyPolicy->penalty_frequency,
+            ] : null,
         ]);
     }
 }

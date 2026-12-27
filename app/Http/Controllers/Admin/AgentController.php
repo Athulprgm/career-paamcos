@@ -33,6 +33,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class AgentController extends Controller
 {
@@ -46,19 +48,33 @@ class AgentController extends Controller
         if ($user && $user->isSuperAdmin()) {
             return null;
         }
+        if ($user && $user->isBranchAdmin() && ! $user->branch_id) {
+            abort(403, 'Access denied: No branch assigned to your account.');
+        }
 
         return $user ? ($user->branch_id ?? $user->staffProfile?->branch_id ?? $user->agentProfile?->branch_id) : null;
     }
 
     /**
      * Enforce branch restriction on a specific branch ID.
+     * Null-branch (free-field / central) agents are strictly restricted to Super Admin.
      */
     protected function authorizeBranchAccess(?int $branchId): void
     {
         $restricted = $this->getRestrictedBranchId();
-        // Free field agents (null branch) are not restricted to any particular branch
-        if ($restricted !== null && $branchId !== null && (int) $branchId !== (int) $restricted) {
+        if ($restricted !== null && ($branchId === null || (int) $branchId !== (int) $restricted)) {
             abort(403, 'Unauthorized access: You are restricted to your assigned branch.');
+        }
+    }
+
+    /**
+     * Prevent non-Super-Admin users from accessing or modifying the Super Admin agent profile.
+     */
+    protected function authorizeNonSuperAdminAgent(Agent $agent): void
+    {
+        $agent->loadMissing('user.roles');
+        if ($agent->isSuperAdmin() && ! auth()->user()?->isSuperAdmin()) {
+            abort(403, 'Unauthorized access: You cannot modify the Super Admin profile.');
         }
     }
 
@@ -68,12 +84,9 @@ class AgentController extends Controller
 
         $query = Agent::normalAgents()->with(['branch', 'rank', 'reportingStaff', 'parentAgent', 'user.roles']);
 
-        // Structural branch restriction: free-field agents (null branch) are accessible across branches
+        // Structural branch restriction: branch-bound users only see agents in their assigned branch
         if ($restrictedBranchId !== null) {
-            $query->where(function ($q) use ($restrictedBranchId) {
-                $q->where('branch_id', $restrictedBranchId)
-                    ->orWhereNull('branch_id');
-            });
+            $query->where('branch_id', $restrictedBranchId);
         } elseif ($request->filled('branch_id')) {
             if ($request->branch_id === 'free' || $request->branch_id === 'none') {
                 $query->whereNull('branch_id');
@@ -105,8 +118,9 @@ class AgentController extends Controller
             $agentTree = collect();
         } else {
             $agents = $query->orderBy('name')->get();
+            $hasActiveFilter = $request->filled('search') || $request->filled('rank_id') || $request->filled('status') || $request->filled('branch_id');
             $ddAgent = Agent::getDeputyDirectorAgent();
-            if ($ddAgent && ! $agents->contains('id', $ddAgent->id) && $restrictedBranchId === null && ! $request->filled('branch_id')) {
+            if ($ddAgent && ! $agents->contains('id', $ddAgent->id) && $restrictedBranchId === null && ! $hasActiveFilter) {
                 $agents->prepend($ddAgent);
             }
             $agentTree = $this->buildAgentTree($agents);
@@ -122,10 +136,7 @@ class AgentController extends Controller
         // Summary KPI statistics (normal agents only — excludes dedicated Pigmi collection agents)
         $statsBaseQuery = Agent::normalAgents();
         if ($restrictedBranchId !== null) {
-            $statsBaseQuery->where(function ($q) use ($restrictedBranchId) {
-                $q->where('branch_id', $restrictedBranchId)
-                    ->orWhereNull('branch_id');
-            });
+            $statsBaseQuery->where('branch_id', $restrictedBranchId);
         }
         $totalCount = (clone $statsBaseQuery)->count();
         $activeCount = (clone $statsBaseQuery)->where('status', Agent::STATUS_ACTIVE)->count();
@@ -223,13 +234,10 @@ class AgentController extends Controller
         }
         $staffMembers = $staffQuery->get();
 
-        // Potential parent upline agents: normal agents are free, can sponsor across any branch/place
+        // Potential parent upline agents: scoped to branch for branch-restricted users
         $parentAgentsQuery = Agent::normalAgents()->active()->with(['branch', 'rank'])->orderBy('name');
         if ($restrictedBranchId !== null) {
-            $parentAgentsQuery->where(function ($q) use ($restrictedBranchId) {
-                $q->where('branch_id', $restrictedBranchId)
-                    ->orWhereNull('branch_id');
-            });
+            $parentAgentsQuery->where('branch_id', $restrictedBranchId);
         }
         $parentAgents = $parentAgentsQuery->get();
 
@@ -272,7 +280,18 @@ class AgentController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'agent_id' => array_merge(['nullable', 'string', 'max:50'], Agent::uniqueCodeValidationRules()),
-            'email' => ['required', 'email', 'max:255', Agent::uniqueEmailValidationRule()],
+            'email' => [
+                'required',
+                'email',
+                'max:255',
+                Agent::uniqueEmailValidationRule(),
+                Rule::unique('users', 'email'),
+                function ($attribute, $value, $fail): void {
+                    if (User::whereRaw('LOWER(email) = ?', [strtolower((string) $value)])->exists()) {
+                        $fail('This email address is already registered to another user account.');
+                    }
+                },
+            ],
             'password' => ['nullable', 'string', 'min:6'],
             'phone' => ['required', 'string', 'max:20'],
             'place' => ['nullable', 'string', 'max:255'],
@@ -385,6 +404,7 @@ class AgentController extends Controller
     public function show(Agent $agent)
     {
         $this->authorizeBranchAccess($agent->branch_id);
+        $this->authorizeNonSuperAdminAgent($agent);
 
         if ($agent->isPigmiOnly()) {
             return redirect()->route('admin.pigmi.agents.show', $agent);
@@ -486,6 +506,7 @@ class AgentController extends Controller
     public function edit(Agent $agent)
     {
         $this->authorizeBranchAccess($agent->branch_id);
+        $this->authorizeNonSuperAdminAgent($agent);
 
         $restrictedBranchId = $this->getRestrictedBranchId();
 
@@ -502,13 +523,10 @@ class AgentController extends Controller
         }
         $staffMembers = $staffQuery->get();
 
-        // Potential parent upline agents: normal agents are free, hierarchy can span across any branch/place
+        // Potential parent upline agents: scoped to branch for branch-restricted users
         $parentAgentsQuery = Agent::normalAgents()->active()->where('id', '!=', $agent->id)->with(['branch', 'rank'])->orderBy('name');
         if ($restrictedBranchId !== null) {
-            $parentAgentsQuery->where(function ($q) use ($restrictedBranchId) {
-                $q->where('branch_id', $restrictedBranchId)
-                    ->orWhereNull('branch_id');
-            });
+            $parentAgentsQuery->where('branch_id', $restrictedBranchId);
         }
         $parentAgents = $parentAgentsQuery->get();
         $ddAgent = Agent::getDeputyDirectorAgent();
@@ -519,11 +537,27 @@ class AgentController extends Controller
     public function update(Request $request, Agent $agent)
     {
         $this->authorizeBranchAccess($agent->branch_id);
+        $this->authorizeNonSuperAdminAgent($agent);
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'agent_id' => array_merge(['required', 'string', 'max:50'], Agent::uniqueCodeValidationRules($agent->id)),
-            'email' => ['required', 'email', 'max:255', Agent::uniqueEmailValidationRule($agent->id)],
+            'email' => [
+                'required',
+                'email',
+                'max:255',
+                Agent::uniqueEmailValidationRule($agent->id),
+                Rule::unique('users', 'email')->ignore($agent->user_id),
+                function ($attribute, $value, $fail) use ($agent): void {
+                    $query = User::whereRaw('LOWER(email) = ?', [strtolower((string) $value)]);
+                    if ($agent->user_id) {
+                        $query->where('id', '!=', $agent->user_id);
+                    }
+                    if ($query->exists()) {
+                        $fail('This email address is already registered to another user account.');
+                    }
+                },
+            ],
             'password' => ['nullable', 'string', 'min:6'],
             'phone' => ['required', 'string', 'max:20'],
             'place' => ['nullable', 'string', 'max:255'],
@@ -634,12 +668,18 @@ class AgentController extends Controller
         $agent->update($updateData);
 
         if ($agent->user) {
-            $agent->user->update([
-                'name' => $agent->name,
-                'email' => $agent->email,
-                'branch_id' => null,
-                'profile_image' => $agent->profile_image,
-            ]);
+            $agent->user->loadMissing('roles');
+            if ($agent->isSuperAdmin() || (! $agent->user->isAdmin() && ! $agent->user->isStaff())) {
+                $userSyncData = [
+                    'name' => $agent->name,
+                    'email' => $agent->email,
+                    'profile_image' => $agent->profile_image,
+                ];
+                if (! $agent->user->isSuperAdmin()) {
+                    $userSyncData['branch_id'] = $agent->branch_id;
+                }
+                $agent->user->update($userSyncData);
+            }
         }
 
         if ($rawPassword !== null) {
@@ -692,6 +732,7 @@ class AgentController extends Controller
     public function toggleStatus(Agent $agent)
     {
         $this->authorizeBranchAccess($agent->branch_id);
+        $this->authorizeNonSuperAdminAgent($agent);
 
         $newStatus = $agent->status === 'active' ? 'inactive' : 'active';
         $agent->update(['status' => $newStatus]);
@@ -721,9 +762,14 @@ class AgentController extends Controller
     public function destroy(Agent $agent)
     {
         $this->authorizeBranchAccess($agent->branch_id);
+        $this->authorizeNonSuperAdminAgent($agent);
 
         if (! auth()->user()->isSuperAdmin()) {
             abort(403, 'Unauthorized action: Only Super Admin can delete agents.');
+        }
+
+        if ($agent->isSuperAdmin()) {
+            abort(403, 'Unauthorized action: The Super Admin agent profile cannot be deleted.');
         }
 
         if ($agent->downlineAgents()->exists()) {
@@ -916,21 +962,37 @@ class AgentController extends Controller
         $user = $agent->user_id ? User::find($agent->user_id) : null;
 
         if (! $user && ! empty($agent->email)) {
-            $user = User::whereRaw('LOWER(email) = ?', [strtolower($agent->email)])->first();
+            $existingByEmail = User::whereRaw('LOWER(email) = ?', [strtolower($agent->email)])->first();
+            if ($existingByEmail) {
+                throw ValidationException::withMessages([
+                    'email' => ['This email address is already registered to another user account.'],
+                ]);
+            }
         }
 
         if ($user) {
+            $user->loadMissing('roles');
+            if (! $agent->isSuperAdmin() && ($user->isAdmin() || $user->isStaff())) {
+                throw ValidationException::withMessages([
+                    'email' => ['Cannot overwrite an administrative or staff account via Agent management.'],
+                ]);
+            }
+
             $userData = [
                 'name' => $agent->name,
                 'email' => $agent->email,
-                'branch_id' => $agent->branch_id,
                 'profile_image' => $agent->profile_image,
             ];
+            if (! $user->isSuperAdmin()) {
+                $userData['branch_id'] = $agent->branch_id;
+            }
             if ($password !== null && $password !== '') {
                 $userData['password'] = Hash::make($password);
             }
             $user->update($userData);
-            $user->roles()->syncWithoutDetaching([$agentRole->id]);
+            if (! $user->isSuperAdmin()) {
+                $user->roles()->syncWithoutDetaching([$agentRole->id]);
+            }
 
             if ((int) $agent->user_id !== (int) $user->id) {
                 $agent->updateQuietly(['user_id' => $user->id]);
@@ -941,7 +1003,7 @@ class AgentController extends Controller
 
         $newPasswordHash = ($password !== null && $password !== '')
             ? Hash::make($password)
-            : ($agent->getAttributes()['password'] ?? Hash::make('password123'));
+            : ($agent->getAttributes()['password'] ?? Hash::make(PasswordGeneratorService::generate(12)));
 
         $newUser = User::create([
             'name' => $agent->name,
@@ -965,26 +1027,28 @@ class AgentController extends Controller
     public function sendLoginLink(Agent $agent)
     {
         $this->authorizeBranchAccess($agent->branch_id);
+        $this->authorizeNonSuperAdminAgent($agent);
 
         if (empty($agent->email)) {
             return back()->with('error', "Cannot send login link: Agent '{$agent->name}' does not have an email address configured.");
         }
 
         try {
-            $loginLink = route('agent.login');
+            $expiresAt = now()->addMinutes(Agent::MAGIC_LOGIN_EXPIRY_MINUTES);
+            $loginLink = $agent->generateLoginLink(Agent::MAGIC_LOGIN_EXPIRY_MINUTES);
             $agent->loadMissing(['branch', 'rank']);
 
             Mail::to($agent->email)->send(new AgentLoginLinkMail(
                 agent: $agent,
                 loginLink: $loginLink,
-                expiresAt: null
+                expiresAt: $expiresAt
             ));
 
             AuditLog::record(
                 event: 'agent_login_link_sent',
-                description: 'Super Admin ['.auth()->user()->name."] dispatched common agent portal login link email to agent [{$agent->name}] ({$agent->email}).",
+                description: 'User ['.auth()->user()->name."] dispatched signed magic login link email to agent [{$agent->name}] ({$agent->email}).",
                 auditable: $agent,
-                newValues: ['email' => $agent->email]
+                newValues: ['email' => $agent->email, 'expires_at' => $expiresAt->toIso8601String()]
             );
 
             return back()->with('success', "Agent Portal login link has been sent to {$agent->email} successfully.");
@@ -1001,6 +1065,10 @@ class AgentController extends Controller
     public function loginLink(Agent $agent)
     {
         $this->authorizeBranchAccess($agent->branch_id);
+        $this->authorizeNonSuperAdminAgent($agent);
+
+        $expiresAt = now()->addMinutes(Agent::MAGIC_LOGIN_EXPIRY_MINUTES);
+        $loginLink = $agent->generateLoginLink(Agent::MAGIC_LOGIN_EXPIRY_MINUTES);
 
         return response()->json([
             'success' => true,
@@ -1008,7 +1076,8 @@ class AgentController extends Controller
             'agent_code' => $agent->member_code ?? $agent->agent_id,
             'name' => $agent->name,
             'email' => $agent->email,
-            'login_link' => route('agent.login'),
+            'login_link' => $loginLink,
+            'expires_at' => $expiresAt->toIso8601String(),
             'send_email_url' => route('admin.agents.send-login-link', $agent),
         ]);
     }

@@ -202,7 +202,7 @@
                                 name="email"
                                 class="w-full bg-transparent border-0 px-2.5 py-2 sm:py-2.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-0"
                                 value="{{ old('email') }}"
-                                placeholder="e.g. user@paamco.in or STF001"
+                                placeholder="{{ $resolvedPortal === 'agent' ? 'e.g. agent@paamcos.in or PAG10266' : ($resolvedPortal === 'branch' ? 'e.g. staff@paamcos.in or STF001' : 'e.g. admin@paamcos.in or superadmin') }}"
                                 required
                                 autofocus
                                 autocomplete="email"

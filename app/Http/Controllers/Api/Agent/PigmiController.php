@@ -310,6 +310,13 @@ class PigmiController extends BaseAgentApiController
             'daily_expected_amount' => ['nullable', 'numeric', 'min:0', 'max:9999999'],
             'target_amount' => ['nullable', 'numeric', 'min:0', 'max:999999999'],
             'interest_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'tenure_years' => ['nullable', 'integer', 'in:1,2,3'],
+            'deposit_scheme_id' => ['nullable', 'integer', 'exists:deposit_schemes,id'],
+            'start_date' => ['nullable', 'date'],
+            'date_of_birth' => ['nullable', 'string', 'max:30'],
+            'id_type' => ['nullable', 'string', 'max:50'],
+            'id_number' => ['nullable', 'string', 'max:100'],
+            'id_expiry_date' => ['nullable', 'string', 'max:30'],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
@@ -637,13 +644,14 @@ class PigmiController extends BaseAgentApiController
         }
 
         $isPending = $collection->isPending();
+        $receiptNo = $isPending
+            ? ($collection->collection_number.'-ACK')
+            : (trim((string) $collection->receipt_number) !== '' ? (string) $collection->receipt_number : ($collection->collection_number ?: 'pigmi-receipt-'.$collection->id));
 
         return response()->json([
             'receipt_type' => $isPending ? 'PENDING_ACKNOWLEDGMENT' : 'VERIFIED_RECEIPT',
             'is_pending_acknowledgment' => $isPending,
-            'receipt_number' => $isPending
-                ? $collection->collection_number.'-ACK'
-                : (string) $collection->receipt_number,
+            'receipt_number' => $receiptNo,
             'collection_number' => (string) $collection->collection_number,
             'pigmi_account_number' => (string) ($collection->pigmiCustomerAccount?->pigmi_account_number ?? ''),
             'customer_name' => (string) ($collection->customer?->name ?? ''),
@@ -675,7 +683,7 @@ class PigmiController extends BaseAgentApiController
     /**
      * Download PDF receipt / acknowledgment for a Pigmi collection.
      */
-    public function receiptPdf(int $id): Response
+    public function receiptPdf(int $id): Response|JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
         $this->ensurePigmiEnabled($agent);
@@ -685,9 +693,18 @@ class PigmiController extends BaseAgentApiController
             ->where('id', $id)
             ->firstOrFail();
 
+        if ($collection->isRejected() || strtoupper((string) $collection->status) === PigmiCollection::STATUS_REVERSED) {
+            return response()->json([
+                'message' => 'Receipt is not available for rejected or reversed collections.',
+            ], 403);
+        }
+
         $isPending = $collection->isPending();
         $title = $isPending ? 'PIGMI PAYMENT ACKNOWLEDGMENT (PENDING)' : 'OFFICIAL PIGMI COLLECTION RECEIPT';
-        $receiptNo = $isPending ? $collection->collection_number.'-ACK' : (string) $collection->receipt_number;
+        $receiptNo = $isPending
+            ? ($collection->collection_number.'-ACK')
+            : (trim((string) $collection->receipt_number) !== '' ? (string) $collection->receipt_number : ($collection->collection_number ?: 'pigmi-receipt-'.$collection->id));
+        $safeFilename = preg_replace('/[^A-Za-z0-9._-]+/', '-', $receiptNo) ?: ('pigmi-receipt-'.$collection->id);
 
         $rows = [
             ['Receipt / Ack No', $receiptNo],
@@ -714,7 +731,7 @@ class PigmiController extends BaseAgentApiController
 
         return response($pdf, 200, [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'attachment; filename="'.$receiptNo.'.pdf"',
+            'Content-Disposition' => 'attachment; filename="'.$safeFilename.'.pdf"',
         ]);
     }
 
@@ -764,6 +781,12 @@ class PigmiController extends BaseAgentApiController
         return [
             'pigmi_customer_account_id' => (int) $acc->id,
             'pigmi_account_number' => (string) $acc->pigmi_account_number,
+            'deposit_category' => 'DD_PIGMY',
+            'deposit_id' => $acc->deposit_id ? (int) $acc->deposit_id : null,
+            'deposit_scheme_id' => $acc->deposit_scheme_id ? (int) $acc->deposit_scheme_id : null,
+            'tenure_years' => $acc->tenure_years ? (int) $acc->tenure_years : null,
+            'start_date' => $acc->start_date?->toDateString(),
+            'maturity_date' => $acc->maturity_date?->toDateString(),
             'customer_id' => (int) $acc->customer_id,
             'customer_number' => (string) ($acc->customer?->customer_number ?? ''),
             'name' => (string) ($acc->customer?->name ?? ''),
@@ -781,6 +804,7 @@ class PigmiController extends BaseAgentApiController
             'interest_rate' => (float) ($acc->interest_rate ?? 0),
             'accrued_interest' => $acc->calculateAccruedInterest(),
             'total_with_interest' => $acc->getTotalWithInterest(),
+            'preclosure_preview' => $acc->tenure_years || $acc->deposit_id ? $acc->previewPreclosure() : null,
             'today_collected_amount' => round($todayCollectedAmount, 2),
             'collected_today' => $collectedToday,
             'missed_today' => $missedToday,

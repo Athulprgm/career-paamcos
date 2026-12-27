@@ -109,12 +109,13 @@ class CommissionController extends BaseAgentApiController
                 $q->where('commission_number', 'like', "%{$search}%")
                     ->orWhere('commission_id', 'like', "%{$search}%")
                     ->orWhereHas('deposit', function ($d) use ($search) {
-                        $d->where('account_number', 'like', "%{$search}%")
-                            ->orWhere('deposit_number', 'like', "%{$search}%");
+                        $d->where('deposit_number', 'like', "%{$search}%")
+                            ->orWhere('deposit_id', 'like', "%{$search}%");
                     })
                     ->orWhereHas('customer', function ($c) use ($search) {
                         $c->where('name', 'like', "%{$search}%")
-                            ->orWhere('phone', 'like', "%{$search}%");
+                            ->orWhere('mobile', 'like', "%{$search}%")
+                            ->orWhere('customer_number', 'like', "%{$search}%");
                     });
             });
         }

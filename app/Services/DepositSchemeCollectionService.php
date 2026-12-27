@@ -6,10 +6,13 @@ use App\Models\Agent;
 use App\Models\AgentNotification;
 use App\Models\AuditLog;
 use App\Models\CollectionPayment;
+use App\Models\Commission;
+use App\Models\CommissionRankAllocation;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\DepositCollectionSubmission;
 use App\Models\DepositScheme;
+use App\Models\MailDeliveryLog;
 use App\Models\PigmiAgentSetting;
 use App\Models\PigmiCollection;
 use App\Models\Setting;
@@ -177,11 +180,24 @@ class DepositSchemeCollectionService
                 ->where('status', DepositCollectionSubmission::STATUS_PENDING)
                 ->sum('amount'), 2);
 
-        $allowsCollection = $isActiveStatus && (! $isOneTime || $totalPaidAmount < $installmentAmount);
+        $allowsCollection = $isActiveStatus && $outstandingBalance > 0;
+
+        $penaltyService = app(RdInstallmentPenaltyService::class);
+        $isRd = $penaltyService->isRdDeposit($deposit);
+        $unpaidPenaltyTotal = $isRd ? (float) $penaltyService->getOutstandingPenaltyTotalForDeposit($deposit) : 0.00;
+        $rdPolicy = $isRd ? $penaltyService->resolvePolicyForDeposit($deposit) : null;
+        $graceDays = $rdPolicy ? (int) $rdPolicy->grace_period_days : (int) ($scheme?->grace_period_days ?? 15);
+        $penaltyPercent = $rdPolicy ? (float) $rdPolicy->penalty_percent : 0.00;
+
+        $schemeTypeCode = strtoupper((string) ($deposit->deposit_type ?: $scheme?->scheme_type ?: 'FD'));
+        $depositCategory = ($schemeTypeCode === DepositScheme::TYPE_DD || $frequency === DepositScheme::FREQ_DAILY)
+            ? 'DD_PIGMY'
+            : $schemeTypeCode;
 
         $data = [
             'deposit_id' => (int) $deposit->id,
             'deposit_number' => (string) $deposit->deposit_number,
+            'deposit_category' => $depositCategory,
             'status' => (string) $deposit->status,
             'customer' => [
                 'id' => (int) ($deposit->customer?->id ?? 0),
@@ -189,6 +205,16 @@ class DepositSchemeCollectionService
                 'name' => (string) ($deposit->customer?->name ?? 'Customer'),
                 'mobile' => (string) ($deposit->customer?->mobile ?? ''),
                 'email' => $deposit->customer?->email,
+            ],
+            'nominee' => [
+                'name' => $deposit->nominee_name,
+                'relation' => $deposit->nominee_relation,
+                'gender' => $deposit->sanitized_nominee_gender,
+                'gender_display' => $deposit->display_nominee_gender,
+                'dob' => $deposit->sanitized_nominee_dob?->toDateString(),
+                'dob_display' => $deposit->display_nominee_dob,
+                'age' => $deposit->effective_nominee_age,
+                'phone' => $deposit->nominee_phone,
             ],
             'scheme' => [
                 'id' => (int) ($scheme?->id ?? 0),
@@ -216,6 +242,9 @@ class DepositSchemeCollectionService
             'total_installments_count' => $totalInstallments,
             'total_paid_amount' => $totalPaidAmount,
             'overdue_amount' => $overdueAmount,
+            'grace_period_days' => $graceDays,
+            'penalty_percent' => $penaltyPercent,
+            'unpaid_penalty_total' => round($unpaidPenaltyTotal, 2),
             'outstanding_balance' => $outstandingBalance,
             'pending_verification_amount' => $pendingSubmissionAmount,
             'is_one_time' => $isOneTime,
@@ -354,6 +383,8 @@ class DepositSchemeCollectionService
 
         $qrConfig = $isCash ? ['upi_id' => null, 'bank_name' => null] : $this->qrService->getBankQrConfig();
         $utrLockAcquired = false;
+        $committed = false;
+        $returnedExisting = false;
 
         try {
             if (! $isCash) {
@@ -375,13 +406,28 @@ class DepositSchemeCollectionService
                 $qrConfig,
                 $idempotencyKey,
                 $actor,
-                $upiValidation
+                $upiValidation,
+                &$returnedExisting
             ): DepositCollectionSubmission {
                 $setting = PigmiAgentSetting::where('agent_id', $agent->id)->lockForUpdate()->first();
                 if (! $setting || ! $setting->is_pigmi_enabled) {
                     throw ValidationException::withMessages([
                         'agent' => 'Collection permission is not enabled for your account.',
                     ]);
+                }
+
+                if ($idempotencyKey !== null) {
+                    $existing = DepositCollectionSubmission::where('idempotency_key', $idempotencyKey)->first();
+                    if ($existing) {
+                        if ((int) $existing->agent_id !== (int) $agent->id) {
+                            throw ValidationException::withMessages([
+                                'idempotency_key' => 'Idempotency key belongs to another agent.',
+                            ]);
+                        }
+                        $returnedExisting = true;
+
+                        return $existing;
+                    }
                 }
 
                 if ($isCash && ! $setting->allowsCash()) {
@@ -407,16 +453,22 @@ class DepositSchemeCollectionService
                     ]);
                 }
 
-                $summary = $this->formatDepositAccountSummary($lockedDeposit, false);
+                $pendingAmount = round((float) DepositCollectionSubmission::where('deposit_id', $lockedDeposit->id)
+                    ->where('status', DepositCollectionSubmission::STATUS_PENDING)
+                    ->lockForUpdate()
+                    ->sum('amount'), 2);
+                $summary = $this->formatDepositAccountSummary($lockedDeposit, false, $pendingAmount);
                 if (! $summary['allows_collection']) {
                     throw ValidationException::withMessages([
                         'deposit_id' => 'This deposit account does not allow further collections.',
                     ]);
                 }
 
-                if ($summary['is_one_time'] && ($amount + $summary['pending_verification_amount']) > $summary['outstanding_balance']) {
+                if (($amount + $summary['pending_verification_amount']) > $summary['outstanding_balance']) {
+                    $remainingAllowed = max(0.00, round($summary['outstanding_balance'] - $summary['pending_verification_amount'], 2));
+                    $depositKind = $summary['is_one_time'] ? 'one-time' : 'recurring';
                     throw ValidationException::withMessages([
-                        'amount' => 'Amount exceeds remaining balance for this one-time deposit account.',
+                        'amount' => 'Amount exceeds remaining scheduled balance (₹'.number_format($remainingAllowed, 2).") for this {$depositKind} deposit account.",
                     ]);
                 }
 
@@ -442,40 +494,51 @@ class DepositSchemeCollectionService
                     $mode = DepositCollectionSubmission::MODE_CURRENT;
                 }
 
-                $collectionNumber = 'DCS-'.Carbon::now(UpiPaymentValidationService::TIMEZONE)->format('Ymd').'-'.Str::upper(Str::random(6));
-
-                $submission = DepositCollectionSubmission::create([
-                    'collection_number' => $collectionNumber,
-                    'deposit_id' => $lockedDeposit->id,
-                    'deposit_scheme_id' => $lockedDeposit->deposit_scheme_id,
-                    'customer_id' => $lockedDeposit->customer_id,
-                    'agent_id' => $agent->id,
-                    'branch_id' => $lockedDeposit->branch_id ?? $agent->branch_id,
-                    'amount' => $amount,
-                    'collection_date' => $collectionDate,
-                    'transaction_date' => $txMeta['transaction_date'],
-                    'transaction_time' => $txMeta['transaction_time'],
-                    'transaction_at' => $txMeta['transaction_at'],
-                    'payment_method' => $paymentMethod,
-                    'utr_number' => $utr,
-                    'active_utr_key' => $isCash ? null : $utr,
-                    'screenshot_path' => $screenshotPath,
-                    'ocr_capture_used' => $ocrMeta['ocr_capture_used'],
-                    'ocr_raw_utr' => $ocrMeta['ocr_raw_utr'],
-                    'ocr_raw_date' => $ocrMeta['ocr_raw_date'],
-                    'ocr_raw_time' => $ocrMeta['ocr_raw_time'],
-                    'ocr_corrected' => $ocrMeta['ocr_corrected'],
-                    'ocr_correction_fields' => $ocrMeta['ocr_correction_fields'],
-                    'ocr_warnings' => $ocrMeta['ocr_warnings'],
-                    'qr_upi_id' => $qrConfig['upi_id'] ?: null,
-                    'qr_bank_name' => $qrConfig['bank_name'] ?: null,
-                    'collection_mode' => $mode,
-                    'installment_count' => max(1, (int) ($data['installment_count'] ?? 1)),
-                    'status' => DepositCollectionSubmission::STATUS_PENDING,
-                    'remarks' => isset($data['remarks']) && trim((string) $data['remarks']) !== '' ? trim((string) $data['remarks']) : null,
-                    'idempotency_key' => $idempotencyKey,
-                    'created_by' => $actor?->id,
-                ]);
+                $submission = null;
+                for ($attempt = 0; $attempt < 5; $attempt++) {
+                    $collectionNumber = 'DCS-'.Carbon::now(UpiPaymentValidationService::TIMEZONE)->format('Ymd').'-'.Str::upper(Str::random(6));
+                    try {
+                        $submission = DB::transaction(fn () => DepositCollectionSubmission::create([
+                            'collection_number' => $collectionNumber,
+                            'deposit_id' => $lockedDeposit->id,
+                            'deposit_scheme_id' => $lockedDeposit->deposit_scheme_id,
+                            'customer_id' => $lockedDeposit->customer_id,
+                            'agent_id' => $agent->id,
+                            'branch_id' => $lockedDeposit->branch_id ?? $agent->branch_id,
+                            'amount' => $amount,
+                            'penalty_amount' => max(0.00, round((float) ($data['penalty_amount'] ?? 0), 2)),
+                            'collection_date' => $collectionDate,
+                            'transaction_date' => $txMeta['transaction_date'],
+                            'transaction_time' => $txMeta['transaction_time'],
+                            'transaction_at' => $txMeta['transaction_at'],
+                            'payment_method' => $paymentMethod,
+                            'utr_number' => $utr,
+                            'active_utr_key' => $isCash ? null : $utr,
+                            'screenshot_path' => $screenshotPath,
+                            'ocr_capture_used' => $ocrMeta['ocr_capture_used'],
+                            'ocr_raw_utr' => $ocrMeta['ocr_raw_utr'],
+                            'ocr_raw_date' => $ocrMeta['ocr_raw_date'],
+                            'ocr_raw_time' => $ocrMeta['ocr_raw_time'],
+                            'ocr_corrected' => $ocrMeta['ocr_corrected'],
+                            'ocr_correction_fields' => $ocrMeta['ocr_correction_fields'],
+                            'ocr_warnings' => $ocrMeta['ocr_warnings'],
+                            'qr_upi_id' => $qrConfig['upi_id'] ?: null,
+                            'qr_bank_name' => $qrConfig['bank_name'] ?: null,
+                            'collection_mode' => $mode,
+                            'installment_count' => max(1, (int) ($data['installment_count'] ?? 1)),
+                            'status' => DepositCollectionSubmission::STATUS_PENDING,
+                            'remarks' => isset($data['remarks']) && trim((string) $data['remarks']) !== '' ? trim((string) $data['remarks']) : null,
+                            'idempotency_key' => $idempotencyKey,
+                            'created_by' => $actor?->id,
+                        ]));
+                        break;
+                    } catch (QueryException $e) {
+                        if ($this->isUniqueViolationFor($e, ['collection_number']) && $attempt < 4) {
+                            continue;
+                        }
+                        throw $e;
+                    }
+                }
 
                 AuditLog::record(
                     event: 'deposit_collection_submitted',
@@ -516,27 +579,61 @@ class DepositSchemeCollectionService
                 return $submission;
             });
 
-            // Never automatically mark a UPI payment as verified based on OCR or captured payment proof.
-            $hasUpiCaptureData = $isOcrCapture || $txMeta['transaction_date'] !== null || $txMeta['transaction_time'] !== null;
+            $committed = true;
+
+            if ($returnedExisting) {
+                $upiValidation->deleteEvidencePhoto($screenshotPath);
+
+                return $submission->fresh(['deposit', 'scheme', 'customer', 'agent']);
+            }
+
+            // Only auto-verify UPI payments when complete, unedited OCR capture proof metadata is present.
+            $hasCompleteUpiProof = $isOcrCapture
+                && $txMeta['transaction_date'] !== null
+                && $txMeta['transaction_time'] !== null
+                && preg_match('/^\d{12}$/', $utr) === 1
+                && ! $ocrMeta['ocr_corrected']
+                && empty($ocrMeta['ocr_warnings']);
             $autoVerify = $isCash
                 ? (bool) Setting::get('pigmi.auto_verify_cash', true)
-                : (! $hasUpiCaptureData && (bool) Setting::get('pigmi.auto_verify_upi', false));
+                : ($hasCompleteUpiProof && (bool) Setting::get('pigmi.auto_verify_upi', false));
 
             if ($autoVerify) {
-                return $this->verifySubmission($submission, $actor ?? $agent->user, "Auto-verified {$paymentMethod} deposit collection.");
+                return $this->verifySubmission(
+                    $submission,
+                    $actor ?? $agent->user,
+                    "Auto-verified {$paymentMethod} deposit collection.",
+                    true
+                );
             }
 
             return $submission->fresh(['deposit', 'scheme', 'customer', 'agent']);
         } catch (QueryException $e) {
-            $upiValidation->deleteEvidencePhoto($screenshotPath);
-            if (str_contains(strtolower($e->getMessage()), 'active_utr_key') || str_contains(strtolower($e->getMessage()), 'duplicate')) {
+            if (! $committed) {
+                $upiValidation->deleteEvidencePhoto($screenshotPath);
+            }
+            if ($idempotencyKey !== null && $this->isUniqueViolation($e)) {
+                $existing = DepositCollectionSubmission::where('idempotency_key', $idempotencyKey)->first();
+                if ($existing) {
+                    if ((int) $existing->agent_id !== (int) $agent->id) {
+                        throw ValidationException::withMessages([
+                            'idempotency_key' => 'Idempotency key belongs to another agent.',
+                        ]);
+                    }
+
+                    return $existing;
+                }
+            }
+            if (! $isCash && $this->isUniqueViolationFor($e, ['active_utr_key', 'utr_number'])) {
                 throw ValidationException::withMessages([
                     'utr_number' => "Duplicate UTR '{$utr}': this UPI transaction reference has already been submitted.",
                 ]);
             }
             throw $e;
         } catch (\Throwable $e) {
-            $upiValidation->deleteEvidencePhoto($screenshotPath);
+            if (! $committed) {
+                $upiValidation->deleteEvidencePhoto($screenshotPath);
+            }
             throw $e;
         } finally {
             if ($utrLockAcquired) {
@@ -548,9 +645,13 @@ class DepositSchemeCollectionService
     /**
      * Verify a pending deposit collection submission and post to DepositCollection & CollectionPayment ledgers.
      */
-    public function verifySubmission(DepositCollectionSubmission $submission, User $actor, ?string $remarks = null): DepositCollectionSubmission
-    {
-        if (! ($actor->isSuperAdmin() || $actor->isAdmin() || $actor->hasPermission('verify-pigmi-payments') || $actor->id === $submission->agent?->user_id)) {
+    public function verifySubmission(
+        DepositCollectionSubmission $submission,
+        User $actor,
+        ?string $remarks = null,
+        bool $allowAgentSelfVerify = false
+    ): DepositCollectionSubmission {
+        if (! $allowAgentSelfVerify && ! ($actor->isSuperAdmin() || $actor->isAdmin() || $actor->hasPermission('verify-pigmi-payments'))) {
             throw ValidationException::withMessages([
                 'authorization' => 'You are not authorized to verify deposit collections.',
             ]);
@@ -585,6 +686,10 @@ class DepositSchemeCollectionService
                 ->lockForUpdate()
                 ->get();
 
+            $penaltyService = app(RdInstallmentPenaltyService::class);
+            $isRdDeposit = $penaltyService->isRdDeposit($deposit);
+            $remainingPenaltyPayment = max(0.00, round((float) ($locked->penalty_amount ?? 0), 2));
+
             foreach ($openInstallments as $inst) {
                 if ($remaining <= 0) {
                     break;
@@ -595,9 +700,32 @@ class DepositSchemeCollectionService
                     continue;
                 }
 
+                // Evaluate & idempotently assess RD late penalty BEFORE marking installment paid
+                $assessedPenalty = null;
+                if ($isRdDeposit) {
+                    $assessedPenalty = $penaltyService->assessForCollection($inst, $locked->collection_date, $actor);
+                }
+
                 $apply = min($remaining, $dueLeft);
                 $newPaid = round((float) $inst->paid_amount + $apply, 2);
                 $isFullyPaid = $newPaid >= round((float) $inst->due_amount, 2);
+
+                $penaltyAppliedHere = 0.00;
+                if ($assessedPenalty !== null && $remainingPenaltyPayment > 0) {
+                    $outstandingPen = (float) $assessedPenalty->outstanding_penalty;
+                    if ($outstandingPen > 0) {
+                        $penaltyAppliedHere = min($remainingPenaltyPayment, $outstandingPen);
+                        $penaltyService->recordPenaltyPayment(
+                            penalty: $assessedPenalty,
+                            amount: $penaltyAppliedHere,
+                            actor: $actor,
+                            paymentReference: $locked->utr_number ?: $locked->collection_number,
+                            voucherNumber: $locked->receipt_number ?: $locked->collection_number,
+                            paymentDate: $locked->collection_date
+                        );
+                        $remainingPenaltyPayment = round($remainingPenaltyPayment - $penaltyAppliedHere, 2);
+                    }
+                }
 
                 $payment = CollectionPayment::create([
                     'deposit_collection_id' => $inst->id,
@@ -606,6 +734,7 @@ class DepositSchemeCollectionService
                     'branch_id' => $deposit->branch_id,
                     'agent_id' => $locked->agent_id,
                     'amount' => $apply,
+                    'penalty_amount' => $penaltyAppliedHere,
                     'payment_date' => $locked->collection_date->toDateString(),
                     'payment_method' => $paymentMethod,
                     'reference_number' => $locked->utr_number,
@@ -642,31 +771,40 @@ class DepositSchemeCollectionService
             $cursorDate = $lastDueDate ? Carbon::parse($lastDueDate) : ($deposit->start_date ? Carbon::parse($deposit->start_date) : Carbon::today());
             $installmentDueAmount = max(1.00, round((float) $deposit->amount, 2));
             $frequency = strtoupper((string) ($deposit->collection_frequency ?: $deposit->scheme?->collection_frequency ?: 'MONTHLY'));
+            $isOneTime = in_array($frequency, ['ONE_TIME', 'LUMP_SUM', 'ONETIME', 'SINGLE'], true)
+                || (in_array(strtoupper((string) ($deposit->deposit_type ?? '')), ['FD', 'MIS', 'DOUBLE'], true) && $frequency === 'ONE_TIME');
+            $totalInstallments = $this->estimateTotalInstallments($deposit, $frequency, $isOneTime);
+            $existingInstallmentCount = (int) DepositCollection::where('deposit_id', $deposit->id)->count();
+            $maxNewInstallments = max(0, $totalInstallments - $existingInstallmentCount);
+            $sourcingAgentId = $deposit->agent_id ?? $locked->agent_id;
+            $createdIterations = 0;
 
             while ($remaining > 0) {
+                if ($createdIterations >= $maxNewInstallments || $createdIterations >= 1200) {
+                    throw ValidationException::withMessages([
+                        'amount' => 'Amount exceeds remaining scheduled installments through maturity for this deposit account.',
+                    ]);
+                }
+
+                $createdIterations++;
                 $lastInstNum++;
                 $cursorDate = $this->advanceDateByFrequency($cursorDate, $frequency);
                 $apply = min($remaining, $installmentDueAmount);
                 $isFullyPaid = $apply >= $installmentDueAmount;
 
+                // Create as DUE first so updating to PAID triggers DepositCollection::updated commission logic
                 $newInst = DepositCollection::create([
                     'deposit_id' => $deposit->id,
                     'customer_id' => $deposit->customer_id,
                     'branch_id' => $deposit->branch_id,
-                    'agent_id' => $locked->agent_id,
+                    'agent_id' => $sourcingAgentId,
                     'installment_number' => $lastInstNum,
                     'due_date' => $cursorDate->toDateString(),
                     'due_amount' => $installmentDueAmount,
-                    'paid_amount' => $apply,
-                    'collection_date' => $locked->collection_date->toDateString(),
-                    'payment_method' => $paymentMethod,
-                    'reference_number' => $locked->utr_number,
-                    'collected_by' => $actor->id,
-                    'status' => $isFullyPaid ? DepositCollection::STATUS_PAID : DepositCollection::STATUS_PARTIAL,
-                    'verified_by' => $actor->id,
-                    'verified_at' => now(),
-                    'verification_status' => DepositCollection::VERIFY_VERIFIED,
-                    'verification_remarks' => $remarks,
+                    'paid_amount' => 0.00,
+                    'status' => DepositCollection::STATUS_DUE,
+                    'verification_status' => DepositCollection::VERIFY_UNVERIFIED,
+                    'notes' => "Advance installment via submission {$locked->collection_number} (collected by agent #{$locked->agent_id})",
                 ]);
 
                 $payment = CollectionPayment::create([
@@ -681,6 +819,19 @@ class DepositSchemeCollectionService
                     'reference_number' => $locked->utr_number,
                     'collected_by' => $actor->id,
                     'notes' => "Advance/Verified submission {$locked->collection_number}",
+                ]);
+
+                $newInst->update([
+                    'paid_amount' => $apply,
+                    'collection_date' => $locked->collection_date->toDateString(),
+                    'payment_method' => $paymentMethod,
+                    'reference_number' => $locked->utr_number,
+                    'collected_by' => $actor->id,
+                    'status' => $isFullyPaid ? DepositCollection::STATUS_PAID : DepositCollection::STATUS_PARTIAL,
+                    'verified_by' => $actor->id,
+                    'verified_at' => now(),
+                    'verification_status' => DepositCollection::VERIFY_VERIFIED,
+                    'verification_remarks' => $remarks,
                 ]);
 
                 $allocations[] = [
@@ -730,6 +881,17 @@ class DepositSchemeCollectionService
         });
 
         $this->notifyAgentOutcome($verified, 'verified', $actor);
+
+        try {
+            app(MailDeliveryService::class)->sendDepositCollectionReceipt(
+                submission: $verified,
+                triggerType: MailDeliveryLog::TRIGGER_AUTO,
+                actor: $actor,
+                respectToggle: true,
+            );
+        } catch (\Throwable $e) {
+            Log::warning("Deposit collection receipt email error [{$verified->collection_number}]: {$e->getMessage()}");
+        }
 
         if ($verified->deposit) {
             try {
@@ -816,19 +978,169 @@ class DepositSchemeCollectionService
                 ]);
             }
 
-            foreach ($locked->allocation_summary ?? [] as $alloc) {
+            $allocations = is_array($locked->allocation_summary) ? $locked->allocation_summary : [];
+            $affectedCollectionIds = [];
+            $affectedPaymentIds = [];
+            foreach ($allocations as $alloc) {
+                if (! empty($alloc['deposit_collection_id'])) {
+                    $affectedCollectionIds[] = (int) $alloc['deposit_collection_id'];
+                }
+                if (! empty($alloc['collection_payment_id'])) {
+                    $affectedPaymentIds[] = (int) $alloc['collection_payment_id'];
+                }
+            }
+            $affectedCollectionIds = array_values(array_unique($affectedCollectionIds));
+            $affectedPaymentIds = array_values(array_unique($affectedPaymentIds));
+
+            // Identify installments that will lose PAID status (or be deleted) so their commissions are reversed.
+            $revertedPaidCollectionIds = [];
+            $lockedInstallments = collect();
+            if ($affectedCollectionIds !== []) {
+                $lockedInstallments = DepositCollection::whereIn('id', $affectedCollectionIds)
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('id');
+
+                foreach ($allocations as $alloc) {
+                    $instId = (int) ($alloc['deposit_collection_id'] ?? 0);
+                    $inst = $lockedInstallments->get($instId);
+                    if (! $inst) {
+                        continue;
+                    }
+                    $newPaid = max(0.00, round((float) $inst->paid_amount - (float) ($alloc['amount'] ?? 0), 2));
+                    $willLosePaid = $newPaid <= 0 || $newPaid < round((float) $inst->due_amount, 2) || ! empty($alloc['created_installment']);
+                    if ($willLosePaid) {
+                        $revertedPaidCollectionIds[] = $instId;
+                    }
+                }
+                $revertedPaidCollectionIds = array_values(array_unique($revertedPaidCollectionIds));
+            }
+
+            if ($revertedPaidCollectionIds !== [] || $affectedPaymentIds !== []) {
+                $commissions = Commission::where('status', '!=', Commission::STATUS_REJECTED)
+                    ->where(function ($q) use ($revertedPaidCollectionIds, $affectedPaymentIds): void {
+                        if ($revertedPaidCollectionIds !== []) {
+                            $q->whereIn('deposit_collection_id', $revertedPaidCollectionIds);
+                        }
+                        if ($affectedPaymentIds !== []) {
+                            $q->orWhereIn('collection_payment_id', $affectedPaymentIds);
+                        }
+                    })
+                    ->lockForUpdate()
+                    ->get();
+
+                $hasPaidCommission = $commissions->contains(fn (Commission $c): bool => $c->isPaid());
+                if ($hasPaidCommission) {
+                    throw ValidationException::withMessages([
+                        'status' => 'Cannot reverse this submission because one or more generated commissions have already been PAID.',
+                    ]);
+                }
+
+                $reversedAt = now();
+                foreach ($commissions as $comm) {
+                    if (! in_array($comm->status, [Commission::STATUS_PENDING, Commission::STATUS_APPROVED, Commission::STATUS_PAYABLE], true)) {
+                        continue;
+                    }
+
+                    $oldStatus = $comm->status;
+                    $rejectionReason = "Collection [{$locked->collection_number}] reversed: {$cleanReason}";
+
+                    $comm->update([
+                        'status' => Commission::STATUS_REJECTED,
+                        'rejected_by' => $actor->id,
+                        'rejected_at' => $reversedAt,
+                        'rejection_reason' => $rejectionReason,
+                    ]);
+
+                    CommissionRankAllocation::where('commission_ledger_id', $comm->id)
+                        ->where('status', CommissionRankAllocation::STATUS_ACTIVE)
+                        ->update([
+                            'status' => CommissionRankAllocation::STATUS_REVERSED,
+                            'active_unique_key' => null,
+                        ]);
+
+                    AuditLog::record(
+                        event: 'deposit_collection_commission_reversed',
+                        description: ($comm->isGap() ? 'Gap commission' : 'Commission')." [{$comm->commission_number}] reversed due to reversal of deposit collection [{$locked->collection_number}]. Reason: {$cleanReason}.",
+                        auditable: $comm,
+                        oldValues: ['status' => $oldStatus],
+                        newValues: [
+                            'status' => Commission::STATUS_REJECTED,
+                            'is_gap' => (bool) $comm->is_gap,
+                            'allocation_type' => $comm->allocation_type,
+                            'rejection_reason' => $rejectionReason,
+                            'rejected_by' => $actor->id,
+                            'rejected_at' => $reversedAt->toDateTimeString(),
+                        ],
+                        amount: (float) $comm->commission_amount,
+                        branchId: $locked->branch_id,
+                        user: $actor
+                    );
+                }
+            }
+
+            $today = Carbon::today();
+            foreach ($allocations as $alloc) {
                 if (! empty($alloc['collection_payment_id'])) {
                     CollectionPayment::where('id', (int) $alloc['collection_payment_id'])->delete();
                 }
 
                 if (! empty($alloc['deposit_collection_id'])) {
-                    $inst = DepositCollection::where('id', (int) $alloc['deposit_collection_id'])->lockForUpdate()->first();
-                    if ($inst) {
-                        $newPaid = max(0.00, round((float) $inst->paid_amount - (float) ($alloc['amount'] ?? 0), 2));
-                        $inst->update([
+                    $inst = $lockedInstallments->get((int) $alloc['deposit_collection_id'])
+                        ?? DepositCollection::where('id', (int) $alloc['deposit_collection_id'])->lockForUpdate()->first();
+                    if (! $inst) {
+                        continue;
+                    }
+
+                    $newPaid = max(0.00, round((float) $inst->paid_amount - (float) ($alloc['amount'] ?? 0), 2));
+                    $hasRemainingPayments = CollectionPayment::where('deposit_collection_id', $inst->id)->exists();
+
+                    if ($newPaid <= 0 && ! $hasRemainingPayments) {
+                        if (! empty($alloc['created_installment'])) {
+                            $inst->update([
+                                'paid_amount' => 0.00,
+                                'status' => DepositCollection::STATUS_CANCELLED,
+                                'collection_date' => null,
+                                'payment_method' => null,
+                                'reference_number' => null,
+                                'collected_by' => null,
+                                'verified_by' => null,
+                                'verified_at' => null,
+                                'verification_status' => DepositCollection::VERIFY_UNVERIFIED,
+                                'verification_remarks' => null,
+                            ]);
+                            $inst->delete();
+                        } else {
+                            $revertedStatus = ($inst->due_date && $inst->due_date->lt($today))
+                                ? DepositCollection::STATUS_OVERDUE
+                                : DepositCollection::STATUS_DUE;
+                            $inst->update([
+                                'paid_amount' => 0.00,
+                                'status' => $revertedStatus,
+                                'collection_date' => null,
+                                'payment_method' => null,
+                                'reference_number' => null,
+                                'collected_by' => null,
+                                'verified_by' => null,
+                                'verified_at' => null,
+                                'verification_status' => DepositCollection::VERIFY_UNVERIFIED,
+                                'verification_remarks' => null,
+                            ]);
+                        }
+                    } else {
+                        $latestRemaining = CollectionPayment::where('deposit_collection_id', $inst->id)->latest('id')->first();
+                        $updates = [
                             'paid_amount' => $newPaid,
-                            'status' => $newPaid <= 0 ? DepositCollection::STATUS_DUE : DepositCollection::STATUS_PARTIAL,
-                        ]);
+                            'status' => $newPaid <= 0
+                                ? (($inst->due_date && $inst->due_date->lt($today)) ? DepositCollection::STATUS_OVERDUE : DepositCollection::STATUS_DUE)
+                                : DepositCollection::STATUS_PARTIAL,
+                        ];
+                        if ($locked->utr_number && strtoupper((string) $inst->reference_number) === strtoupper((string) $locked->utr_number)) {
+                            $updates['reference_number'] = $latestRemaining?->reference_number;
+                            $updates['collection_date'] = $latestRemaining?->payment_date?->toDateString();
+                            $updates['payment_method'] = $latestRemaining?->payment_method;
+                        }
+                        $inst->update($updates);
                     }
                 }
             }
@@ -884,6 +1196,7 @@ class DepositSchemeCollectionService
             'agent_id' => (int) $s->agent_id,
             'agent_name' => (string) ($s->agent?->name ?? ''),
             'amount' => round((float) $s->amount, 2),
+            'penalty_amount' => round((float) ($s->penalty_amount ?? 0), 2),
             'collection_date' => $s->collection_date?->toDateString(),
             'transaction_date' => $s->transaction_date?->toDateString(),
             'transaction_time' => $s->transaction_time,
@@ -910,22 +1223,70 @@ class DepositSchemeCollectionService
         }
 
         $tenure = max(1, (int) ($deposit->tenure ?? 12));
-        $unit = strtoupper((string) ($deposit->tenure_unit ?? 'MONTHS'));
+        $unit = strtoupper(trim((string) ($deposit->tenure_unit ?? 'MONTHS')));
+        $freq = strtoupper(trim($frequency));
 
         $months = match ($unit) {
             'YEARS', 'YEAR' => $tenure * 12,
+            'WEEKS', 'WEEK' => max(1, (int) round(($tenure * 7) / 30.4167)),
             'DAYS', 'DAY' => max(1, (int) ceil($tenure / 30)),
             default => $tenure,
         };
 
-        return match ($frequency) {
-            'DAILY' => $unit === 'DAYS' || $unit === 'DAY' ? $tenure : $months * 30,
-            'WEEKLY' => (int) ceil($months * 4.33),
+        return match ($freq) {
+            'DAILY' => match ($unit) {
+                'DAYS', 'DAY' => $tenure,
+                'WEEKS', 'WEEK' => $tenure * 7,
+                'YEARS', 'YEAR' => $tenure * 365,
+                default => max(1, (int) round($tenure * (365.0 / 12.0))),
+            },
+            'WEEKLY' => match ($unit) {
+                'WEEKS', 'WEEK' => $tenure,
+                'DAYS', 'DAY' => max(1, (int) ceil($tenure / 7)),
+                'YEARS', 'YEAR' => $tenure * 52,
+                default => (int) ceil($months * 4.33),
+            },
             'QUARTERLY' => max(1, (int) ceil($months / 3)),
             'HALF_YEARLY', 'HALF-YEARLY' => max(1, (int) ceil($months / 6)),
-            'YEARLY', 'ANNUAL' => max(1, (int) ceil($months / 12)),
+            'YEARLY', 'ANNUAL' => match ($unit) {
+                'YEARS', 'YEAR' => $tenure,
+                default => max(1, (int) ceil($months / 12)),
+            },
             default => $months,
         };
+    }
+
+    private function isUniqueViolation(QueryException $e): bool
+    {
+        $sqlState = (string) ($e->errorInfo[0] ?? '');
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+        $message = strtolower($e->getMessage());
+
+        return $sqlState === '23000'
+            || $sqlState === '23505'
+            || $driverCode === 1062
+            || $driverCode === 19
+            || str_contains($message, 'unique constraint')
+            || str_contains($message, 'duplicate entry');
+    }
+
+    /**
+     * @param  string[]  $columns
+     */
+    private function isUniqueViolationFor(QueryException $e, array $columns): bool
+    {
+        if (! $this->isUniqueViolation($e)) {
+            return false;
+        }
+
+        $message = strtolower($e->getMessage());
+        foreach ($columns as $column) {
+            if (str_contains($message, strtolower($column))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function advanceDateByFrequency(Carbon $date, string $frequency): Carbon

@@ -30,7 +30,8 @@ Route::get('/user', function (Request $request) {
 */
 Route::prefix('v1/agent')->group(function () {
     // Guest Auth
-    Route::post('/auth/login', [AuthController::class, 'login']);
+    Route::post('/auth/login', [AuthController::class, 'login'])
+        ->middleware('throttle:10,1');
     Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])
         ->middleware('throttle:10,1');
     Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])
@@ -85,6 +86,9 @@ Route::prefix('v1/agent')->group(function () {
             Route::get('/career/promotion-contributions', [CareerController::class, 'promotionContributions']);
             Route::get('/career/history', [CareerController::class, 'history']);
             Route::post('/career/promotion-requests', [CareerController::class, 'storePromotionRequest']);
+
+            // Full-agent Share Card
+            Route::get('/profile/share-card', [ProfileController::class, 'shareCard']);
         });
 
         // Pigmi Collection Module
@@ -106,6 +110,7 @@ Route::prefix('v1/agent')->group(function () {
             Route::get('/schemes', [DepositCollectionController::class, 'schemes']);
             Route::get('/deposits', [DepositCollectionController::class, 'deposits']);
             Route::get('/deposits/{deposit}', [DepositCollectionController::class, 'showDeposit'])->whereNumber('deposit');
+            Route::get('/deposits/{deposit}/settlement-preview', [DepositCollectionController::class, 'settlementPreview'])->whereNumber('deposit');
             Route::post('/deposits/{deposit}/collect', [DepositCollectionController::class, 'collect'])->whereNumber('deposit');
             Route::get('/deposit-collections', [DepositCollectionController::class, 'history']);
             Route::get('/deposit-collections/{id}/receipt', [DepositCollectionController::class, 'receipt'])->whereNumber('id');
@@ -125,7 +130,6 @@ Route::prefix('v1/agent')->group(function () {
 
         // Profile & Security
         Route::get('/profile', [ProfileController::class, 'show']);
-        Route::get('/profile/share-card', [ProfileController::class, 'shareCard']);
         Route::match(['put', 'patch'], '/profile', [ProfileController::class, 'update']);
         Route::match(['put', 'patch', 'post'], '/profile/password', [ProfileController::class, 'changePassword']);
         Route::get('/profile/requests', [ProfileController::class, 'listRequests']);

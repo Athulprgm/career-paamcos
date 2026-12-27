@@ -89,7 +89,7 @@
             <div class="stat-icon amber"><i class="bi bi-percent"></i></div>
             <div>
                 <div class="stat-value text-warning">₹{{ number_format($summary['total_commission'], 2) }}</div>
-                <div class="stat-label">Commissions Paid</div>
+                <div class="stat-label">Total Commissions</div>
             </div>
         </div>
     </div>

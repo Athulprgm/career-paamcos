@@ -38,7 +38,16 @@ class StaffAndAgentAdministrationTest extends TestCase
         parent::setUp();
 
         // Super Admin user
+        $superAdminRole = Role::firstOrCreate(['slug' => 'super_admin'], ['name' => 'Super Admin', 'status' => 'active']);
         $this->superAdmin = User::whereHas('roles', fn ($q) => $q->where('slug', 'super_admin'))->first();
+        if (! $this->superAdmin) {
+            $this->superAdmin = User::create([
+                'name' => 'Test Super Admin',
+                'email' => 'test_super_admin_'.uniqid().'@example.com',
+                'password' => bcrypt('password'),
+            ]);
+            $this->superAdmin->roles()->attach($superAdminRole->id);
+        }
 
         $this->branch1 = Branch::first() ?? Branch::create([
             'name' => 'Branch 1',
@@ -52,12 +61,12 @@ class StaffAndAgentAdministrationTest extends TestCase
         ]);
 
         // Branch Admin user
+        $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Admin', 'status' => 'active']);
         $admin = User::whereHas('roles', fn ($q) => $q->where('slug', 'admin'))
             ->whereNotNull('branch_id')
             ->first();
 
         if (! $admin) {
-            $adminRole = Role::where('slug', 'admin')->first();
             $admin = User::create([
                 'name' => 'Test Branch Admin',
                 'email' => 'test_branch_admin_'.uniqid().'@example.com',
@@ -68,13 +77,13 @@ class StaffAndAgentAdministrationTest extends TestCase
         }
 
         $this->branchAdmin = $admin;
-        $this->branch1 = Branch::find($admin->branch_id);
-        $this->branch2 = Branch::where('id', '!=', $this->branch1->id)->first();
+        $this->branch1 = Branch::find($admin->branch_id) ?? $this->branch1;
+        $this->branch2 = Branch::where('id', '!=', $this->branch1->id)->first() ?? $this->branch2;
 
         // Regular Staff user (without admin role)
+        $staffRole = Role::firstOrCreate(['slug' => 'staff'], ['name' => 'Staff', 'status' => 'active']);
         $staffUser = User::whereHas('roles', fn ($q) => $q->where('slug', 'staff'))->first();
         if (! $staffUser) {
-            $staffRole = Role::where('slug', 'staff')->first();
             $staffUser = User::create([
                 'name' => 'Test Regular Staff',
                 'email' => 'test_regular_staff_'.uniqid().'@example.com',
@@ -391,9 +400,8 @@ class StaffAndAgentAdministrationTest extends TestCase
             'joining_date' => now(),
         ]);
 
-        // Close the loop: A reports to B while B already reports to A
-        $agentA->parent_agent_id = $agentB->id;
-        $agentA->save();
+        // Close the loop directly in DB to simulate legacy corrupted cycle bypassing model validation
+        DB::table('agents')->where('id', $agentA->id)->update(['parent_agent_id' => $agentB->id]);
 
         $response = $this->actingAs($this->superAdmin)->get(route('admin.agents.index'));
 

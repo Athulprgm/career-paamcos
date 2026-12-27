@@ -1216,7 +1216,7 @@ class DepositSchemeCollectionService
         ];
     }
 
-    private function estimateTotalInstallments(Deposit $deposit, string $frequency, bool $isOneTime): int
+    public function estimateTotalInstallments(Deposit $deposit, string $frequency, bool $isOneTime): int
     {
         if ($isOneTime) {
             return 1;

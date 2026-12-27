@@ -154,7 +154,7 @@ class DepositSettlementService
         if (! $isPremature) {
             [$principalDec, $fundedCount, $collectionSource] = $this->resolveCollectedPrincipal($deposit, $category, forMaturity: true);
             $maturityDec = DecimalMath::round((string) ($deposit->maturity_amount ?? $principalDec), 2);
-            $interestDec = DecimalMath::maxZero(DecimalMath::sub($maturityDec, $principalDec, 2), 2);
+            $interestDec = $this->calculateMaturityInterest($deposit, $category, $principalDec, $collectionSource, $maturityDec);
             $alreadyPaidReturns = $deposit->isMrp()
                 ? DecimalMath::round(DecimalMath::mul((string) $deposit->getMonthlyReturnAmount(), (string) max(0, $deposit->getTenureInMonths())), 2)
                 : '0.00';
@@ -539,6 +539,11 @@ class DepositSettlementService
                 ]);
             }
 
+            $dateError = $this->closureDateError($lockedDeposit, $closureDate);
+            if ($dateError !== null) {
+                throw ValidationException::withMessages(['closure_date' => $dateError]);
+            }
+
             $preview = $this->previewSettlement($lockedDeposit, $closureDate);
             if (! $preview['allowed']) {
                 throw ValidationException::withMessages([
@@ -625,6 +630,11 @@ class DepositSettlementService
                 throw ValidationException::withMessages([
                     'status' => "Deposit '{$lockedDeposit->deposit_number}' is already '{$lockedDeposit->status}' and cannot be settled.",
                 ]);
+            }
+
+            $dateError = $this->closureDateError($lockedDeposit, $lockedSettlement->closure_date);
+            if ($dateError !== null) {
+                throw ValidationException::withMessages(['closure_date' => $dateError.' Reject this request and submit a new one.']);
             }
 
             // Recompute preview as of the settlement closure date to ensure integrity against interim collections
@@ -779,6 +789,16 @@ class DepositSettlementService
                     'settlement' => null,
                     'preview' => null,
                     'error' => "Invalid transition: Deposit cannot be closed from status '{$lockedDeposit->status}'.",
+                    'replayed' => false,
+                ];
+            }
+
+            $dateError = $this->closureDateError($lockedDeposit, $closureDate);
+            if ($dateError !== null) {
+                return [
+                    'settlement' => null,
+                    'preview' => null,
+                    'error' => $dateError,
                     'replayed' => false,
                 ];
             }
@@ -1390,8 +1410,9 @@ class DepositSettlementService
             return [$verified, 1, 'PIGMI_VERIFIED_LEDGER', [$verified]];
         }
 
-        // If maturity settlement with no collections table entries (e.g. legacy test deposit), use expected contractual principal
-        if ($forMaturity) {
+        // If maturity settlement with no collections table entries (e.g. legacy test deposit), use expected contractual principal.
+        // A deposit with an installment schedule and nothing paid has no principal to return.
+        if ($forMaturity && ! DepositCollection::where('deposit_id', $deposit->id)->where('status', '!=', DepositCollection::STATUS_CANCELLED)->exists()) {
             $fallback = DecimalMath::round((string) ($deposit->amount ?? '0.00'), 2);
 
             return [$fallback, 1, 'DEPOSIT_AMOUNT_FALLBACK', [$fallback]];
@@ -1399,6 +1420,65 @@ class DepositSettlementService
 
         // If RD/DD has zero collected installments at premature closure, return 0.00
         return ['0.00', 0, 'NO_COLLECTIONS', []];
+    }
+
+    /**
+     * Interest payable at maturity. When an RD / DD deposit has collected less than its contractual
+     * principal, the contractual interest is reduced in the same proportion.
+     */
+    protected function calculateMaturityInterest(
+        Deposit $deposit,
+        string $category,
+        string $principalDec,
+        string $collectionSource,
+        string $maturityDec
+    ): string {
+        if ($category !== DepositPreclosurePolicy::CATEGORY_FD && $collectionSource !== 'DEPOSIT_AMOUNT_FALLBACK') {
+            $expected = $this->expectedContractualPrincipal($deposit, $category);
+
+            if (DecimalMath::compare($principalDec, $expected, 2) === -1) {
+                $contractualInterest = DecimalMath::maxZero(DecimalMath::sub($maturityDec, $expected, 2), 2);
+
+                return DecimalMath::round(DecimalMath::div(DecimalMath::mul($contractualInterest, $principalDec), $expected), 2);
+            }
+        }
+
+        return DecimalMath::maxZero(DecimalMath::sub($maturityDec, $principalDec, 2), 2);
+    }
+
+    protected function expectedContractualPrincipal(Deposit $deposit, string $category): string
+    {
+        $frequency = strtoupper(trim((string) ($deposit->collection_frequency ?: $deposit->scheme?->collection_frequency)));
+
+        if ($category === DepositPreclosurePolicy::CATEGORY_DD) {
+            $frequency = DepositScheme::FREQ_DAILY;
+        } elseif (in_array($frequency, ['', DepositScheme::FREQ_ONE_TIME], true)) {
+            $frequency = DepositScheme::FREQ_MONTHLY;
+        }
+
+        $installments = app(DepositSchemeCollectionService::class)->estimateTotalInstallments($deposit, $frequency, false);
+
+        return DecimalMath::round(DecimalMath::mul((string) $deposit->amount, (string) $installments), 2);
+    }
+
+    /**
+     * A settlement can be backdated to the deposit start date, but never dated ahead of today.
+     */
+    protected function closureDateError(Deposit $deposit, CarbonInterface $closureDate): ?string
+    {
+        $today = Carbon::today();
+
+        if ($closureDate->gt($today)) {
+            return 'Closure date cannot be in the future.';
+        }
+
+        $startDate = $deposit->start_date ? Carbon::parse($deposit->start_date)->startOfDay() : null;
+
+        if ($startDate !== null && $closureDate->lt($startDate) && $closureDate->lt($today)) {
+            return "Closure date cannot be before the deposit start date ({$startDate->format('Y-m-d')}).";
+        }
+
+        return null;
     }
 
     /**
@@ -1437,6 +1517,20 @@ class DepositSettlementService
             return [
                 $interest,
                 "RD Simple Product ({$count} funded installments, weighted product ₹{$weightedProduct} × {$effectiveRate}% / {$divisor})",
+            ];
+        }
+
+        // Daily deposits build up over the period, so the money is held for (days + 1) / 2 on average.
+        if ($category === DepositPreclosurePolicy::CATEGORY_DD) {
+            $averageDays = DecimalMath::div(DecimalMath::add((string) $elapsedDays, '1'), '2');
+            $interest = DecimalMath::round(
+                DecimalMath::div(DecimalMath::mul(DecimalMath::mul($principalDec, $effectiveRate), $averageDays), '36500'),
+                2
+            );
+
+            return [
+                $interest,
+                "DD Simple Interest: ₹{$principalDec} × {$effectiveRate}% × ({$elapsedDays} + 1)/2/365 average days",
             ];
         }
 

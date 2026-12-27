@@ -21,6 +21,7 @@ use App\Support\DecimalMath;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
@@ -530,5 +531,159 @@ class PreclosurePolicyAndSettlementTest extends TestCase
         $secondClose = $this->settlementService->executeDirectClose($deposit, $this->superAdmin);
         $this->assertNotNull($secondClose['error']);
         $this->assertCount(1, CommissionClawback::where('deposit_id', $deposit->id)->get());
+    }
+
+    public function test_closure_cannot_be_dated_in_the_future_or_before_the_deposit_started(): void
+    {
+        $scheme = $this->createScheme(DepositScheme::TYPE_FD, 1, 9.00);
+        $startDate = Carbon::today()->subMonths(2);
+        $deposit = $this->createDeposit($scheme, 100000.00, $startDate->toDateString());
+
+        foreach ([Carbon::today()->addYears(2), $startDate->copy()->subDay()] as $closureDate) {
+            $this->actingAs($this->superAdmin)
+                ->post(route('admin.deposits.close', $deposit), ['closure_date' => $closureDate->toDateString()])
+                ->assertSessionHas('error');
+
+            try {
+                $this->settlementService->requestSettlement($deposit, [
+                    'closure_date' => $closureDate->toDateString(),
+                    'payment_mode' => 'CASH',
+                ], $this->branchAdmin1);
+                $this->fail('Expected the closure date to be rejected.');
+            } catch (ValidationException $e) {
+                $this->assertArrayHasKey('closure_date', $e->errors());
+            }
+        }
+
+        $this->assertSame(Deposit::STATUS_ACTIVE, $deposit->fresh()->status);
+        $this->assertSame(0, DepositSettlement::where('deposit_id', $deposit->id)->count());
+    }
+
+    public function test_recurring_maturity_payout_follows_the_installments_actually_collected(): void
+    {
+        $scheme = $this->createScheme(DepositScheme::TYPE_RD, 1, 9.00, DepositScheme::FREQ_MONTHLY);
+        $deposit = $this->createDeposit($scheme, 1000.00, '2025-01-01');
+        $unpaid = null;
+
+        foreach ([1 => 1000.00, 2 => 1000.00, 3 => 0.00] as $instNo => $paidAmount) {
+            $unpaid = DepositCollection::create([
+                'deposit_id' => $deposit->id,
+                'customer_id' => $this->customer1->id,
+                'branch_id' => $this->branch1->id,
+                'agent_id' => $this->agent1->id,
+                'installment_number' => $instNo,
+                'due_date' => Carbon::parse('2025-01-01')->addMonthsNoOverflow($instNo - 1)->toDateString(),
+                'due_amount' => 1000.00,
+                'paid_amount' => $paidAmount,
+                'status' => $paidAmount > 0 ? DepositCollection::STATUS_PAID : DepositCollection::STATUS_DUE,
+            ]);
+        }
+
+        $contractualInterest = DecimalMath::sub((string) $deposit->maturity_amount, '12000.00', 2);
+        $expectedInterest = DecimalMath::round(DecimalMath::div(DecimalMath::mul($contractualInterest, '2000.00'), '12000.00'), 2);
+
+        $preview = $this->settlementService->previewSettlement($deposit->fresh(), Carbon::parse('2026-01-01'));
+
+        $this->assertSame('2000.00', $preview['principal_decimal']);
+        $this->assertSame($expectedInterest, $preview['gross_interest_decimal']);
+        $this->assertSame(DecimalMath::add('2000.00', $expectedInterest, 2), $preview['net_payout_decimal']);
+
+        DepositCollection::where('deposit_id', $deposit->id)->whereKeyNot($unpaid->id)->delete();
+
+        $nothingPaid = $this->settlementService->previewSettlement($deposit->fresh(), Carbon::parse('2026-01-01'));
+
+        $this->assertSame('0.00', $nothingPaid['principal_decimal']);
+        $this->assertSame('0.00', $nothingPaid['net_payout_decimal']);
+    }
+
+    public function test_disabling_the_newest_rule_brings_the_previous_version_back(): void
+    {
+        $this->publishFdRule(['effective_from' => '2025-01-01', 'holding_period_months' => 8]);
+        $this->publishFdRule(['effective_from' => '2025-06-01', 'holding_period_months' => 10]);
+
+        $newest = DepositPreclosurePolicy::where('policy_key', 'FD_1Y')->where('policy_version', 3)->firstOrFail();
+        $this->actingAs($this->superAdmin)->post(route('superadmin.financial-policies.preclosure.toggle', $newest));
+
+        $scheme = $this->createScheme(DepositScheme::TYPE_FD, 1, 9.00);
+        $deposit = $this->createDeposit($scheme, 50000.00, '2025-07-01');
+
+        $this->assertSame(2, $this->settlementService->resolvePolicy($deposit)->policy_version);
+    }
+
+    public function test_a_rule_with_an_end_date_does_not_end_the_rule_it_temporarily_overrides(): void
+    {
+        $this->publishFdRule(['effective_from' => '2025-01-01', 'holding_period_months' => 8]);
+        $this->publishFdRule(['effective_from' => '2025-03-01', 'effective_to' => '2025-03-31', 'holding_period_months' => 3]);
+
+        $scheme = $this->createScheme(DepositScheme::TYPE_FD, 1, 9.00);
+
+        $during = $this->createDeposit($scheme, 50000.00, '2025-03-15');
+        $after = $this->createDeposit($scheme, 50000.00, '2025-05-01');
+
+        $this->assertSame(3, $this->settlementService->resolvePolicy($during)->policy_version);
+        $this->assertSame(2, $this->settlementService->resolvePolicy($after)->policy_version);
+    }
+
+    public function test_scheme_specific_rule_must_belong_to_the_chosen_deposit_type_and_errors_are_shown(): void
+    {
+        $rdScheme = $this->createScheme(DepositScheme::TYPE_RD, 1, 8.00, DepositScheme::FREQ_MONTHLY);
+
+        $this->from(route('superadmin.financial-policies.index'))
+            ->publishFdRule(['effective_from' => '2025-01-01', 'deposit_scheme_id' => $rdScheme->id])
+            ->assertSessionHasErrors('deposit_scheme_id');
+
+        $this->assertSame(0, DepositPreclosurePolicy::where('deposit_scheme_id', $rdScheme->id)->count());
+
+        $this->followingRedirects()
+            ->from(route('superadmin.financial-policies.index'))
+            ->publishFdRule(['effective_from' => '2025-01-01', 'deposit_scheme_id' => $rdScheme->id])
+            ->assertSee('The chosen scheme is not a Fixed Deposit (FD) scheme.');
+    }
+
+    public function test_daily_deposit_early_closure_interest_is_paid_on_the_average_days_held(): void
+    {
+        $this->actingAs($this->superAdmin)->post(route('superadmin.financial-policies.preclosure.store'), [
+            'scheme_category' => DepositPreclosurePolicy::CATEGORY_DD,
+            'tenure_years' => 1,
+            'holding_period_months' => 1,
+            'pre_eligibility_deduction_percent' => 4,
+            'eligible_interest_rate' => 4,
+            'eligible_payout_mode' => DepositPreclosurePolicy::PAYOUT_SIMPLE_INTEREST,
+            'effective_from' => '2025-01-01',
+        ])->assertRedirect();
+
+        $scheme = $this->createScheme(DepositScheme::TYPE_DD, 1, 6.00, DepositScheme::FREQ_DAILY);
+        $deposit = $this->createDeposit($scheme, 100.00, '2025-01-02');
+        DepositCollection::create([
+            'deposit_id' => $deposit->id,
+            'customer_id' => $this->customer1->id,
+            'branch_id' => $this->branch1->id,
+            'agent_id' => $this->agent1->id,
+            'installment_number' => 1,
+            'due_date' => '2025-01-02',
+            'due_amount' => 9000.00,
+            'paid_amount' => 9000.00,
+            'status' => DepositCollection::STATUS_PAID,
+        ]);
+
+        // 90 days held: ₹9,000 × 4% × (90 + 1) / 2 / 365
+        $preview = $this->settlementService->previewSettlement($deposit->fresh(), Carbon::parse('2025-04-02'));
+
+        $this->assertSame('44.88', $preview['gross_interest_decimal']);
+    }
+
+    /**
+     * @param  array<string, mixed>  $overrides
+     */
+    protected function publishFdRule(array $overrides): TestResponse
+    {
+        return $this->actingAs($this->superAdmin)->post(route('superadmin.financial-policies.preclosure.store'), array_merge([
+            'scheme_category' => DepositPreclosurePolicy::CATEGORY_FD,
+            'tenure_years' => 1,
+            'holding_period_months' => 6,
+            'pre_eligibility_deduction_percent' => 2,
+            'eligible_interest_rate' => 5,
+            'eligible_payout_mode' => DepositPreclosurePolicy::PAYOUT_SIMPLE_INTEREST,
+        ], $overrides));
     }
 }

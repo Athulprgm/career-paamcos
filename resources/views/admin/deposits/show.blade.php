@@ -409,7 +409,7 @@
             $initialRuleNote = '';
             if ($settlementPreview && $settlementPreview['allowed']) {
                 if (! $settlementPreview['is_premature']) {
-                    $initialRuleNote = 'Deposit has reached maturity — full maturity payout applies.';
+                    $initialRuleNote = 'Deposit has reached maturity — maturity payout on the amount collected applies.';
                 } elseif ($settlementPreview['settlement_type'] === 'PREMATURE_BEFORE_ELIGIBILITY') {
                     $initialRuleNote = "Closed before the {$settlementPreview['holding_period_months']}-month minimum period — {$settlementPreview['deduction_percent']}% deducted from principal, no interest.";
                 } elseif ((float) $settlementPreview['effective_rate_decimal'] <= 0) {
@@ -449,7 +449,8 @@
                             <label for="settlement_closure_date" class="form-label small fw-semibold mb-1">Closure Date</label>
                             <input type="date" id="settlement_closure_date" class="form-control form-control-sm font-monospace"
                                    value="{{ $settlementPreview['closure_date'] }}"
-                                   min="{{ $deposit->start_date?->format('Y-m-d') }}">
+                                   min="{{ $deposit->start_date?->format('Y-m-d') }}"
+                                   max="{{ now()->format('Y-m-d') }}">
                         </div>
                         <div class="col-sm-7 col-md-8">
                             <div class="small text-muted">
@@ -1495,7 +1496,7 @@
             let note = '';
             if (p.allowed) {
                 if (!p.is_premature) {
-                    note = 'Deposit has reached maturity — full maturity payout applies.';
+                    note = 'Deposit has reached maturity — maturity payout on the amount collected applies.';
                 } else if (p.settlement_type === 'PREMATURE_BEFORE_ELIGIBILITY') {
                     note = `Closed before the ${p.holding_period_months}-month minimum period — ${p.deduction_percent}% deducted from principal, no interest.`;
                 } else if ((Number(p.effective_rate_decimal) || 0) <= 0) {

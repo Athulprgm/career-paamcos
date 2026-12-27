@@ -18,6 +18,17 @@
     </div>
 </div>
 
+@if($errors->any())
+    <div class="alert alert-danger small mb-4" role="alert">
+        <strong>The rule was not saved.</strong>
+        <ul class="mb-0">
+            @foreach($errors->all() as $error)
+                <li>{{ $error }}</li>
+            @endforeach
+        </ul>
+    </div>
+@endif
+
 <div class="alert alert-light border small text-muted mb-4">
     <i class="bi bi-info-circle text-primary me-1"></i>
     Changes apply only to <strong>new deposits</strong> opened from the chosen start date. Existing deposits automatically keep their original rules.

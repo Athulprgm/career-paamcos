@@ -2075,6 +2075,8 @@ class DepositController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
+        $request->validate(['as_of_date' => ['nullable', 'date', 'before_or_equal:today']]);
+
         $asOf = $request->filled('as_of_date') ? Carbon::parse((string) $request->input('as_of_date')) : Carbon::today();
         $assessed = app(RdInstallmentPenaltyService::class)->assessOverdueForDeposit($deposit, $asOf, $user);
         $newCount = $assessed->filter(fn (DepositInstallmentPenalty $p) => $p->wasRecentlyCreated)->count();

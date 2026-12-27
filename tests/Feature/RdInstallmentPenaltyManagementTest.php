@@ -9,6 +9,7 @@ use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\DepositInstallmentPenalty;
+use App\Models\DepositPenaltyPolicy;
 use App\Models\DepositScheme;
 use App\Models\FinancialLedgerEntry;
 use App\Models\Role;
@@ -353,5 +354,62 @@ class RdInstallmentPenaltyManagementTest extends TestCase
         $credits = $entries->where('direction', FinancialLedgerEntry::DIRECTION_CREDIT)->sum('amount');
         $this->assertSame('1000.00', number_format((float) $debits, 2, '.', ''));
         $this->assertSame('1000.00', number_format((float) $credits, 2, '.', ''));
+    }
+
+    public function test_disabling_the_late_fee_rule_stops_new_fees_even_if_another_scheme_has_its_own_rule(): void
+    {
+        $deposit = $this->createRdDepositWithCollections('2026-01-01');
+        $installment = $this->createUnpaidInstallment($deposit);
+        $otherScheme = $this->rdScheme->replicate()->fill(['name' => 'Other RD', 'code' => 'RDOTH'.Str::upper(Str::random(4))]);
+        $otherScheme->save();
+
+        DepositPenaltyPolicy::create([
+            'policy_key' => "RD_INSTALLMENT_LATE_PENALTY_SCH{$otherScheme->id}",
+            'policy_version' => 1,
+            'scheme_category' => DepositPenaltyPolicy::CATEGORY_RD,
+            'deposit_scheme_id' => $otherScheme->id,
+            'grace_period_days' => 0,
+            'penalty_percent' => '9.00',
+            'penalty_frequency' => DepositPenaltyPolicy::FREQUENCY_ONE_TIME_FLAT,
+            'calculation_base' => DepositPenaltyPolicy::BASE_UNPAID_SHORTFALL,
+            'effective_from' => '2019-01-01',
+            'is_active' => true,
+        ]);
+        DepositPenaltyPolicy::whereNull('deposit_scheme_id')->update(['is_active' => false]);
+
+        $preview = $this->penaltyService->previewForCollection($installment, Carbon::parse('2026-03-01'));
+
+        $this->assertFalse($preview['applicable']);
+        $this->assertSame('0.00', $preview['penalty_amount']);
+        $this->assertNull($this->penaltyService->assessForCollection($installment, Carbon::parse('2026-03-01')));
+    }
+
+    public function test_late_fees_cannot_be_assessed_as_of_a_future_date(): void
+    {
+        $deposit = $this->createRdDepositWithCollections(Carbon::today()->toDateString());
+        $this->createUnpaidInstallment($deposit);
+
+        $this->actingAs($this->branchAdmin1)
+            ->post(route('admin.deposits.penalties.assess', $deposit), [
+                'as_of_date' => Carbon::today()->addMonths(6)->toDateString(),
+            ])
+            ->assertSessionHasErrors('as_of_date');
+
+        $this->assertSame(0, DepositInstallmentPenalty::where('deposit_id', $deposit->id)->count());
+    }
+
+    protected function createUnpaidInstallment(Deposit $deposit): DepositCollection
+    {
+        return DepositCollection::create([
+            'deposit_id' => $deposit->id,
+            'customer_id' => $this->customer1->id,
+            'branch_id' => $this->branch1->id,
+            'agent_id' => $this->agent1->id,
+            'installment_number' => 1,
+            'due_date' => $deposit->start_date->toDateString(),
+            'due_amount' => 1000.00,
+            'paid_amount' => 0.00,
+            'status' => DepositCollection::STATUS_DUE,
+        ]);
     }
 }

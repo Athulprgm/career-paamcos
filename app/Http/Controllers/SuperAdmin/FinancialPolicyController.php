@@ -4,14 +4,17 @@ namespace App\Http\Controllers\SuperAdmin;
 
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
+use App\Models\Deposit;
 use App\Models\DepositPenaltyPolicy;
 use App\Models\DepositPreclosurePolicy;
 use App\Models\DepositScheme;
+use App\Services\DepositSettlementService;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class FinancialPolicyController extends Controller
@@ -83,6 +86,7 @@ class FinancialPolicyController extends Controller
         $category = $validated['scheme_category'];
         $tenureYears = (int) $validated['tenure_years'];
         $schemeId = ! empty($validated['deposit_scheme_id']) ? (int) $validated['deposit_scheme_id'] : null;
+        $this->ensureSchemeMatchesCategory($schemeId, $category);
 
         $policyKey = $schemeId !== null
             ? "{$category}_SCH{$schemeId}_{$tenureYears}Y"
@@ -104,12 +108,14 @@ class FinancialPolicyController extends Controller
 
             // Auto-close open-ended prior versions strictly before the new effective_from date
             // so existing deposits retain their historical policy version.
-            $priorCloseDate = Carbon::parse($effectiveFrom)->subDay()->toDateString();
-            DepositPreclosurePolicy::where('policy_key', $policyKey)
-                ->where('is_active', true)
-                ->whereNull('effective_to')
-                ->whereDate('effective_from', '<', $effectiveFrom)
-                ->update(['effective_to' => $priorCloseDate]);
+            // A version with an end date only overrides the prior one temporarily, so that stays open.
+            if (empty($validated['effective_to'])) {
+                DepositPreclosurePolicy::where('policy_key', $policyKey)
+                    ->where('is_active', true)
+                    ->whereNull('effective_to')
+                    ->whereDate('effective_from', '<', $effectiveFrom)
+                    ->update(['effective_to' => Carbon::parse($effectiveFrom)->subDay()->toDateString()]);
+            }
 
             $created = DepositPreclosurePolicy::create([
                 'policy_key' => $policyKey,
@@ -166,6 +172,7 @@ class FinancialPolicyController extends Controller
         ]);
 
         $schemeId = ! empty($validated['deposit_scheme_id']) ? (int) $validated['deposit_scheme_id'] : null;
+        $this->ensureSchemeMatchesCategory($schemeId, DepositPenaltyPolicy::CATEGORY_RD);
         $policyKey = $schemeId !== null
             ? "RD_INSTALLMENT_LATE_PENALTY_SCH{$schemeId}"
             : 'RD_INSTALLMENT_LATE_PENALTY';
@@ -177,12 +184,14 @@ class FinancialPolicyController extends Controller
                 ->lockForUpdate()
                 ->max('policy_version') ?? 0);
 
-            $priorCloseDate = Carbon::parse($effectiveFrom)->subDay()->toDateString();
-            DepositPenaltyPolicy::where('policy_key', $policyKey)
-                ->where('is_active', true)
-                ->whereNull('effective_to')
-                ->whereDate('effective_from', '<', $effectiveFrom)
-                ->update(['effective_to' => $priorCloseDate]);
+            // A version with an end date only overrides the prior one temporarily, so that stays open.
+            if (empty($validated['effective_to'])) {
+                DepositPenaltyPolicy::where('policy_key', $policyKey)
+                    ->where('is_active', true)
+                    ->whereNull('effective_to')
+                    ->whereDate('effective_from', '<', $effectiveFrom)
+                    ->update(['effective_to' => Carbon::parse($effectiveFrom)->subDay()->toDateString()]);
+            }
 
             $created = DepositPenaltyPolicy::create([
                 'policy_key' => $policyKey,
@@ -221,10 +230,16 @@ class FinancialPolicyController extends Controller
     public function togglePreclosurePolicy(DepositPreclosurePolicy $policy): RedirectResponse
     {
         $old = (bool) $policy->is_active;
-        $policy->update([
-            'is_active' => ! $old,
-            'updated_by' => auth()->id(),
-        ]);
+        DB::transaction(function () use ($policy, $old): void {
+            $policy->update([
+                'is_active' => ! $old,
+                'updated_by' => auth()->id(),
+            ]);
+
+            if ($old) {
+                $this->restorePriorVersion($policy);
+            }
+        });
 
         AuditLog::record(
             event: 'preclosure_policy_toggled',
@@ -240,10 +255,16 @@ class FinancialPolicyController extends Controller
     public function togglePenaltyPolicy(DepositPenaltyPolicy $policy): RedirectResponse
     {
         $old = (bool) $policy->is_active;
-        $policy->update([
-            'is_active' => ! $old,
-            'updated_by' => auth()->id(),
-        ]);
+        DB::transaction(function () use ($policy, $old): void {
+            $policy->update([
+                'is_active' => ! $old,
+                'updated_by' => auth()->id(),
+            ]);
+
+            if ($old) {
+                $this->restorePriorVersion($policy);
+            }
+        });
 
         AuditLog::record(
             event: 'penalty_policy_toggled',
@@ -254,5 +275,51 @@ class FinancialPolicyController extends Controller
         );
 
         return redirect()->back()->with('success', "Penalty policy {$policy->policy_key} v{$policy->policy_version} status updated.");
+    }
+
+    /**
+     * Give a disabled version's date range back to the version it replaced.
+     */
+    private function restorePriorVersion(DepositPreclosurePolicy|DepositPenaltyPolicy $policy): void
+    {
+        $replacedOn = $policy->effective_from->copy()->subDay()->toDateString();
+
+        // Keep the prior version closed only while a later active version continues after this one.
+        $hasSuccessor = $policy->effective_to !== null && $policy->newQuery()
+            ->where('policy_key', $policy->policy_key)
+            ->where('is_active', true)
+            ->whereDate('effective_from', $policy->effective_to->copy()->addDay()->toDateString())
+            ->exists();
+
+        $policy->newQuery()
+            ->where('policy_key', $policy->policy_key)
+            ->whereKeyNot($policy->getKey())
+            ->whereDate('effective_to', $replacedOn)
+            ->update(['effective_to' => $hasSuccessor ? $policy->effective_to->toDateString() : null]);
+    }
+
+    private function ensureSchemeMatchesCategory(?int $schemeId, string $category): void
+    {
+        if ($schemeId === null) {
+            return;
+        }
+
+        $scheme = DepositScheme::findOrFail($schemeId);
+        $schemeCategory = app(DepositSettlementService::class)->resolveCategory(new Deposit([
+            'deposit_type' => $scheme->scheme_type,
+            'collection_frequency' => $scheme->collection_frequency,
+        ]));
+
+        if ($schemeCategory !== $category) {
+            $label = [
+                DepositPreclosurePolicy::CATEGORY_FD => 'Fixed Deposit (FD)',
+                DepositPreclosurePolicy::CATEGORY_RD => 'Recurring Deposit (RD)',
+                DepositPreclosurePolicy::CATEGORY_DD => 'Daily / Pigmy (DD)',
+            ][$category];
+
+            throw ValidationException::withMessages([
+                'deposit_scheme_id' => "The chosen scheme is not a {$label} scheme.",
+            ]);
+        }
     }
 }

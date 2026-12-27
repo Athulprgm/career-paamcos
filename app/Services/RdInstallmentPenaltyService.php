@@ -56,6 +56,7 @@ class RdInstallmentPenaltyService
             // Fallback to earliest active RD policy for legacy accounts created before baseline date
             $policy = DepositPenaltyPolicy::query()
                 ->active()
+                ->whereNull('deposit_scheme_id')
                 ->where('scheme_category', DepositPenaltyPolicy::CATEGORY_RD)
                 ->orderBy('effective_from')
                 ->orderByDesc('policy_version')
@@ -106,9 +107,10 @@ class RdInstallmentPenaltyService
         $graceDays = $policy !== null
             ? (int) $policy->grace_period_days
             : (int) ($deposit?->scheme?->grace_period_days ?: 15);
+        // No active late fee rule means no new late fee.
         $penaltyPercent = $policy !== null
             ? DecimalMath::round((string) $policy->penalty_percent, 2)
-            : '2.00';
+            : '0.00';
 
         $shortfall = DecimalMath::maxZero(
             DecimalMath::sub((string) $collection->due_amount, (string) $collection->paid_amount, 2),

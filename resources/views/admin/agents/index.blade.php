@@ -549,7 +549,7 @@
                                                 data-has-password="{{ $agent->hasViewablePassword() ? '1' : '0' }}"
                                                 data-reveal-url="{{ route('superadmin.agent-passwords.reveal', $agent) }}"
                                             @endif
-                                            onclick="openAgentLoginLinkModal('{{ addslashes($agent->name) }}', '{{ $agent->member_code ?? $agent->agent_id }}', '{{ $agent->email }}', '{{ route('agent.login') }}', '{{ route('admin.agents.send-login-link', $agent) }}', this)"
+                                            onclick="openAgentLoginLinkModal(@js($agent->name), @js($agent->member_code ?? $agent->agent_id), @js($agent->email), '{{ route('agent.login') }}', '{{ route('admin.agents.send-login-link', $agent) }}', this)"
                                             title="Agent Portal Login Link">
                                         <i class="bi bi-key-fill"></i>
                                     </button>

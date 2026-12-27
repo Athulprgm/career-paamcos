@@ -663,7 +663,7 @@
             @endif
         </div>
         <div class="ap-subtitle-meta">
-            <button type="button" class="ap-code-pill" onclick="copyAgentCode('{{ $agentDisplayCode }}', this)" title="Copy Agent ID">
+            <button type="button" class="ap-code-pill" onclick="copyAgentCode(@js($agentDisplayCode), this)" title="Copy Agent ID">
                 <i class="bi bi-upc-scan text-muted"></i>
                 <span>{{ $agentDisplayCode }}</span>
                 <i class="bi bi-clipboard opacity-75" style="font-size: 0.7rem;"></i>

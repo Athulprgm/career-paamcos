@@ -985,6 +985,8 @@ function renderAgentNotifItems(items) {
         return;
     }
 
+    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
     let html = '';
     items.forEach(notif => {
         const unreadClass = notif.is_read ? 'read' : 'unread';
@@ -999,25 +1001,25 @@ function renderAgentNotifItems(items) {
             <div class="agent-notif-item ${unreadClass}"
                  id="notif-item-${notif.id}"
                  data-id="${notif.id}"
-                 data-category="${notif.category}"
-                 data-link="${notif.link || ''}"
-                 onclick="handleAgentNotifItemClick(event, ${notif.id}, '${notif.link || ''}')">
+                 data-category="${esc(notif.category)}"
+                 data-link="${esc(notif.link)}"
+                 onclick="handleAgentNotifItemClick(event, ${notif.id}, this.dataset.link)">
                 <div class="agent-notif-icon-bubble category-${notif.icon_bg || notif.category}">
                     <i class="bi ${notif.icon}"></i>
                 </div>
                 <div class="agent-notif-content min-w-0 flex-grow-1">
                     <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
-                        <span class="agent-notif-title text-truncate">${notif.title}</span>
+                        <span class="agent-notif-title text-truncate">${esc(notif.title)}</span>
                         <span class="agent-notif-time text-nowrap">
-                            <i class="bi bi-clock me-1"></i>${notif.time_ago}
+                            <i class="bi bi-clock me-1"></i>${esc(notif.time_ago)}
                         </span>
                     </div>
                     <div class="agent-notif-body text-truncate-2">
-                        ${notif.body}
+                        ${esc(notif.body)}
                     </div>
                     <div class="d-flex align-items-center justify-content-between gap-2 mt-1">
                         <span class="badge ${notif.badge_class || 'bg-secondary-subtle text-secondary'} agent-notif-status-badge">
-                            ${notif.status}
+                            ${esc(notif.status)}
                         </span>
                         ${linkHint}
                     </div>

@@ -7,12 +7,17 @@ use App\Models\Agent;
 use App\Models\AgentRank;
 use App\Models\Branch;
 use App\Models\Commission;
+use App\Models\Customer;
 use App\Models\Deposit;
+use App\Models\DepositCollection;
+use App\Models\DepositCollectionSubmission;
 use App\Models\DepositScheme;
 use App\Models\DepositSchemeRankCommission;
 use App\Models\Role;
 use App\Models\SchemeCommissionRule;
 use App\Models\User;
+use App\Services\CommissionService;
+use App\Services\DepositSchemeCollectionService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Mail;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -178,6 +183,88 @@ class AgentOwnDepositTest extends TestCase
                 ->assertSee(route('admin.deposits.create', ['agent_id' => $this->upline->id, 'self' => 1]))
                 ->assertDontSee(route('admin.deposits.create', ['agent_id' => $this->agent->id, 'self' => 1]));
         }
+    }
+
+    public function test_paying_the_first_installment_does_not_pay_a_second_agent(): void
+    {
+        $customer = Customer::create([
+            'customer_number' => Customer::generateCustomerNumber(),
+            'customer_type' => 'individual',
+            'name' => 'Upline Customer',
+            'mobile' => '9333333333',
+            'branch_id' => $this->branch->id,
+            'agent_id' => $this->upline->id,
+            'status' => Customer::STATUS_ACTIVE,
+        ]);
+        $deposit = $this->openDeposit($this->createScheme(), 100000, ['customer_id' => $customer->id]);
+        $atActivation = $this->liveCommissions($deposit);
+
+        $this->payFirstInstallment($deposit);
+
+        $this->assertSame($atActivation, $this->liveCommissions($deposit));
+    }
+
+    public function test_reversing_and_collecting_again_does_not_duplicate_commissions(): void
+    {
+        $deposit = $this->openDeposit($this->createScheme(), 100000, [
+            'manual_customer_name' => 'Walk-in Customer',
+            'manual_customer_mobile' => '9111111111',
+        ]);
+        $atActivation = $this->liveCommissions($deposit);
+        $installment = $this->payFirstInstallment($deposit);
+
+        $submission = DepositCollectionSubmission::create([
+            'collection_number' => 'SUB'.uniqid(),
+            'deposit_id' => $deposit->id,
+            'deposit_scheme_id' => $deposit->deposit_scheme_id,
+            'customer_id' => $deposit->customer_id,
+            'agent_id' => $deposit->agent_id,
+            'amount' => 100000,
+            'collection_date' => now()->toDateString(),
+            'status' => DepositCollectionSubmission::STATUS_VERIFIED,
+            'allocation_summary' => [['deposit_collection_id' => $installment->id, 'amount' => 100000]],
+        ]);
+        app(DepositSchemeCollectionService::class)->reverseSubmission($submission, $this->superAdmin, 'Wrong UTR');
+        $this->payFirstInstallment($deposit);
+
+        $this->assertSame($atActivation, $this->liveCommissions($deposit));
+    }
+
+    public function test_unapproved_commission_can_still_be_approved_after_maturity_settlement(): void
+    {
+        $deposit = $this->openOwnDeposit($this->createScheme(), 100000);
+        $commission = Commission::where('deposit_id', $deposit->id)->where('status', Commission::STATUS_PENDING)->firstOrFail();
+        $deposit->update(['status' => Deposit::STATUS_CLOSED]);
+
+        app(CommissionService::class)->approve($commission, $this->superAdmin);
+
+        $this->assertSame(Commission::STATUS_APPROVED, $commission->fresh()->status);
+    }
+
+    private function payFirstInstallment(Deposit $deposit): DepositCollection
+    {
+        $installment = DepositCollection::where('deposit_id', $deposit->id)->where('installment_number', 1)->firstOrFail();
+        $installment->update([
+            'paid_amount' => $installment->due_amount,
+            'collection_date' => now()->toDateString(),
+            'status' => DepositCollection::STATUS_PAID,
+        ]);
+
+        return $installment;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function liveCommissions(Deposit $deposit): array
+    {
+        return Commission::where('deposit_id', $deposit->id)
+            ->where('status', '!=', Commission::STATUS_REJECTED)
+            ->get()
+            ->map(fn (Commission $row): string => "{$row->agent_id}|{$row->payout_year}|{$row->commission_amount}")
+            ->sort()
+            ->values()
+            ->all();
     }
 
     private function createAgent(AgentRank $rank, string $name, ?Agent $parent = null): Agent

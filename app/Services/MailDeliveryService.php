@@ -699,7 +699,9 @@ class MailDeliveryService
                 ? $this->sendDepositPaymentDue(
                     deposit: $related,
                     installments: ! empty($meta['installment_ids'])
-                        ? DepositCollection::whereIn('id', $meta['installment_ids'])->get()
+                        ? DepositCollection::whereIn('id', $meta['installment_ids'])
+                            ->whereNotIn('status', [DepositCollection::STATUS_PAID, DepositCollection::STATUS_CANCELLED])
+                            ->get()
                         : null,
                     reminderMode: (string) ($meta['reminder_mode'] ?? 'upcoming'),
                     recipientEmail: $log->recipient_email,

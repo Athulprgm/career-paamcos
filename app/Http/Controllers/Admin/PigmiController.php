@@ -1582,7 +1582,8 @@ class PigmiController extends Controller
 
     public function updateDefaultInterestRate(Request $request): RedirectResponse
     {
-        $this->authorizeSuperAdminForPigmiConfig();
+        // Rewrites the rate for every branch, so a grantable permission is not enough.
+        abort_unless((bool) $request->user()?->isSuperAdmin(), 403, 'Access denied: Super Admin privileges required.');
 
         $validated = $request->validate([
             'default_interest_rate' => ['required', 'numeric', 'min:0', 'max:100'],

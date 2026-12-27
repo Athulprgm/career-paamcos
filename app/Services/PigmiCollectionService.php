@@ -12,6 +12,7 @@ use App\Models\CollectionAssignmentHistory;
 use App\Models\CollectionCustomerAssignment;
 use App\Models\Customer;
 use App\Models\CustomerKyc;
+use App\Models\Deposit;
 use App\Models\DepositCollectionSubmission;
 use App\Models\DepositScheme;
 use App\Models\MailDeliveryLog;
@@ -1608,6 +1609,12 @@ class PigmiCollectionService
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            if ($lockedAccount->deposit_id && Deposit::whereKey($lockedAccount->deposit_id)->where('status', Deposit::STATUS_CLOSED)->exists()) {
+                throw ValidationException::withMessages([
+                    'status' => 'The linked deposit is CLOSED, so this collection cannot be verified. Reject it instead.',
+                ]);
+            }
+
             $amount = round((float) $lockedCollection->amount, 2);
             $verifiedBefore = round((float) $lockedAccount->total_verified_deposits, 2);
             $outstandingBefore = round((float) $lockedAccount->outstanding_balance, 2);
@@ -1633,9 +1640,11 @@ class PigmiCollectionService
                 'total_verified_deposits' => $verifiedAfter,
                 'outstanding_balance' => $outstandingAfter,
                 'last_collection_date' => $lockedCollection->collection_date,
-                'status' => ($hasFixedTarget && $outstandingAfter <= 0 && ! $allowAdvance)
-                    ? PigmiCustomerAccount::STATUS_COMPLETED
-                    : PigmiCustomerAccount::STATUS_ACTIVE,
+                'status' => match (true) {
+                    $lockedAccount->status === PigmiCustomerAccount::STATUS_INACTIVE => PigmiCustomerAccount::STATUS_INACTIVE,
+                    $hasFixedTarget && $outstandingAfter <= 0 && ! $allowAdvance => PigmiCustomerAccount::STATUS_COMPLETED,
+                    default => PigmiCustomerAccount::STATUS_ACTIVE,
+                },
             ]);
 
             PigmiCustomerLedger::create([
@@ -1882,14 +1891,36 @@ class PigmiCollectionService
             $verifiedBefore = (float) $account->total_verified_deposits;
             $outstandingBefore = (float) $account->outstanding_balance;
             $verifiedAfter = max(0.00, round($verifiedBefore - $amount, 2));
-            $outstandingAfter = (float) $account->target_amount > 0
-                ? max(0.00, round((float) $account->target_amount - $verifiedAfter, 2))
+            $targetAmount = (float) $account->target_amount;
+
+            // An advance payment raises the target when verified, so bring it back down.
+            $credit = PigmiCustomerLedger::where('pigmi_collection_id', $lockedCollection->id)
+                ->where('entry_type', PigmiCustomerLedger::ENTRY_CREDIT)
+                ->first();
+            if ($targetAmount > 0 && $credit && $amount > (float) $credit->outstanding_before) {
+                $targetBefore = round((float) $credit->verified_deposits_before + (float) $credit->outstanding_before, 2);
+                $targetAmount = min($targetAmount, max($verifiedAfter, $targetBefore));
+            }
+
+            $outstandingAfter = $targetAmount > 0
+                ? max(0.00, round($targetAmount - $verifiedAfter, 2))
                 : 0.00;
 
+            $closedDeposit = $account->deposit_id
+                && Deposit::whereKey($account->deposit_id)->where('status', Deposit::STATUS_CLOSED)->exists();
+            if ($closedDeposit) {
+                throw ValidationException::withMessages([
+                    'status' => 'The linked deposit is CLOSED and already settled, so its collections cannot be reversed.',
+                ]);
+            }
+
             $account->update([
+                'target_amount' => $targetAmount,
                 'total_verified_deposits' => $verifiedAfter,
                 'outstanding_balance' => $outstandingAfter,
-                'status' => PigmiCustomerAccount::STATUS_ACTIVE,
+                'status' => $account->status === PigmiCustomerAccount::STATUS_COMPLETED
+                    ? PigmiCustomerAccount::STATUS_ACTIVE
+                    : $account->status,
             ]);
 
             $lockedCollection->update([

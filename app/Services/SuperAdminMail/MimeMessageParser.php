@@ -180,8 +180,8 @@ class MimeMessageParser
         }
 
         return [
-            'headers' => $headers,
-            'raw_headers' => trim($rawHeaders),
+            'headers' => array_map(fn ($value) => is_string($value) ? mb_scrub($value, 'UTF-8') : $value, $headers),
+            'raw_headers' => mb_scrub(trim($rawHeaders), 'UTF-8'),
             'subject' => $subject,
             'from' => $from,
             'to' => $this->parseAddressList($headers['to'] ?? ''),
@@ -189,9 +189,9 @@ class MimeMessageParser
             'reply_to' => $this->parseAddressList($headers['reply-to'] ?? ''),
             'date_iso' => $dateInfo['iso'],
             'date_human' => $dateInfo['human'],
-            'message_id' => trim((string) ($headers['message-id'] ?? '')),
-            'in_reply_to' => trim((string) ($headers['in-reply-to'] ?? '')),
-            'references' => trim((string) ($headers['references'] ?? '')),
+            'message_id' => mb_scrub(trim((string) ($headers['message-id'] ?? '')), 'UTF-8'),
+            'in_reply_to' => mb_scrub(trim((string) ($headers['in-reply-to'] ?? '')), 'UTF-8'),
+            'references' => mb_scrub(trim((string) ($headers['references'] ?? '')), 'UTF-8'),
             'html' => $sanitizedHtml,
             'text' => trim($text),
             'snippet' => $snippet,

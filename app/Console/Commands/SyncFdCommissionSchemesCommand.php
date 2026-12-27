@@ -250,7 +250,7 @@ class SyncFdCommissionSchemesCommand extends Command
 
                 foreach ($deposits as $deposit) {
                     $tenureYears = $deposit->getTenureInYears();
-                    $agent = $deposit->agent;
+                    $agent = $commissionService->resolveLeadGeneratingAgent($deposit);
 
                     if (! $agent || $agent->status !== 'active') {
                         continue;
@@ -262,8 +262,9 @@ class SyncFdCommissionSchemesCommand extends Command
                         continue;
                     }
 
-                    $existingComm = Commission::where('deposit_id', $deposit->id)
+                    $directRows = Commission::where('deposit_id', $deposit->id)
                         ->where('agent_id', $agent->id)
+                        ->where('is_override', false)
                         ->where('status', '!=', Commission::STATUS_REJECTED)
                         ->where(function ($q) use ($exactYear) {
                             $q->where('payout_year', $exactYear);
@@ -271,7 +272,14 @@ class SyncFdCommissionSchemesCommand extends Command
                                 $q->orWhereNull('payout_year');
                             }
                         })
-                        ->first();
+                        ->get();
+
+                    // Monthly or quarterly slices must not be overwritten with the annual figure.
+                    if ($directRows->count() > 1) {
+                        continue;
+                    }
+
+                    $existingComm = $directRows->first();
 
                     $expectedRate = (float) $rule->rate;
                     $expectedAmount = round(((float) $deposit->amount) * ($expectedRate / 100), 2);

@@ -448,7 +448,7 @@ class RdInstallmentPenaltyService
                     'direction' => FinancialLedgerEntry::DIRECTION_CREDIT,
                     'amount' => $applied,
                     'narration' => "RD late installment penalty collected [{$locked->penalty_number}] for installment #{$locked->installment_number}.",
-                    'idempotency_key' => "PEN-PAY-{$locked->id}-".str_replace('.', '', $newPaid),
+                    'idempotency_key' => $this->paymentLedgerKey($locked->id, $newPaid),
                     'metadata' => [
                         'penalty_id' => $locked->id,
                         'penalty_number' => $locked->penalty_number,
@@ -474,6 +474,87 @@ class RdInstallmentPenaltyService
 
             return $locked->fresh();
         });
+    }
+
+    /**
+     * Undo a late fee payment when the collection that carried it is reversed.
+     */
+    public function reversePenaltyPayment(int $depositCollectionId, string $amount, User $actor, string $reason): void
+    {
+        DB::transaction(function () use ($depositCollectionId, $amount, $actor, $reason): void {
+            $locked = DepositInstallmentPenalty::where('active_collection_key', DepositInstallmentPenalty::activeKeyForCollection($depositCollectionId))
+                ->lockForUpdate()
+                ->first();
+
+            if (! $locked) {
+                return;
+            }
+
+            $paid = (string) $locked->paid_penalty_amount;
+            $reversed = DecimalMath::compare($amount, $paid, 2) === 1 ? $paid : DecimalMath::round($amount, 2);
+            if (DecimalMath::compare($reversed, '0.00', 2) <= 0) {
+                return;
+            }
+
+            $newPaid = DecimalMath::sub($paid, $reversed, 2);
+            $settled = DecimalMath::add($newPaid, (string) $locked->waived_amount, 2);
+            $newStatus = DecimalMath::compare($settled, '0.00', 2) === 1
+                ? DepositInstallmentPenalty::STATUS_PARTIALLY_PAID
+                : DepositInstallmentPenalty::STATUS_ASSESSED;
+
+            $locked->update([
+                'paid_penalty_amount' => $newPaid,
+                'status' => $newStatus,
+                'paid_at' => null,
+            ]);
+
+            DepositCollection::withTrashed()->whereKey($depositCollectionId)->update([
+                'penalty_paid_amount' => $newPaid,
+                'penalty_status' => $newStatus,
+            ]);
+
+            FinancialLedgerEntry::create([
+                'entry_number' => $this->numberingService->generateNext('ledger_entry'),
+                'voucher_number' => $locked->penalty_number,
+                'branch_id' => $locked->branch_id,
+                'deposit_id' => $locked->deposit_id,
+                'deposit_collection_id' => $depositCollectionId,
+                'customer_id' => $locked->customer_id,
+                'entry_date' => Carbon::today()->toDateString(),
+                'account_head' => FinancialLedgerEntry::HEAD_LATE_PENALTY_INCOME,
+                'direction' => FinancialLedgerEntry::DIRECTION_DEBIT,
+                'amount' => $reversed,
+                'narration' => "Reversed RD late fee collection [{$locked->penalty_number}]. {$reason}",
+                'idempotency_key' => "PEN-REV-{$locked->id}-".($this->reversalCount($locked->id) + 1),
+                'created_by' => $actor->id,
+            ]);
+
+            AuditLog::record(
+                event: 'rd_installment_penalty_payment_reversed',
+                description: "Reversed ₹{$reversed} of RD penalty [{$locked->penalty_number}]. {$reason}",
+                auditable: $locked,
+                newValues: ['paid_penalty_amount' => $newPaid, 'status' => $newStatus],
+                amount: (float) $reversed,
+                branchId: $locked->branch_id,
+                user: $actor
+            );
+        });
+    }
+
+    private function reversalCount(int $penaltyId): int
+    {
+        return FinancialLedgerEntry::where('idempotency_key', 'like', "PEN-REV-{$penaltyId}-%")->count();
+    }
+
+    /**
+     * The same amount can be collected again after a reversal, so the key carries the reversal count.
+     */
+    private function paymentLedgerKey(int $penaltyId, string $newPaid): string
+    {
+        $key = "PEN-PAY-{$penaltyId}-".str_replace('.', '', $newPaid);
+        $reversals = $this->reversalCount($penaltyId);
+
+        return $reversals > 0 ? "{$key}-R{$reversals}" : $key;
     }
 
     /**

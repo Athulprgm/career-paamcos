@@ -30,7 +30,7 @@
 
         @if(auth()->user()->isSuperAdmin() || auth()->user()->isAdmin())
             <form action="{{ route('admin.leads.destroy', $lead) }}" method="POST" class="d-inline m-0"
-                  onsubmit="return confirm('Permanently delete lead {{ $lead->name }}? This action cannot be undone.')">
+                  data-confirm="Permanently delete lead {{ $lead->name }}? This action cannot be undone.">
                 @csrf
                 @method('DELETE')
                 <button type="submit" class="btn btn-outline-danger btn-sm">

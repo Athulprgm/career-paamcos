@@ -46,7 +46,7 @@ class AuthController extends BaseAgentApiController
                 ->orWhereRaw('LOWER(email) = ?', [$lowerIdentifier])
                 ->orWhere('phone', $identifier);
 
-            if (strlen($digitsIdentifier) >= 7) {
+            if (strlen($digitsIdentifier) >= 7 && ! str_contains($identifier, '@')) {
                 $query->orWhere('phone', $digitsIdentifier);
             }
         })->first();
@@ -56,6 +56,18 @@ class AuthController extends BaseAgentApiController
                 $user = $matchedAgent->user ?? (! empty($matchedAgent->email)
                     ? User::whereRaw('LOWER(email) = ?', [strtolower($matchedAgent->email)])->first()
                     : null);
+            }
+        }
+
+        // The identifier can match one person's email and another's agent record. The password is
+        // checked against the user, so only that user's own agent profile may be returned.
+        if ($user && $matchedAgent) {
+            $belongsToUser = $matchedAgent->user_id
+                ? (int) $matchedAgent->user_id === (int) $user->id
+                : strcasecmp((string) $matchedAgent->email, (string) $user->email) === 0;
+
+            if (! $belongsToUser) {
+                $matchedAgent = null;
             }
         }
 

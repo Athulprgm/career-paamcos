@@ -671,6 +671,11 @@ class DepositSchemeCollectionService
             }
 
             $deposit = Deposit::with(['collections', 'scheme'])->where('id', $locked->deposit_id)->lockForUpdate()->firstOrFail();
+            if (! $deposit->isActive() && ! $deposit->isMatured()) {
+                throw ValidationException::withMessages([
+                    'status' => "Deposit '{$deposit->deposit_number}' is '{$deposit->status}', so this collection cannot be verified. Reject it instead.",
+                ]);
+            }
             $beforePaid = round((float) $deposit->collections()->sum('paid_amount'), 2);
             $remaining = round((float) $locked->amount, 2);
             $allocations = [];
@@ -793,7 +798,7 @@ class DepositSchemeCollectionService
                 $isFullyPaid = $apply >= $installmentDueAmount;
 
                 // Create as DUE first so updating to PAID triggers DepositCollection::updated commission logic
-                $newInst = DepositCollection::create([
+                $attributes = [
                     'deposit_id' => $deposit->id,
                     'customer_id' => $deposit->customer_id,
                     'branch_id' => $deposit->branch_id,
@@ -805,7 +810,21 @@ class DepositSchemeCollectionService
                     'status' => DepositCollection::STATUS_DUE,
                     'verification_status' => DepositCollection::VERIFY_UNVERIFIED,
                     'notes' => "Advance installment via submission {$locked->collection_number} (collected by agent #{$locked->agent_id})",
-                ]);
+                ];
+
+                // A reversed advance leaves a soft-deleted row still holding this installment number.
+                $newInst = DepositCollection::onlyTrashed()
+                    ->where('deposit_id', $deposit->id)
+                    ->where('installment_number', $lastInstNum)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($newInst) {
+                    $newInst->restore();
+                    $newInst->update($attributes);
+                } else {
+                    $newInst = DepositCollection::create($attributes);
+                }
 
                 $payment = CollectionPayment::create([
                     'deposit_collection_id' => $newInst->id,
@@ -978,6 +997,13 @@ class DepositSchemeCollectionService
                 ]);
             }
 
+            $deposit = Deposit::whereKey($locked->deposit_id)->lockForUpdate()->firstOrFail();
+            if ($deposit->status === Deposit::STATUS_CLOSED) {
+                throw ValidationException::withMessages([
+                    'status' => "Deposit '{$deposit->deposit_number}' is CLOSED and already settled, so its collections cannot be reversed.",
+                ]);
+            }
+
             $allocations = is_array($locked->allocation_summary) ? $locked->allocation_summary : [];
             $affectedCollectionIds = [];
             $affectedPaymentIds = [];
@@ -1036,6 +1062,14 @@ class DepositSchemeCollectionService
                     ]);
                 }
 
+                // Rows scheduled when the deposit was opened were only linked to the installment by this
+                // payment. Unlink them so they stay scheduled instead of being generated a second time.
+                $scheduledIds = CommissionRankAllocation::whereIn('commission_ledger_id', $commissions->pluck('id'))
+                    ->where('source_type', CommissionRankAllocation::SOURCE_DEPOSIT)
+                    ->pluck('commission_ledger_id');
+                Commission::whereKey($scheduledIds)->update(['deposit_collection_id' => null]);
+                $commissions = $commissions->reject(fn (Commission $c): bool => $scheduledIds->contains($c->id));
+
                 $reversedAt = now();
                 foreach ($commissions as $comm) {
                     if (! in_array($comm->status, [Commission::STATUS_PENDING, Commission::STATUS_APPROVED, Commission::STATUS_PAYABLE], true)) {
@@ -1082,7 +1116,16 @@ class DepositSchemeCollectionService
             $today = Carbon::today();
             foreach ($allocations as $alloc) {
                 if (! empty($alloc['collection_payment_id'])) {
-                    CollectionPayment::where('id', (int) $alloc['collection_payment_id'])->delete();
+                    $payment = CollectionPayment::find((int) $alloc['collection_payment_id']);
+                    if ($payment && (float) $payment->penalty_amount > 0) {
+                        app(RdInstallmentPenaltyService::class)->reversePenaltyPayment(
+                            (int) $payment->deposit_collection_id,
+                            (string) $payment->penalty_amount,
+                            $actor,
+                            "Collection [{$locked->collection_number}] reversed: {$cleanReason}"
+                        );
+                    }
+                    $payment?->delete();
                 }
 
                 if (! empty($alloc['deposit_collection_id'])) {

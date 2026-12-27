@@ -2223,7 +2223,8 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
                     }
                     box.innerHTML = list.map(c => `
                         <button type="button" class="gm-suggestion-item"
-                                onclick="gmApp.pickContact('${escapeHtml(c.email)}')">
+                                data-email="${escapeHtml(c.email)}"
+                                onclick="gmApp.pickContact(this.dataset.email)">
                             <span class="text-truncate"><strong>${escapeHtml(c.name)}</strong> &lt;${escapeHtml(c.email)}&gt;</span>
                             <span class="gm-chip flex-shrink-0" style="font-size:0.7rem;padding:0.15rem 0.5rem;">${escapeHtml(c.label)}</span>
                         </button>

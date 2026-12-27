@@ -46,6 +46,9 @@ class Agent extends Model
         });
 
         static::saving(function (Agent $agent) {
+            if ($agent->isDirty('email')) {
+                User::guardReservedEmail($agent->email);
+            }
             if ($agent->exists && $agent->isDirty('parent_agent_id') && $agent->parent_agent_id !== null) {
                 $parentId = (int) $agent->parent_agent_id;
                 if ($parentId === (int) $agent->id) {

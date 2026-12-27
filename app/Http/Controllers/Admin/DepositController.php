@@ -1270,6 +1270,15 @@ class DepositController extends Controller
                 'notes' => $validated['notes'] ?? $lockedDeposit->notes,
             ]);
 
+            // Saving a deposit that was returned for correction sends it back for approval.
+            if ($lockedDeposit->status === Deposit::STATUS_DRAFT) {
+                $lockedDeposit->update([
+                    'status' => Deposit::STATUS_PENDING_APPROVAL,
+                    'verified_by' => null,
+                    'verified_at' => null,
+                ]);
+            }
+
             // If collections exist and first collection is still due, update its due amount
             $firstDueColl = $lockedDeposit->collections()
                 ->where('installment_number', 1)
@@ -1308,7 +1317,9 @@ class DepositController extends Controller
 
             // Re-calculate commission if financial or attribution terms changed
             $newComms = collect();
-            if ($financialTermsChanged) {
+            // Replace existing commissions only; a rejected or never-calculated deposit must not gain new ones.
+            $hasLiveCommissions = $lockedDeposit->commissions()->where('status', '!=', Commission::STATUS_REJECTED)->exists();
+            if ($financialTermsChanged && $hasLiveCommissions) {
                 $newComms = app(CommissionService::class)->recalculateForDeposit(
                     $lockedDeposit,
                     'Deposit terms modified via Admin form',

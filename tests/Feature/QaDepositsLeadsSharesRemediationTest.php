@@ -650,4 +650,23 @@ class QaDepositsLeadsSharesRemediationTest extends TestCase
         $matches = glob(database_path('migrations/*_add_unique_installment_to_deposit_collections.php'));
         $this->assertNotEmpty($matches);
     }
+
+    public function test_a_deposit_returned_for_correction_goes_back_for_approval_once_saved(): void
+    {
+        $deposit = $this->createDeposit(Deposit::STATUS_DRAFT);
+
+        $this->actingAs($this->superAdmin)
+            ->put(route('admin.deposits.update', $deposit), [
+                'deposit_scheme_id' => $this->fdScheme->id,
+                'agent_id' => $this->agentA->id,
+                'amount' => 15000.00,
+                'tenure' => 1,
+                'tenure_unit' => 'YEARS',
+                'start_date' => now()->toDateString(),
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame(Deposit::STATUS_PENDING_APPROVAL, $deposit->fresh()->status);
+        $this->assertSame(0, $deposit->commissions()->whereIn('status', [Commission::STATUS_PENDING, Commission::STATUS_APPROVED])->count());
+    }
 }

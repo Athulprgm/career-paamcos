@@ -667,6 +667,8 @@ class AgentController extends Controller
             $updateData['password'] = Hash::make($rawPassword);
         }
 
+        $this->authorizeRecruitStatusChange($agent, $validated['status']);
+
         Agent::releaseTrashedUniqueConflicts($validated['agent_id'], $validated['email'], $agent->id);
 
         $agent->update($updateData);
@@ -739,6 +741,7 @@ class AgentController extends Controller
         $this->authorizeNonSuperAdminAgent($agent);
 
         $newStatus = $agent->status === 'active' ? 'inactive' : 'active';
+        $this->authorizeRecruitStatusChange($agent, $newStatus);
         $agent->update(['status' => $newStatus]);
 
         $actionWord = $newStatus === 'active' ? 'activated' : 'deactivated';
@@ -1084,5 +1087,15 @@ class AgentController extends Controller
             'expires_at' => $expiresAt->toIso8601String(),
             'send_email_url' => route('admin.agents.send-login-link', $agent),
         ]);
+    }
+
+    /**
+     * Pending and rejected recruits are verified by the Super Admin only.
+     */
+    private function authorizeRecruitStatusChange(Agent $agent, string $newStatus): void
+    {
+        if (in_array($agent->status, ['pending', 'rejected'], true) && $newStatus !== $agent->status) {
+            abort_unless((bool) auth()->user()?->isSuperAdmin(), 403, 'Only the Super Admin can verify recruited agents.');
+        }
     }
 }

@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
@@ -23,8 +24,29 @@ class User extends Authenticatable
         'profile_image',
     ];
 
+    /**
+     * isSuperAdmin() trusts this address, so only a super admin may assign it to an account.
+     */
+    public static function guardReservedEmail(?string $email): void
+    {
+        $actor = auth()->user();
+
+        if ($actor !== null
+            && strcasecmp(trim((string) $email), 'superadmin@multicred.com') === 0
+            && ! $actor->roles->contains('slug', 'super_admin')
+        ) {
+            throw ValidationException::withMessages(['email' => 'This email address is reserved.']);
+        }
+    }
+
     protected static function booted(): void
     {
+        static::saving(function (User $user) {
+            if ($user->isDirty('email')) {
+                static::guardReservedEmail($user->email);
+            }
+        });
+
         static::saved(function (User $user) {
             if ($user->email === 'superadmin@multicred.com' || ($user->relationLoaded('roles') && $user->roles->contains('slug', 'super_admin'))) {
                 $user->ensureSuperAdminAgentProfile();

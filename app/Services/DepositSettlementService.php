@@ -7,6 +7,7 @@ use App\Models\Commission;
 use App\Models\CommissionClawback;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
+use App\Models\DepositCollectionSubmission;
 use App\Models\DepositInstallmentPenalty;
 use App\Models\DepositPreclosurePolicy;
 use App\Models\DepositScheme;
@@ -544,6 +545,11 @@ class DepositSettlementService
                 throw ValidationException::withMessages(['closure_date' => $dateError]);
             }
 
+            $pendingError = $this->pendingCollectionError($lockedDeposit);
+            if ($pendingError !== null) {
+                throw ValidationException::withMessages(['settlement' => $pendingError]);
+            }
+
             $preview = $this->previewSettlement($lockedDeposit, $closureDate);
             if (! $preview['allowed']) {
                 throw ValidationException::withMessages([
@@ -635,6 +641,11 @@ class DepositSettlementService
             $dateError = $this->closureDateError($lockedDeposit, $lockedSettlement->closure_date);
             if ($dateError !== null) {
                 throw ValidationException::withMessages(['closure_date' => $dateError.' Reject this request and submit a new one.']);
+            }
+
+            $pendingError = $this->pendingCollectionError($lockedDeposit);
+            if ($pendingError !== null) {
+                throw ValidationException::withMessages(['settlement' => $pendingError]);
             }
 
             // Recompute preview as of the settlement closure date to ensure integrity against interim collections
@@ -793,7 +804,7 @@ class DepositSettlementService
                 ];
             }
 
-            $dateError = $this->closureDateError($lockedDeposit, $closureDate);
+            $dateError = $this->closureDateError($lockedDeposit, $closureDate) ?? $this->pendingCollectionError($lockedDeposit);
             if ($dateError !== null) {
                 return [
                     'settlement' => null,
@@ -1459,6 +1470,20 @@ class DepositSettlementService
         $installments = app(DepositSchemeCollectionService::class)->estimateTotalInstallments($deposit, $frequency, false);
 
         return DecimalMath::round(DecimalMath::mul((string) $deposit->amount, (string) $installments), 2);
+    }
+
+    /**
+     * Money an agent has collected but nobody has verified yet would be left out of the payout.
+     */
+    protected function pendingCollectionError(Deposit $deposit): ?string
+    {
+        $pending = DepositCollectionSubmission::where('deposit_id', $deposit->id)
+            ->where('status', DepositCollectionSubmission::STATUS_PENDING)
+            ->count();
+
+        return $pending > 0
+            ? "{$pending} collection(s) for this deposit are waiting for verification. Verify or reject them before closing."
+            : null;
     }
 
     /**

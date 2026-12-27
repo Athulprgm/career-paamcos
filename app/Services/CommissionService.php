@@ -2511,12 +2511,23 @@ class CommissionService
     }
 
     /**
+     * Installment commission goes to the same agent the deposit's commission was generated for,
+     * otherwise the lead generator and the deposit agent are both paid.
+     */
+    protected function installmentCommissionAgent(DepositCollection $collection): ?Agent
+    {
+        $deposit = $collection->deposit;
+
+        return ($deposit ? $this->resolveLeadGeneratingAgent($deposit) : null) ?? $collection->agent;
+    }
+
+    /**
      * Validate commission eligibility for a collection.
      */
     public function isEligibleForCommission(DepositCollection $collection): array
     {
         // 1. Agent must exist and be active
-        $agent = $collection->agent;
+        $agent = $this->installmentCommissionAgent($collection);
         if (! $agent || $agent->status !== 'active') {
             return ['eligible' => false, 'reason' => 'Agent is inactive or not assigned.', 'rule' => null];
         }
@@ -2634,10 +2645,11 @@ class CommissionService
         return DB::transaction(function () use ($collection, $deposit, $activeRule, $rule, $creator, $policyYear) {
             // Lock collection to prevent concurrent duplicate generation
             $lockedColl = DepositCollection::where('id', $collection->id)->lockForUpdate()->firstOrFail();
+            $directAgent = $this->installmentCommissionAgent($lockedColl);
 
             // Re-check duplicate inside transaction lock
             $existing = Commission::where('deposit_collection_id', $lockedColl->id)
-                ->where('agent_id', $lockedColl->agent_id)
+                ->where('agent_id', $directAgent?->id)
                 ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                 ->lockForUpdate()
                 ->first();
@@ -2652,7 +2664,7 @@ class CommissionService
             $collPeriod = Carbon::parse($lockedColl->due_date ?? $lockedColl->collection_date ?? now())->format('Y-m');
 
             $scheduledComm = Commission::where('deposit_id', $lockedColl->deposit_id)
-                ->where('agent_id', $lockedColl->agent_id)
+                ->where('agent_id', $directAgent?->id)
                 ->where('is_override', false)
                 ->whereNull('deposit_collection_id')
                 ->where('status', '!=', Commission::STATUS_REJECTED)
@@ -2676,7 +2688,7 @@ class CommissionService
 
             if ($installmentNo <= 1) {
                 $openingComm = Commission::where('deposit_id', $lockedColl->deposit_id)
-                    ->where('agent_id', $lockedColl->agent_id)
+                    ->where('agent_id', $directAgent?->id)
                     ->where('is_override', false)
                     ->whereNull('deposit_collection_id')
                     ->where('status', '!=', Commission::STATUS_REJECTED)
@@ -2703,7 +2715,7 @@ class CommissionService
                     $deposit->scheme,
                     $policyYear,
                     $deposit->getTenureInMonths(),
-                    $lockedColl->agent ? $this->directRateRank($deposit, $lockedColl->agent, $policyYear, $lockedColl->agent->rank) : null,
+                    $directAgent ? $this->directRateRank($deposit, $directAgent, $policyYear, $directAgent->rank) : null,
                     $lockedColl->collection_date?->toDateString()
                 )
                 : null;
@@ -2730,7 +2742,6 @@ class CommissionService
             $commissionNumber = Commission::generateCommissionNumber();
             $typeLabel = $commissionType === Commission::TYPE_SPOT ? 'Spot' : 'Regular';
             $collDate = $lockedColl->collection_date?->toDateString() ?? now()->toDateString();
-            $directAgent = $lockedColl->agent;
             $directRank = $directAgent ? $this->getEffectiveRankForAgent($directAgent, $collDate) : null;
             $directLevel = $this->getRankOrder($directRank);
             $effectivePeriod = now()->format('Y-m');
@@ -2739,8 +2750,8 @@ class CommissionService
             $commission = Commission::create([
                 'commission_number' => $commissionNumber,
                 'commission_id' => $commissionNumber,
-                'agent_id' => $lockedColl->agent_id,
-                'source_agent_id' => $lockedColl->agent_id,
+                'agent_id' => $directAgent?->id,
+                'source_agent_id' => $directAgent?->id,
                 'branch_id' => $lockedColl->branch_id,
                 'customer_id' => $lockedColl->customer_id,
                 'lead_id' => $deposit->lead_id,
@@ -3159,7 +3170,8 @@ class CommissionService
             }
 
             $deposit = $locked->deposit_id ? Deposit::whereKey($locked->deposit_id)->first() : null;
-            if ($deposit && ! in_array(strtoupper((string) $deposit->status), [Deposit::STATUS_APPROVED, Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED], true)) {
+            // CLOSED is allowed: premature closure already rejects unpaid rows, so what is left was earned.
+            if ($deposit && ! in_array(strtoupper((string) $deposit->status), [Deposit::STATUS_APPROVED, Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED, Deposit::STATUS_CLOSED], true)) {
                 throw ValidationException::withMessages([
                     'status' => "Invalid status transition: Cannot approve commission for a {$deposit->status} deposit.",
                 ]);

@@ -232,7 +232,7 @@
 
                                     @if(auth()->user()->isSuperAdmin() || auth()->user()->isAdmin())
                                         <form action="{{ route('admin.leads.destroy', $lead) }}" method="POST" class="d-inline"
-                                              onsubmit="return confirm('Permanently delete lead {{ $lead->name }}?')">
+                                              data-confirm="Permanently delete lead {{ $lead->name }}?">
                                             @csrf
                                             @method('DELETE')
                                             <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete Lead">

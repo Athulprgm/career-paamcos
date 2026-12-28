@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\Agent;
 use App\Models\AuditLog;
 use App\Models\Branch;
-use App\Models\CareerLevel;
 use App\Models\CollectionCustomerAssignment;
 use App\Models\Customer;
 use App\Models\Deposit;
@@ -25,14 +24,17 @@ use App\Services\PigmiReportService;
 use App\Services\SimplePdfGenerator;
 use App\Services\UpiPaymentValidationService;
 use Carbon\Carbon;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -964,19 +966,13 @@ class PigmiController extends Controller
         }
 
         $branches = Branch::active()->orderBy('name')->get();
-        $ranks = CareerLevel::orderBy('level', 'asc')->get();
-        $customers = Customer::with(['branch', 'pigmiAccount'])
+        $customers = Customer::with('pigmiAccount.assignedAgent')
             ->where('status', Customer::STATUS_ACTIVE)
             ->orderBy('name')
             ->get();
+        $nextAgentId = app(NumberingService::class)->previewNext('agent');
 
-        try {
-            $suggestedAgentId = app(NumberingService::class)->previewNext('agent');
-        } catch (\Throwable) {
-            $suggestedAgentId = 'PAG'.date('my').'2';
-        }
-
-        return view('admin.pigmi.create-agent', compact('branches', 'ranks', 'customers', 'suggestedAgentId'));
+        return view('admin.pigmi.create-agent', compact('branches', 'customers', 'nextAgentId'));
     }
 
     public function createCollectionAgentStore(Request $request): RedirectResponse
@@ -989,7 +985,7 @@ class PigmiController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'agent_id' => array_merge(['nullable', 'string', 'max:50'], Agent::uniqueCodeValidationRules()),
             'email' => ['required', 'email', 'max:255', Agent::uniqueEmailValidationRule(), Rule::unique('users', 'email')],
-            'phone' => ['required', 'string', 'max:20'],
+            'phone' => ['required', 'string', 'max:20', 'regex:/^\+?[0-9][0-9 \-]{6,18}$/', $this->phoneNotUsedByAnotherAgent()],
             'password' => ['nullable', 'string', 'min:6', 'max:64'],
             'branch_id' => ['nullable', 'integer', 'exists:branches,id'],
             'rank_id' => ['nullable', 'integer', 'exists:ranks,id'],
@@ -1004,10 +1000,12 @@ class PigmiController extends Controller
             'customer_ids.*' => ['integer', 'exists:customers,id'],
             'default_target_amount' => ['nullable', 'numeric', 'min:0', 'max:999999999'],
             'send_welcome_email' => ['nullable', 'boolean'],
+        ], [
+            'email.unique' => 'This email already has an account. For an existing agent, use “Activate Existing”.',
+            'phone.regex' => 'Enter a valid phone number (digits only, at least 7).',
         ]);
 
-        $limitsDisabled = $request->has('enable_limits') && ! $request->boolean('enable_limits');
-        $targetDisabled = $request->has('enable_target') && ! $request->boolean('enable_target');
+        $this->ensureCollectionLimitsAreConsistent($validated);
 
         $existingAccounts = ! empty($validated['customer_ids'])
             ? PigmiCustomerAccount::whereIn('customer_id', $validated['customer_ids'])->pluck('id', 'customer_id')
@@ -1016,18 +1014,13 @@ class PigmiController extends Controller
         $assignments = collect($validated['customer_ids'] ?? [])
             ->map(fn (int $customerId): array => [
                 'customer_id' => $customerId,
-                'target_amount' => ($existingAccounts->has($customerId) || $targetDisabled) ? null : ($validated['default_target_amount'] ?? null),
+                'target_amount' => $existingAccounts->has($customerId) ? null : ($validated['default_target_amount'] ?? null),
             ])
             ->all();
 
         $result = $this->pigmiService->createDedicatedCollectionAgent(
             agentData: $validated,
-            limits: [
-                'per_transaction_limit' => $limitsDisabled ? null : ($validated['per_transaction_limit'] ?? null),
-                'daily_collection_limit' => $limitsDisabled ? null : ($validated['daily_collection_limit'] ?? null),
-                'monthly_collection_limit' => $limitsDisabled ? null : ($validated['monthly_collection_limit'] ?? null),
-                'daily_transaction_limit' => $limitsDisabled ? null : ($validated['daily_transaction_limit'] ?? null),
-            ],
+            limits: Arr::only($validated, ['per_transaction_limit', 'daily_collection_limit', 'monthly_collection_limit', 'daily_transaction_limit']),
             customerAssignments: $assignments,
             sendWelcomeEmail: $request->boolean('send_welcome_email'),
             actor: $request->user()
@@ -1045,6 +1038,46 @@ class PigmiController extends Controller
                 'password' => $result['raw_password'],
                 'email_dispatched' => $result['email_dispatched'],
             ]);
+    }
+
+    private function phoneNotUsedByAnotherAgent(): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail): void {
+            $owner = Agent::where('phone', trim((string) $value))->first();
+
+            if ($owner) {
+                $fail("This phone number belongs to {$owner->name} ({$owner->agent_id}). For an existing agent, use “Activate Existing”.");
+            }
+        };
+    }
+
+    /**
+     * A smaller period can never usefully allow more than a larger one. Blank or zero means no limit.
+     *
+     * @param  array<string, mixed>  $limits
+     */
+    private function ensureCollectionLimitsAreConsistent(array $limits): void
+    {
+        $perTransaction = (float) ($limits['per_transaction_limit'] ?? 0);
+        $daily = (float) ($limits['daily_collection_limit'] ?? 0);
+        $monthly = (float) ($limits['monthly_collection_limit'] ?? 0);
+        $errors = [];
+
+        if ($daily > 0 && $perTransaction > $daily) {
+            $errors['per_transaction_limit'] = 'The per transaction limit cannot be more than the daily limit.';
+        }
+
+        if ($monthly > 0 && $daily > $monthly) {
+            $errors['daily_collection_limit'] = 'The daily limit cannot be more than the monthly limit.';
+        }
+
+        if ($monthly > 0 && $perTransaction > $monthly) {
+            $errors['per_transaction_limit'] = 'The per transaction limit cannot be more than the monthly limit.';
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     /**

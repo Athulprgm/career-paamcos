@@ -72,14 +72,21 @@
 @if(session('generated_pigmi_credentials'))
     @php $creds = session('generated_pigmi_credentials'); @endphp
     <div class="alert alert-success border shadow-sm mb-4">
-        <h6 class="fw-bold mb-1"><i class="bi bi-key-fill me-1"></i> New Pigmi Collection Agent Credentials Generated</h6>
+        <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
+            <h6 class="fw-bold mb-0"><i class="bi bi-key-fill me-1"></i> Login details for the new agent</h6>
+            <button type="button" class="btn btn-sm btn-outline-dark"
+                    data-copy="Agent ID: {{ $creds['agent_id'] }}&#10;Email: {{ $creds['email'] }}&#10;Password: {{ $creds['password'] }}"
+                    onclick="navigator.clipboard.writeText(this.dataset.copy).then(() => this.textContent = 'Copied')">
+                Copy login details
+            </button>
+        </div>
         <div class="small">
             <strong>Name:</strong> {{ $creds['name'] }} &bull;
             <strong>Agent ID:</strong> <span class="font-monospace">{{ $creds['agent_id'] }}</span> &bull;
             <strong>Login Email:</strong> <span class="font-monospace">{{ $creds['email'] }}</span> &bull;
             <strong>Password:</strong> <code class="fs-6 px-2 py-1 bg-white border rounded">{{ $creds['password'] }}</code>
             @if($creds['email_dispatched'])
-                <span class="badge bg-dark ms-2">Welcome Email Sent</span>
+                <span class="badge bg-dark ms-2">Welcome email on its way</span>
             @endif
         </div>
     </div>

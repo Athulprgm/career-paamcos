@@ -27,6 +27,7 @@ use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -95,15 +96,7 @@ class PigmiCollectionService
                 $this->syncAgentSchemePermissions($agent, $limits['scheme_ids'], $actor);
             }
 
-            foreach ($customerAssignments as $assignment) {
-                $customer = Customer::findOrFail((int) $assignment['customer_id']);
-                $this->enrollOrUpdateCustomerAccount($customer, [
-                    'assigned_agent_id' => $agent->id,
-                    'target_amount' => $assignment['target_amount'] ?? null,
-                    'daily_expected_amount' => $assignment['daily_expected_amount'] ?? null,
-                    'status' => PigmiCustomerAccount::STATUS_ACTIVE,
-                ], $actor);
-            }
+            $this->assignCustomersToAgent($agent, $customerAssignments, $actor);
 
             if (array_key_exists('scheme_ids', $limits) && is_array($limits['scheme_ids'])) {
                 $this->syncAgentSchemePermissions($agent, $limits['scheme_ids'], $actor);
@@ -225,15 +218,7 @@ class PigmiCollectionService
                 $this->syncAgentSchemePermissions($agent, $limits['scheme_ids'], $actor);
             }
 
-            foreach ($customerAssignments as $assignment) {
-                $customer = Customer::findOrFail((int) $assignment['customer_id']);
-                $this->enrollOrUpdateCustomerAccount($customer, [
-                    'assigned_agent_id' => $agent->id,
-                    'target_amount' => $assignment['target_amount'] ?? null,
-                    'daily_expected_amount' => $assignment['daily_expected_amount'] ?? null,
-                    'status' => PigmiCustomerAccount::STATUS_ACTIVE,
-                ], $actor);
-            }
+            $this->assignCustomersToAgent($agent, $customerAssignments, $actor);
 
             if (array_key_exists('scheme_ids', $limits) && is_array($limits['scheme_ids'])) {
                 $this->syncAgentSchemePermissions($agent, $limits['scheme_ids'], $actor);
@@ -299,6 +284,28 @@ class PigmiCollectionService
         $result['email_dispatched'] = $emailDispatched;
 
         return $result;
+    }
+
+    /**
+     * Assign customers to a collection agent. Only supplied values are sent, so moving a customer
+     * keeps their account status and daily expected amount; new accounts start active.
+     *
+     * @param  array<int, array<string, mixed>>  $assignments
+     */
+    protected function assignCustomersToAgent(Agent $agent, array $assignments, ?User $actor): void
+    {
+        foreach ($assignments as $assignment) {
+            $supplied = array_filter(
+                Arr::only($assignment, ['target_amount', 'daily_expected_amount']),
+                fn (mixed $value): bool => $value !== null && $value !== ''
+            );
+
+            $this->enrollOrUpdateCustomerAccount(
+                Customer::findOrFail((int) $assignment['customer_id']),
+                ['assigned_agent_id' => $agent->id] + $supplied,
+                $actor
+            );
+        }
     }
 
     /**

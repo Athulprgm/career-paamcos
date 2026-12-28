@@ -32,6 +32,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -811,39 +812,57 @@ class PigmiCollectionService
     }
 
     /**
-     * Persist optional KYC ID document metadata when supplied from agent forms.
+     * Persist optional KYC ID document metadata and photo when supplied from agent forms.
      *
      * @param  array<string, mixed>  $data
      */
     private function syncOptionalCustomerKyc(Customer $customer, array $data): void
     {
-        if (! array_key_exists('id_number', $data) && ! array_key_exists('id_type', $data)) {
+        $hasIdMeta = array_key_exists('id_number', $data) || array_key_exists('id_type', $data);
+        $idPhotoFile = $data['id_photo_file'] ?? null;
+        $hasIdPhoto = $idPhotoFile instanceof UploadedFile;
+
+        if (! $hasIdMeta && ! $hasIdPhoto) {
             return;
         }
 
         $idNumber = strtoupper(trim((string) ($data['id_number'] ?? '')));
         $idType = strtoupper(trim((string) ($data['id_type'] ?? '')));
 
-        if ($idNumber === '') {
+        $existingKyc = CustomerKyc::where('customer_id', $customer->id)->first();
+        $resolvedIdNumber = $idNumber !== '' ? $idNumber : ($existingKyc?->id_number ?? '');
+
+        if ($resolvedIdNumber === '' && ! $hasIdPhoto) {
             return;
         }
 
-        $existingKyc = CustomerKyc::where('customer_id', $customer->id)->first();
         $resolvedIdType = $idType !== '' ? $idType : ($existingKyc?->id_type ?: 'OTHER');
         $sanitizedExpiry = NomineeKycSanitizer::sanitizeIdExpiryDate(
             $resolvedIdType,
             $data['id_expiry_date'] ?? $existingKyc?->getRawOriginal('id_expiry_date')
         );
 
+        $kycPayload = [
+            'id_type' => $resolvedIdType,
+            'id_number' => $resolvedIdNumber,
+            'id_expiry_date' => $sanitizedExpiry?->toDateString(),
+            'status' => $existingKyc?->status ?: CustomerKyc::STATUS_PENDING,
+            'submitted_at' => $existingKyc?->submitted_at ?: now(),
+        ];
+
+        if ($hasIdPhoto) {
+            $storedPath = Storage::disk('public')->putFile('customer_kyc', $idPhotoFile);
+            if ($storedPath) {
+                if (! empty($existingKyc?->id_document_path) && Storage::disk('public')->exists($existingKyc->id_document_path)) {
+                    Storage::disk('public')->delete($existingKyc->id_document_path);
+                }
+                $kycPayload['id_document_path'] = $storedPath;
+            }
+        }
+
         CustomerKyc::updateOrCreate(
             ['customer_id' => $customer->id],
-            [
-                'id_type' => $resolvedIdType,
-                'id_number' => $idNumber,
-                'id_expiry_date' => $sanitizedExpiry?->toDateString(),
-                'status' => $existingKyc?->status ?: CustomerKyc::STATUS_PENDING,
-                'submitted_at' => $existingKyc?->submitted_at ?: now(),
-            ]
+            $kycPayload
         );
     }
 

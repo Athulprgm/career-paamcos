@@ -313,12 +313,18 @@ class PigmiController extends BaseAgentApiController
             'tenure_years' => ['nullable', 'integer', 'in:1,2,3'],
             'deposit_scheme_id' => ['nullable', 'integer', 'exists:deposit_schemes,id'],
             'start_date' => ['nullable', 'date'],
+            'dob' => ['nullable', 'string', 'max:30'],
             'date_of_birth' => ['nullable', 'string', 'max:30'],
             'id_type' => ['nullable', 'string', 'max:50'],
             'id_number' => ['nullable', 'string', 'max:100'],
             'id_expiry_date' => ['nullable', 'string', 'max:30'],
+            'id_photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
+
+        if ($request->hasFile('id_photo')) {
+            $validated['id_photo_file'] = $request->file('id_photo');
+        }
 
         $account = $this->pigmiService->createCustomerByAgent($agent, $validated, $request->user());
         $autoAssigned = (int) $account->assigned_agent_id === (int) $agent->id;
@@ -359,8 +365,18 @@ class PigmiController extends BaseAgentApiController
             'target_amount' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:999999999'],
             'interest_rate' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
             'status' => ['sometimes', 'string', 'in:ACTIVE,INACTIVE,COMPLETED'],
+            'dob' => ['nullable', 'string', 'max:30'],
+            'date_of_birth' => ['nullable', 'string', 'max:30'],
+            'id_type' => ['nullable', 'string', 'max:50'],
+            'id_number' => ['nullable', 'string', 'max:100'],
+            'id_expiry_date' => ['nullable', 'string', 'max:30'],
+            'id_photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
+
+        if ($request->hasFile('id_photo')) {
+            $validated['id_photo_file'] = $request->file('id_photo');
+        }
 
         $updated = $this->pigmiService->updateCustomerByAgent($agent, $account, $validated, $request->user());
 
@@ -792,6 +808,12 @@ class PigmiController extends BaseAgentApiController
             'name' => (string) ($acc->customer?->name ?? ''),
             'mobile' => (string) ($acc->customer?->mobile ?? ''),
             'email' => $acc->customer?->email,
+            'dob' => $acc->customer?->date_of_birth?->toDateString(),
+            'id_type' => $acc->customer?->kyc?->id_type,
+            'id_number' => $acc->customer?->kyc?->id_number,
+            'id_photo_url' => $acc->customer?->kyc?->id_document_path
+                ? asset('storage/'.ltrim((string) $acc->customer->kyc->id_document_path, '/'))
+                : null,
             'address' => $acc->customer?->address,
             'pin_code' => $acc->customer?->pin_code,
             'target_amount' => (float) $acc->target_amount,

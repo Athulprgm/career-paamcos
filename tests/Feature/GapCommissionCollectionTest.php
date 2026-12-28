@@ -342,6 +342,63 @@ class GapCommissionCollectionTest extends TestCase
     }
 
     /**
+     * Only Rank 5 and the Super Admin exist: every vacant rank below and above goes to the Super Admin.
+     */
+    public function test_only_one_middle_rank_agent_sends_every_vacant_rank_to_super_admin(): void
+    {
+        $r5 = $this->createAgent(5, $this->ddAgent);
+        $deposit = $this->createDepositForAgent($r5, 100000.00);
+
+        $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
+
+        $this->assertCount(2, $commissions);
+        $this->assertEquals(700.00, (float) $commissions->where('agent_id', $r5->id)->sum('commission_amount'));
+
+        $ddRow = $commissions->where('agent_id', $this->ddAgent->id)->sole();
+        $this->assertSame('Ranks 1–4, 6–11', $ddRow->getMissingRanksSummary());
+        $this->assertSame(9300.00, (float) $ddRow->commission_amount);
+        $summary = $ddRow->getGapComponentSummary();
+        $this->assertSame(100.00, $summary['own_amount']);
+        $this->assertSame(9200.00, $summary['gap_amount']);
+
+        $allocations = CommissionRankAllocation::where('deposit_id', $deposit->id)->active()->get();
+        $this->assertSame(range(1, 12), $allocations->pluck('original_rank_level')->sort()->values()->all());
+        $this->assertEquals(10000.00, (float) $allocations->sum('allocated_amount'));
+
+        $again = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
+        $this->assertEquals(10000.00, (float) $again->sum('commission_amount'));
+        $this->assertSame(2, Commission::where('deposit_id', $deposit->id)->count());
+    }
+
+    /**
+     * A lead splits the same full pool, and a Super Admin's own business keeps all of it.
+     */
+    public function test_leads_and_super_admin_business_also_distribute_the_full_pool(): void
+    {
+        $r5 = $this->createAgent(5, $this->ddAgent);
+        $lead = Lead::create([
+            'name' => 'Gap Lead',
+            'mobile' => '95'.rand(10000000, 99999999),
+            'branch_id' => $this->branch->id,
+            'agent_id' => $r5->id,
+            'interested_scheme_id' => $this->scheme->id,
+            'expected_amount' => 100000,
+            'status' => Lead::STATUS_CONVERTED,
+            'converted_at' => now(),
+            'created_by' => $this->superAdmin->id,
+        ]);
+
+        $leadCommissions = $this->commissionService->calculateAndCreateForLead($lead, $this->superAdmin);
+        $this->assertEquals(10000.00, (float) $leadCommissions->sum('commission_amount'));
+        $this->assertEquals(9300.00, (float) $leadCommissions->where('agent_id', $this->ddAgent->id)->sum('commission_amount'));
+
+        $deposit = $this->createDepositForAgent($this->ddAgent, 100000.00);
+        $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
+        $this->assertEquals(10000.00, (float) $commissions->sum('commission_amount'));
+        $this->assertEquals([$this->ddAgent->id], $commissions->pluck('agent_id')->unique()->values()->all());
+    }
+
+    /**
      * Super Admin fallback works even when the upline chain terminates with parent_agent_id = null.
      */
     public function test_super_admin_fallback_when_upline_chain_is_disconnected(): void

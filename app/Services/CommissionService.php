@@ -1715,10 +1715,15 @@ class CommissionService
             && ($deposit->scheme?->getPaymentFrequency() === PaymentFrequency::Monthly);
         $allowMultiplePerYear = $allowMultiplePerYear || $isMonthlyDepositSchedule;
 
+        // The Super Admin has one combined own + gap row per slot, so an already generated own-only row counts too
+        $sameKind = fn ($q) => $isGap && $ownAllocation
+            ? $q->where('is_override', true)
+            : $q->where('is_gap', $isGap);
+
         $existingQuery = Commission::where('deposit_id', $deposit->id)
             ->where('agent_id', $agent->id)
             ->where('commission_type', $commissionType)
-            ->where('is_gap', $isGap)
+            ->where($sameKind)
             ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
             ->where(function ($q) use ($year) {
                 $q->where('payout_year', $year);
@@ -1766,6 +1771,7 @@ class CommissionService
         }
 
         if ($rateRank && $rateRank->id !== $effectiveRank?->id) {
+            $originalRank ??= $rateRank;
             $allocationReason ??= "Own joining deposit of {$agent->name}: Year 1 paid at the {$rateRank->name} rate.";
         }
 
@@ -1783,12 +1789,12 @@ class CommissionService
             $creator, $isOverride, $sourceAgent, $commissionType, $rate,
             $effectivePeriod, $customAmount, $allowMultiplePerYear, $customNotes,
             $customRemarks, $isGap, $missingRanks, $originalRank, $allocationReason,
-            $ownAllocation, $transactionDate, $allocationSlot
+            $ownAllocation, $transactionDate, $allocationSlot, $sameKind
         ) {
             $lockedQuery = Commission::where('deposit_id', $deposit->id)
                 ->where('agent_id', $agent->id)
                 ->where('commission_type', $commissionType)
-                ->where('is_gap', $isGap)
+                ->where($sameKind)
                 ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                 ->where(function ($q) use ($year) {
                     $q->where('payout_year', $year);
@@ -2001,7 +2007,7 @@ class CommissionService
             $retryQuery = Commission::where('deposit_id', $deposit->id)
                 ->where('agent_id', $agent->id)
                 ->where('commission_type', $commissionType)
-                ->where('is_gap', $isGap)
+                ->where($sameKind)
                 ->where(fn ($q) => $this->applyActiveOrManuallyRejectedConstraint($q))
                 ->where(function ($q) use ($year) {
                     $q->where('payout_year', $year);
@@ -2032,6 +2038,7 @@ class CommissionService
      * - Same-rank or lower-rank upline members receive no override.
      * - Missing/inactive/ineligible intermediate ranks pass upward to the next available eligible higher-ranking member.
      * - Remaining unallocated upper-rank commissions fall back to the Super Admin (Rank 12).
+     * - Shares of ranks below the originating member go to the Super Admin.
      * - Every eligible rank commission is allocated exactly once within the transaction slot.
      * - Total distributed commission never exceeds the configured commission pool.
      *
@@ -2286,6 +2293,7 @@ class CommissionService
                     $calculatedAmount = (float) $calculatedAmountStr;
                     $commNum = Commission::generateCommissionNumber();
                     $typeLabel = $targetType === Commission::TYPE_SPOT ? 'Spot' : 'Regular';
+                    $paidRank = $this->directRateRank($deposit, $agent, $policyYear, $effectiveRank);
                     $reason = "Direct {$typeLabel} installment commission (Year {$policyYear}, installment #{$installmentNumber}) for {$agent->name} (Rank {$effectiveLevel}".($effectiveRank ? " {$effectiveRank->name}" : '').').';
 
                     $comm = Commission::create([
@@ -2340,7 +2348,7 @@ class CommissionService
                         allocatedAmount: $calculatedAmountStr,
                         isGap: false,
                         missingRanks: null,
-                        originalRank: $effectiveRank,
+                        originalRank: $paidRank,
                         allocationReason: $reason
                     );
 
@@ -2809,7 +2817,7 @@ class CommissionService
                     allocatedAmount: $calculatedAmountStr,
                     isGap: false,
                     missingRanks: null,
-                    originalRank: $directRank,
+                    originalRank: $this->directRateRank($deposit, $directAgent, $policyYear, $directRank),
                     allocationReason: $collReason
                 );
             }
@@ -3942,7 +3950,7 @@ class CommissionService
             );
             $rankRates[$lvl] = $rateInfo;
 
-            if ($rateInfo['eligible'] && $lvl >= max(1, $originatingLevel)) {
+            if ($rateInfo['eligible']) {
                 $eligibleRanksCount++;
                 if (! $rateInfo['is_fixed']) {
                     $poolRateSum = bcadd($poolRateSum, $rateInfo['rate'], 3);
@@ -3950,15 +3958,15 @@ class CommissionService
             }
         }
 
-        // Compute strict commission pool cap across eligible ranks from originating rank upward
+        // Compute strict commission pool cap across every eligible rank
         $poolCap = $this->decimalMulPercent($baseAmountNorm, $poolRateSum);
         foreach ($rankRates as $lvl => $info) {
-            if ($info['eligible'] && $info['is_fixed'] && $lvl >= max(1, $originatingLevel)) {
+            if ($info['eligible'] && $info['is_fixed']) {
                 $poolCap = $this->decimalAdd($poolCap, $info['fixed_amount'], 2);
             }
         }
 
-        // No eligible upline/direct rates configured at all
+        // No eligible rank rates configured at all
         if ($eligibleRanksCount === 0) {
             return ['pool_cap' => '0.00', 'total_allocated' => '0.00', 'eligible_ranks_count' => 0, 'bundles' => []];
         }
@@ -3979,29 +3987,30 @@ class CommissionService
             return $capped;
         };
 
-        // Step 1: Originating member's rank commission
-        if ($originatingLevel >= 1 && isset($rankRates[$originatingLevel]) && $rankRates[$originatingLevel]['eligible']) {
-            $origInfo = $rankRates[$originatingLevel];
-            $origRawAmount = $origInfo['is_fixed']
-                ? $origInfo['fixed_amount']
-                : $this->decimalMulPercent($baseAmountNorm, $origInfo['rate']);
-            $origAmount = $capAmount($origRawAmount);
-            $allocatedLevels[$originatingLevel] = true;
+        // Step 1: Originating member's rank commission. An agent's own joining deposit is paid at the
+        // Facilitator rate in Year 1, so it uses up that rank's share instead of the agent's own.
+        $paidRank = $deposit ? $this->directRateRank($deposit, $originatingAgent, $year, $originatingRank) : $originatingRank;
+        $paidLevel = $this->getRankOrder($paidRank);
+        if ($paidLevel >= 1 && isset($rankRates[$paidLevel]) && $rankRates[$paidLevel]['eligible']) {
+            $paidInfo = $rankRates[$paidLevel];
+            $paidAmount = $capAmount($paidInfo['is_fixed']
+                ? $paidInfo['fixed_amount']
+                : $this->decimalMulPercent($baseAmountNorm, $paidInfo['rate']));
+            $allocatedLevels[$paidLevel] = true;
 
-            if ($includeDirectBundle && bccomp($origAmount, '0.00', 2) > 0) {
-                $origRankObj = $ranksByLevel[$originatingLevel] ?? $originatingRank;
+            if ($includeDirectBundle && bccomp($paidAmount, '0.00', 2) > 0) {
                 $bundles[] = [
                     'recipient_agent' => $originatingAgent,
-                    'recipient_rank' => $origRankObj,
+                    'recipient_rank' => $originatingRank,
                     'is_override' => false,
                     'is_gap' => false,
-                    'original_rank' => $origRankObj,
-                    'missing_ranks' => $null ?? null,
+                    'original_rank' => $paidRank,
+                    'missing_ranks' => null,
                     'own_allocation' => null,
-                    'rule_id' => $origInfo['rule_id'],
-                    'rate' => $origInfo['rate'],
-                    'amount' => $origAmount,
-                    'allocation_reason' => "Direct commission for originating member {$originatingAgent->name} (Rank {$originatingLevel} {$origRankObj?->name}).",
+                    'rule_id' => $paidInfo['rule_id'],
+                    'rate' => $paidInfo['rate'],
+                    'amount' => $paidAmount,
+                    'allocation_reason' => "Direct commission for originating member {$originatingAgent->name} (Rank {$originatingLevel} {$originatingRank?->name}).",
                 ];
             }
         }
@@ -4060,6 +4069,40 @@ class CommissionService
             $highestLevelSoFar = $ancestorLevel;
         }
 
+        // Shares of ranks below the originating member have nobody in the upline to collect them,
+        // so they belong to the Super Admin.
+        $belowItems = [];
+        if ($ddActive) {
+            for ($rLevel = 1; $rLevel <= $originatingLevel; $rLevel++) {
+                if (isset($allocatedLevels[$rLevel]) || ! isset($rankRates[$rLevel]) || ! $rankRates[$rLevel]['eligible']) {
+                    continue;
+                }
+
+                $info = $rankRates[$rLevel];
+                $rRank = $ranksByLevel[$rLevel];
+                $rAmount = $capAmount($info['is_fixed']
+                    ? $info['fixed_amount']
+                    : $this->decimalMulPercent($baseAmountNorm, $info['rate']));
+                $allocatedLevels[$rLevel] = true;
+
+                if (bccomp($rAmount, '0.00', 2) <= 0) {
+                    continue;
+                }
+
+                $belowItems[] = [
+                    'rank_id' => $rRank->id,
+                    'rank_level' => $rLevel,
+                    'rank_name' => $rRank->name,
+                    'rank_code' => $rRank->code,
+                    'rule_id' => $info['rule_id'],
+                    'calculation_basis' => $info['calculation_basis'],
+                    'rate' => $info['rate'],
+                    'amount' => $rAmount,
+                    'reason' => "Rank {$rLevel} ({$rRank->name}) share is not used by originating member {$originatingAgent->name} and is assigned to Super Admin {$ddAgent->name}.",
+                ];
+            }
+        }
+
         // Step 3: Allocate vacant (gap) ranks to the next eligible higher-ranking member,
         // and occupied ranks to their respective eligible holders.
         $cursor = $originatingLevel + 1;
@@ -4110,6 +4153,15 @@ class CommissionService
                     'amount' => $rAmount,
                     'reason' => "Vacant Rank {$rLevel} ({$rRank->name}) collected by {$recipient->name} (Rank {$recipientLevel} {$recipientRank->name}).",
                 ];
+            }
+
+            if ($belowItems !== [] && (int) $recipient->id === $ddId) {
+                foreach ($belowItems as $item) {
+                    $gapRateSum = bcadd($gapRateSum, $item['rate'], 3);
+                    $gapAmountSum = $this->decimalAdd($gapAmountSum, $item['amount'], 2);
+                }
+                $gapItems = array_merge($belowItems, $gapItems);
+                $belowItems = [];
             }
 
             // Resolve recipient's own occupied-rank commission (if eligible & unallocated)
@@ -4244,6 +4296,13 @@ class CommissionService
                 ];
             }
 
+            foreach ($belowItems as $item) {
+                $remainingGapRate = bcadd($remainingGapRate, $item['rate'], 3);
+                $remainingGapAmount = $this->decimalAdd($remainingGapAmount, $item['amount'], 2);
+            }
+            $remainingGapItems = array_merge($belowItems, $remainingGapItems);
+            $belowItems = [];
+
             $ddOwnAllocation = null;
             $ddOwnRankObj = $ranksByLevel[$effectiveDdLevel] ?? $ddRankObj;
             if (! isset($allocatedLevels[$effectiveDdLevel]) && isset($rankRates[$effectiveDdLevel]) && $rankRates[$effectiveDdLevel]['eligible']) {
@@ -4317,6 +4376,29 @@ class CommissionService
                     'allocation_reason' => $ddOwnAllocation['reason'],
                 ];
             }
+        }
+
+        if ($belowItems !== []) {
+            $missingLabel = $this->formatRankRangesLabel(array_column($belowItems, 'rank_level'));
+            $belowRate = '0.000';
+            $belowAmount = '0.00';
+            foreach ($belowItems as $item) {
+                $belowRate = bcadd($belowRate, $item['rate'], 3);
+                $belowAmount = $this->decimalAdd($belowAmount, $item['amount'], 2);
+            }
+            $bundles[] = [
+                'recipient_agent' => $ddAgent,
+                'recipient_rank' => $ddRank,
+                'is_override' => true,
+                'is_gap' => true,
+                'original_rank' => count($belowItems) === 1 ? $ranksByLevel[(int) $belowItems[0]['rank_level']] : null,
+                'missing_ranks' => $belowItems,
+                'own_allocation' => null,
+                'rule_id' => $belowItems[0]['rule_id'] ?? null,
+                'rate' => $belowRate,
+                'amount' => $belowAmount,
+                'allocation_reason' => "Super Admin gap commission for vacant {$missingLabel} from originating member {$originatingAgent->name}.",
+            ];
         }
 
         return [

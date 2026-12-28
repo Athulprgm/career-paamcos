@@ -7,6 +7,7 @@ use App\Models\Agent;
 use App\Models\AgentRank;
 use App\Models\Branch;
 use App\Models\Commission;
+use App\Models\CommissionRankAllocation;
 use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
@@ -97,7 +98,13 @@ class AgentOwnDepositTest extends TestCase
             'manual_customer_name' => 'Walk-in Customer',
             'manual_customer_mobile' => '9111111111',
         ]);
-        $this->assertSame($this->overrideRows($customers), $this->overrideRows($deposit));
+        // Both distribute the same pool: the Super Admin receives whichever rank share the holder did not use
+        $this->assertSame($expectedUpline, $this->commissionByYear($customers, $this->upline));
+        $this->assertSame($this->totalByYear($customers), $this->totalByYear($deposit));
+        $this->assertCount(
+            CommissionRankAllocation::where('deposit_id', $deposit->id)->active()->count(),
+            CommissionRankAllocation::where('deposit_id', $deposit->id)->active()->get()->unique('active_unique_key')
+        );
     }
 
     public function test_account_holder_is_taken_from_the_agent_and_submitted_customer_details_are_ignored(): void
@@ -371,17 +378,6 @@ class AgentOwnDepositTest extends TestCase
      *
      * @return array<int, string>
      */
-    private function overrideRows(Deposit $deposit): array
-    {
-        return Commission::where('deposit_id', $deposit->id)
-            ->where('agent_id', '!=', $this->agent->id)
-            ->get()
-            ->map(fn (Commission $row): string => "{$row->agent_id}|{$row->payout_year}|{$row->period}|{$row->commission_type}|{$row->rate}|{$row->commission_amount}")
-            ->sort()
-            ->values()
-            ->all();
-    }
-
     /**
      * @return array<int, float>
      */
@@ -389,6 +385,19 @@ class AgentOwnDepositTest extends TestCase
     {
         return Commission::where('deposit_id', $deposit->id)
             ->where('agent_id', $agent->id)
+            ->get()
+            ->groupBy(fn (Commission $commission): int => (int) $commission->payout_year)
+            ->sortKeys()
+            ->map(fn ($rows): float => round((float) $rows->sum('commission_amount'), 2))
+            ->all();
+    }
+
+    /**
+     * @return array<int, float>
+     */
+    private function totalByYear(Deposit $deposit): array
+    {
+        return Commission::where('deposit_id', $deposit->id)
             ->get()
             ->groupBy(fn (Commission $commission): int => (int) $commission->payout_year)
             ->sortKeys()

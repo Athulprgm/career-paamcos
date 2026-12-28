@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Agent;
 use App\Models\Branch;
 use App\Models\Commission;
+use App\Models\CommissionClawback;
 use App\Models\DepositCollection;
 use App\Models\DepositScheme;
 use App\Models\MailDeliveryLog;
@@ -854,12 +855,22 @@ class CommissionController extends Controller
                 ->with('error', "Only commissions in PAYABLE status can be paid. Current status: {$commission->status}.");
         }
 
+        if ($dueFrom = $commission->dueFrom()) {
+            return redirect()->route('admin.commissions.show', $commission)
+                ->with('error', "This commission is not due until {$dueFrom->format('d M Y')}.");
+        }
+
         $commission->load([
             'agent' => fn ($q) => $q->withTrashed(),
             'branch',
         ]);
 
-        return view('admin.commissions.pay', compact('commission'));
+        $outstanding = CommissionClawback::outstandingTotalForAgent((int) $commission->agent_id);
+        $gross = number_format($commission->calculated_amount, 2, '.', '');
+        $clawbackDeduction = bccomp($outstanding, $gross, 2) > 0 ? $gross : $outstanding;
+        $netPayable = bcsub($gross, $clawbackDeduction, 2);
+
+        return view('admin.commissions.pay', compact('commission', 'outstanding', 'clawbackDeduction', 'netPayable'));
     }
 
     /**
@@ -879,13 +890,18 @@ class CommissionController extends Controller
             'payment_method' => ['required', 'string', 'max:50'],
             'reference_number' => ['nullable', 'string', 'max:100'],
             'notes' => ['nullable', 'string', 'max:1000'],
+            'expected_clawback_deduction' => ['nullable', 'numeric', 'min:0'],
         ]);
 
         try {
-            $this->commissionService->pay($commission, $validated, auth()->user());
+            $paid = $this->commissionService->pay($commission, $validated, auth()->user());
+
+            $deductionNote = (float) $paid->clawback_deducted_amount > 0
+                ? ' ₹'.number_format((float) $paid->clawback_deducted_amount, 2).' was withheld to recover earlier clawbacks.'
+                : '';
 
             return redirect()->route('admin.commissions.show', $commission)
-                ->with('success', 'Payment of ₹'.number_format($commission->calculated_amount, 2)." recorded successfully for commission [{$commission->commission_number}].");
+                ->with('success', 'Payment of ₹'.number_format($paid->net_payable_amount, 2)." recorded successfully for commission [{$paid->commission_number}].{$deductionNote}");
         } catch (ValidationException $e) {
             return redirect()->back()->with('error', $e->getMessage());
         }

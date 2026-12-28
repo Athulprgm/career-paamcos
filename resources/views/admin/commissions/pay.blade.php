@@ -45,13 +45,25 @@
                     </div>
                     <div class="col-sm-4 text-sm-end">
                         <span class="text-muted small d-block">Payout Amount:</span>
-                        <h3 class="mb-0 text-success fw-bold">₹{{ number_format($commission->calculated_amount, 2) }}</h3>
+                        <h3 class="mb-0 text-success fw-bold">₹{{ number_format((float) $netPayable, 2) }}</h3>
+                        @if((float) $clawbackDeduction > 0)
+                            <div class="small text-muted">Commission ₹{{ number_format($commission->calculated_amount, 2) }}</div>
+                            <div class="small text-danger">Clawback recovery − ₹{{ number_format((float) $clawbackDeduction, 2) }}</div>
+                        @endif
                     </div>
                 </div>
+
+                @if((float) $clawbackDeduction > 0)
+                    <div class="alert alert-warning small">
+                        This agent owes ₹{{ number_format((float) $outstanding, 2) }} in commission clawbacks.
+                        Transfer only the net amount of <strong>₹{{ number_format((float) $netPayable, 2) }}</strong>.
+                    </div>
+                @endif
 
                 <!-- Payment Form -->
                 <form action="{{ route('admin.commissions.process-payment', $commission) }}" method="POST">
                     @csrf
+                    <input type="hidden" name="expected_clawback_deduction" value="{{ $clawbackDeduction }}">
 
                     <div class="row g-3">
                         <div class="col-md-6">
@@ -101,7 +113,7 @@
                             Cancel
                         </a>
                         <button type="submit" class="btn btn-success px-4"
-                                data-confirm="Confirm disbursement of ₹{{ number_format($commission->calculated_amount, 2) }} to {{ $commission->agent?->name ?? 'Deleted Agent' }}? This action cannot be reversed."
+                                data-confirm="Confirm disbursement of ₹{{ number_format((float) $netPayable, 2) }} to {{ $commission->agent?->name ?? 'Deleted Agent' }}? This action cannot be reversed."
                                 data-confirm-title="Confirm Commission Disbursement"
                                 data-confirm-type="success"
                                 data-confirm-btn="Disburse Payout">

@@ -61,7 +61,15 @@
         @endif
 
         @if(auth()->check() && (auth()->user()->isAdmin() || (!auth()->user()->isAgent() && auth()->user()->hasPermission('approve-commissions'))))
+            @php
+                $dueFrom = ($commission->canBeApproved() || $commission->canBeMarkedPayable() || $commission->canBePaid()) ? $commission->dueFrom() : null;
+            @endphp
+            @if($dueFrom)
+                <span class="badge bg-secondary align-self-center">Due from {{ $dueFrom->format('d M Y') }}</span>
+            @endif
+
             @if($commission->canBeApproved())
+                @if(! $dueFrom)
                 <form action="{{ route('admin.commissions.approve', $commission) }}" method="POST" class="d-inline"
                       data-confirm="Approve this commission for ₹{{ number_format($commission->calculated_amount, 2) }}?"
                       data-confirm-title="Approve Commission"
@@ -72,12 +80,13 @@
                         <i class="bi bi-check-lg me-1"></i> Approve
                     </button>
                 </form>
+                @endif
                 <button type="button" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#rejectModal">
                     <i class="bi bi-x-lg me-1"></i> Reject
                 </button>
             @endif
 
-            @if($commission->canBeMarkedPayable())
+            @if($commission->canBeMarkedPayable() && ! $dueFrom)
                 <form action="{{ route('admin.commissions.mark-payable', $commission) }}" method="POST" class="d-inline"
                       data-confirm="Mark this commission as PAYABLE?"
                       data-confirm-title="Mark Commission as Payable"
@@ -90,7 +99,7 @@
                 </form>
             @endif
 
-            @if($commission->canBePaid())
+            @if($commission->canBePaid() && ! $dueFrom)
                 <a href="{{ route('admin.commissions.pay', $commission) }}" class="btn btn-success btn-sm">
                     <i class="bi bi-credit-card me-1"></i> Process Payout
                 </a>
@@ -638,8 +647,14 @@
                 </div>
                 <div class="d-flex justify-content-between py-1 border-bottom small">
                     <span class="text-muted">Amount Paid:</span>
-                    <span class="fw-bold text-success fs-6">₹{{ number_format($commission->calculated_amount, 2) }}</span>
+                    <span class="fw-bold text-success fs-6">₹{{ number_format($commission->net_payable_amount, 2) }}</span>
                 </div>
+                @if((float) $commission->clawback_deducted_amount > 0)
+                <div class="d-flex justify-content-between py-1 border-bottom small">
+                    <span class="text-muted">Clawback Recovered:</span>
+                    <span class="fw-semibold text-danger">₹{{ number_format((float) $commission->clawback_deducted_amount, 2) }}</span>
+                </div>
+                @endif
                 <div class="d-flex justify-content-between py-1 border-bottom small">
                     <span class="text-muted">Payment Method:</span>
                     <span class="fw-semibold">{{ $commission->payment_method ?? 'BANK_TRANSFER' }}</span>

@@ -174,7 +174,8 @@ class CommissionAndDepositActionButtonsTest extends TestCase
             'deposit_type' => 'fixed',
             'amount' => 50000,
             'interest_rate' => 7.5,
-            'start_date' => now()->toDateString(),
+            // Old enough that the year 2 and 3 commissions below are already due.
+            'start_date' => now()->subYears(2)->toDateString(),
             'tenure' => 24,
             'tenure_unit' => 'MONTHS',
             'collection_frequency' => 'MONTHLY',

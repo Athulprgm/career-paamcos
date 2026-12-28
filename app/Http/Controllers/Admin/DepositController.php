@@ -1893,7 +1893,7 @@ class DepositController extends Controller
                 return 'Invalid transition: Only ACTIVE deposits can be matured.';
             }
 
-            if ($lockedDeposit->maturity_date && Carbon::parse($lockedDeposit->maturity_date)->isFuture() && ! request()->boolean('force_early_maturity')) {
+            if ($lockedDeposit->maturity_date && Carbon::parse($lockedDeposit->maturity_date)->isFuture()) {
                 return "Deposit '{$lockedDeposit->deposit_number}' has not reached its maturity date ({$lockedDeposit->maturity_date->format('Y-m-d')}) yet. Use Close (premature closure) instead.";
             }
 

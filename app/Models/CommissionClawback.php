@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -47,6 +48,22 @@ class CommissionClawback extends Model
             'recovered_amount' => 'decimal:2',
             'resolved_at' => 'datetime',
         ];
+    }
+
+    public function scopeOutstandingForAgent(Builder $query, int $agentId): Builder
+    {
+        return $query->where('agent_id', $agentId)
+            ->whereIn('status', [self::STATUS_PENDING_RECOVERY, self::STATUS_PARTIALLY_RECOVERED])
+            ->orderBy('id');
+    }
+
+    /**
+     * Amount still to be recovered from the agent's future commission payouts.
+     */
+    public static function outstandingTotalForAgent(int $agentId): string
+    {
+        return static::outstandingForAgent($agentId)->get()
+            ->reduce(fn (string $total, self $clawback): string => bcadd($total, $clawback->remaining_amount, 2), '0.00');
     }
 
     public function commission(): BelongsTo

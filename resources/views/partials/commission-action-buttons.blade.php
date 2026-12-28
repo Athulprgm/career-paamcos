@@ -125,7 +125,14 @@
     @endif
 
     @if($canManageCommission)
-        @if($commission->canBeApproved())
+        @php
+            $dueFrom = ($commission->canBeApproved() || $commission->canBeMarkedPayable() || $commission->canBePaid()) ? $commission->dueFrom() : null;
+        @endphp
+        @if($dueFrom)
+            <span class="badge bg-light text-muted border" title="Cannot be approved or paid before this date">Due {{ $dueFrom->format('d M Y') }}</span>
+        @endif
+
+        @if($commission->canBeApproved() && ! $dueFrom)
             <form action="{{ route('admin.commissions.approve', $commission) }}"
                   method="POST"
                   class="d-inline m-0"
@@ -159,7 +166,7 @@
             </button>
         @endif
 
-        @if($commission->canBeMarkedPayable())
+        @if($commission->canBeMarkedPayable() && ! $dueFrom)
             <form action="{{ route('admin.commissions.mark-payable', $commission) }}"
                   method="POST"
                   class="d-inline m-0"
@@ -177,7 +184,7 @@
             </form>
         @endif
 
-        @if($commission->canBePaid())
+        @if($commission->canBePaid() && ! $dueFrom)
             <a href="{{ route('admin.commissions.pay', $commission) }}"
                class="btn-action-icon btn-action-pay {{ $sizeClass }}"
                title="Disburse Commission"

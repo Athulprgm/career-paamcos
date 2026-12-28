@@ -682,6 +682,7 @@
                                                 <th>Commission #</th>
                                                 <th>Agent</th>
                                                 <th class="text-end">Recovery Amount</th>
+                                                <th class="text-end">Recovered</th>
                                                 <th>Status</th>
                                             </tr>
                                         </thead>
@@ -692,6 +693,7 @@
                                                     <td class="font-monospace">{{ $cb->commission?->commission_number ?? '#'.$cb->commission_id }}</td>
                                                     <td>{{ $cb->agent?->name ?? '—' }}</td>
                                                     <td class="text-end num-tabular text-danger fw-bold">₹{{ number_format((float) $cb->clawback_amount, 2) }}</td>
+                                                    <td class="text-end num-tabular">₹{{ number_format((float) $cb->recovered_amount, 2) }}</td>
                                                     <td><span class="badge bg-warning text-dark">{{ str_replace('_', ' ', $cb->status) }}</span></td>
                                                 </tr>
                                             @endforeach

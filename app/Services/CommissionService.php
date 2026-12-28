@@ -9,16 +9,19 @@ use App\Models\AuditLog;
 use App\Models\CareerHistory;
 use App\Models\CollectionPayment;
 use App\Models\Commission;
+use App\Models\CommissionClawback;
 use App\Models\CommissionRankAllocation;
 use App\Models\CommissionRule;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\DepositScheme;
 use App\Models\DepositSchemeRankCommission;
+use App\Models\FinancialLedgerEntry;
 use App\Models\Lead;
 use App\Models\MailDeliveryLog;
 use App\Models\SchemeCommissionRule;
 use App\Models\User;
+use App\Support\DecimalMath;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -3169,6 +3172,8 @@ class CommissionService
                 ]);
             }
 
+            $this->ensureCommissionIsDue($locked);
+
             $deposit = $locked->deposit_id ? Deposit::whereKey($locked->deposit_id)->first() : null;
             // CLOSED is allowed: premature closure already rejects unpaid rows, so what is left was earned.
             if ($deposit && ! in_array(strtoupper((string) $deposit->status), [Deposit::STATUS_APPROVED, Deposit::STATUS_ACTIVE, Deposit::STATUS_MATURED, Deposit::STATUS_CLOSED], true)) {
@@ -3300,6 +3305,8 @@ class CommissionService
                 ]);
             }
 
+            $this->ensureCommissionIsDue($locked);
+
             $oldStatus = $locked->status;
 
             $locked->update([
@@ -3364,6 +3371,8 @@ class CommissionService
                 ]);
             }
 
+            $this->ensureCommissionIsDue($locked);
+
             $paymentDate = ! empty($paymentData['payment_date'])
                 ? Carbon::parse($paymentData['payment_date'])->toDateString()
                 : Carbon::today()->toDateString();
@@ -3382,8 +3391,19 @@ class CommissionService
                 }
             }
 
+            $deducted = $this->recoverClawbacksFromPayout($locked, $user, $paymentDate);
+
+            // The payer transfers the amount shown on the form, so refuse if the deduction changed since.
+            if (isset($paymentData['expected_clawback_deduction'])
+                && bccomp((string) $paymentData['expected_clawback_deduction'], $deducted, 2) !== 0) {
+                throw ValidationException::withMessages([
+                    'status' => 'The clawback deduction for this agent has changed. Reload the payment form and check the net amount.',
+                ]);
+            }
+
             $locked->update([
                 'status' => Commission::STATUS_PAID,
+                'clawback_deducted_amount' => $deducted,
                 'paid_by' => $user->id,
                 'paid_at' => now(),
                 'payment_date' => $paymentDate,
@@ -3408,6 +3428,8 @@ class CommissionService
                     'payment_method' => $locked->payment_method,
                     'payment_reference' => $locked->payment_reference,
                     'payment_notes' => $paymentNote !== '' ? $paymentNote : null,
+                    'clawback_deducted_amount' => $deducted,
+                    'net_amount_paid' => $locked->net_payable_amount,
                 ],
                 amount: (float) $locked->calculated_amount
             );
@@ -3434,6 +3456,83 @@ class CommissionService
         }
 
         return $paid;
+    }
+
+    /**
+     * Block approval and payout of commission whose month or policy year has not arrived.
+     */
+    protected function ensureCommissionIsDue(Commission $commission): void
+    {
+        $dueFrom = $commission->dueFrom();
+
+        if ($dueFrom !== null) {
+            throw ValidationException::withMessages([
+                'status' => "Commission [{$commission->commission_number}] is not due until {$dueFrom->format('d M Y')}.",
+            ]);
+        }
+    }
+
+    /**
+     * Withhold the agent's outstanding clawbacks, oldest first, from a commission being paid.
+     * Must run inside the payment transaction.
+     *
+     * @return string Amount withheld from this payout.
+     */
+    protected function recoverClawbacksFromPayout(Commission $commission, User $user, string $paymentDate): string
+    {
+        $available = DecimalMath::round((string) ($commission->getAttributes()['commission_amount'] ?? '0'), 2);
+        $deducted = '0.00';
+
+        foreach (CommissionClawback::outstandingForAgent((int) $commission->agent_id)->lockForUpdate()->get() as $clawback) {
+            if (bccomp($available, '0.00', 2) <= 0) {
+                break;
+            }
+
+            $remaining = $clawback->remaining_amount;
+            $amount = bccomp($remaining, $available, 2) > 0 ? $available : $remaining;
+            if (bccomp($amount, '0.00', 2) <= 0) {
+                continue;
+            }
+
+            $recovered = bcadd((string) $clawback->recovered_amount, $amount, 2);
+            $isSettled = bccomp($recovered, (string) $clawback->clawback_amount, 2) >= 0;
+
+            $clawback->update([
+                'recovered_amount' => $recovered,
+                'status' => $isSettled ? CommissionClawback::STATUS_RECOVERED : CommissionClawback::STATUS_PARTIALLY_RECOVERED,
+                'resolved_by' => $isSettled ? $user->id : null,
+                'resolved_at' => $isSettled ? now() : null,
+            ]);
+
+            FinancialLedgerEntry::create([
+                'entry_number' => app(NumberingService::class)->generateNext('ledger_entry'),
+                'voucher_number' => $commission->commission_number,
+                'branch_id' => $clawback->branch_id,
+                'deposit_id' => $clawback->deposit_id,
+                'commission_id' => $commission->id,
+                'agent_id' => $commission->agent_id,
+                'entry_date' => $paymentDate,
+                'account_head' => FinancialLedgerEntry::HEAD_COMMISSION_CLAWBACK_RECEIVABLE,
+                'direction' => FinancialLedgerEntry::DIRECTION_CREDIT,
+                'amount' => $amount,
+                'narration' => "Recovered clawback [{$clawback->clawback_number}] from payout of Commission [{$commission->commission_number}].",
+                'idempotency_key' => "CLW-REC-{$clawback->id}-{$commission->id}",
+                'created_by' => $user->id,
+            ]);
+
+            AuditLog::record(
+                event: 'commission_clawback_recovered',
+                description: "Recovered ₹{$amount} of clawback [{$clawback->clawback_number}] from Commission [{$commission->commission_number}].",
+                auditable: $clawback,
+                newValues: $clawback->only(['recovered_amount', 'status']),
+                amount: (float) $amount
+            );
+
+            $available = bcsub($available, $amount, 2);
+            $deducted = bcadd($deducted, $amount, 2);
+        }
+
+        return $deducted;
     }
 
     /**

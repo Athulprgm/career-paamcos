@@ -72,6 +72,16 @@
                 <td style="padding: 12px 14px; font-weight: 700; color: #065F46;">Commission Amount</td>
                 <td align="right" style="padding: 12px 14px; font-size: 15px; font-weight: 800; color: #065F46;">₹{{ $amountFormatted }}</td>
             </tr>
+            @if((float) $commission->clawback_deducted_amount > 0)
+            <tr>
+                <td style="padding: 10px 14px; color: #475569;">Clawback Recovered</td>
+                <td align="right" style="padding: 10px 14px; color: #B91C1C;">− ₹{{ \App\Services\CurrencyFormatter::formatIndianNumber((float) $commission->clawback_deducted_amount, 2) }}</td>
+            </tr>
+            <tr>
+                <td style="padding: 10px 14px; font-weight: 700; color: #0F172A;">Net Paid</td>
+                <td align="right" style="padding: 10px 14px; font-weight: 800; color: #0F172A;">₹{{ \App\Services\CurrencyFormatter::formatIndianNumber($commission->net_payable_amount, 2) }}</td>
+            </tr>
+            @endif
         </tbody>
     </table>
 

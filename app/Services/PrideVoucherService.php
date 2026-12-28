@@ -243,6 +243,8 @@ class PrideVoucherService
         $commission->loadMissing(['agent.rank', 'branch', 'deposit.scheme', 'customer', 'creator', 'approver', 'payer']);
 
         $amount = (float) $commission->calculated_amount;
+        $recovered = (float) $commission->clawback_deducted_amount;
+        $netAmount = $commission->net_payable_amount;
         $lines = [
             [
                 'account_head' => 'Agency Mobilization Commission Expense',
@@ -263,9 +265,18 @@ class PrideVoucherService
                     ? 'Disbursed via Ref: '.$commission->payment_reference
                     : 'Commission disbursement payable to advisor',
                 'debit' => null,
-                'credit' => $amount,
+                'credit' => $netAmount,
             ],
         ];
+
+        if ($recovered > 0) {
+            $lines[] = [
+                'account_head' => 'Commission Clawback Recovery',
+                'narration' => 'Earlier commission clawback recovered from this payout',
+                'debit' => null,
+                'credit' => $recovered,
+            ];
+        }
 
         return [
             'reference_tag' => 'PRIDE AUTHORIZED VOUCHER',
@@ -290,9 +301,9 @@ class PrideVoucherService
             'lines' => $lines,
             'total_debit' => $amount,
             'total_credit' => $amount,
-            'net_amount' => $amount,
+            'net_amount' => $netAmount,
             'net_amount_label' => 'Net Commission Payable / Paid',
-            'amount_in_words' => CurrencyFormatter::toWords($amount, true).' Only',
+            'amount_in_words' => CurrencyFormatter::toWords($netAmount, true).' Only',
             'remarks' => $commission->payout_remarks ?: $commission->notes ?: $commission->allocation_reason ?: 'Authorized Pride commission disbursement voucher.',
             'maker_name' => $commission->creator?->name ?? 'System',
             'maker_date' => $commission->created_at?->format('d M Y, h:i A'),

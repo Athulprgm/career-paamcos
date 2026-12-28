@@ -3,9 +3,11 @@
 namespace App\Models;
 
 use App\Services\NumberingService;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 class Commission extends Model
 {
@@ -55,6 +57,7 @@ class Commission extends Model
         'commission_rate',
         'calculated_amount',
         'commission_amount',
+        'clawback_deducted_amount',
         'status',
         'period',
         'transaction_date',
@@ -91,6 +94,7 @@ class Commission extends Model
         'commission_rate' => 'decimal:2',
         'calculated_amount' => 'decimal:2',
         'commission_amount' => 'decimal:2',
+        'clawback_deducted_amount' => 'decimal:2',
         'payout_year' => 'integer',
         'is_override' => 'boolean',
         'is_gap' => 'boolean',
@@ -351,6 +355,45 @@ class Commission extends Model
     public function isRejected(): bool
     {
         return strtoupper((string) $this->status) === self::STATUS_REJECTED;
+    }
+
+    /**
+     * Date from which a future-period commission may be processed, or null when it is already due.
+     */
+    public function dueFrom(): ?CarbonInterface
+    {
+        // Money already received for the installment earns it, even when collected in advance.
+        if ($this->collection_payment_id || $this->isCoveredByReceivedInstallment()) {
+            return null;
+        }
+
+        $dates = collect();
+
+        if (preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string) $this->period)) {
+            $dates->push(Carbon::createFromFormat('!Y-m', $this->period));
+        }
+
+        if ((int) $this->payout_year > 1 && $this->deposit?->start_date) {
+            $dates->push(Carbon::parse($this->deposit->start_date)->startOfDay()->addYearsNoOverflow($this->payout_year - 1));
+        }
+
+        $dueFrom = $dates->max();
+
+        return $dueFrom?->isFuture() ? $dueFrom : null;
+    }
+
+    private function isCoveredByReceivedInstallment(): bool
+    {
+        $collection = $this->deposit_collection_id ? $this->collection : null;
+
+        return $collection?->status === DepositCollection::STATUS_PAID
+            && $collection->due_date
+            && (string) $this->period <= Carbon::parse($collection->due_date)->format('Y-m');
+    }
+
+    public function getNetPayableAmountAttribute(): float
+    {
+        return (float) bcsub((string) ($this->attributes['commission_amount'] ?? '0'), (string) ($this->attributes['clawback_deducted_amount'] ?? '0'), 2);
     }
 
     public function canBeApproved(): bool

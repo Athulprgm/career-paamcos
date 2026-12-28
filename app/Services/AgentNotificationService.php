@@ -1319,7 +1319,12 @@ class AgentNotificationService
             $ref ? "(Ref: {$ref})" : null,
         ]);
 
-        return implode(' ', $parts).'.';
+        $recovered = (float) $commission->clawback_deducted_amount;
+        $recoveryNote = $recovered > 0
+            ? ' ₹'.number_format($recovered, 2).' was withheld to recover an earlier clawback; net paid ₹'.number_format($commission->net_payable_amount, 2).'.'
+            : '';
+
+        return implode(' ', $parts).'.'.$recoveryNote;
     }
 
     protected function mapCategory(string $category, bool $forMobileApi): string

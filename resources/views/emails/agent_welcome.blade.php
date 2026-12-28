@@ -47,15 +47,9 @@
         ? $parsedHost
         : ($fromDomain ?: 'paamcos.in');
 
-    $appUrl = (string) config('app.url', '');
-    $isPublicHttps = str_starts_with(strtolower($appUrl), 'https://')
-        && ! str_contains(strtolower($appUrl), 'localhost')
-        && ! str_contains($appUrl, '127.0.0.1');
-
     $canEmbed = isset($message)
         && is_object($message)
         && method_exists($message, 'embed')
-        && ! $isPublicHttps
         && ! app()->runningUnitTests()
         && (! request() || ! request()->routeIs('mail.preview*'));
 
@@ -68,7 +62,10 @@
         return $canEmbed ? $message->embed($fullPath) : asset($relativePath);
     };
 
-    $bankLogoSrc        = $resolveMailAsset('images/mail/brand-mark.png') ?: $resolveMailAsset('logo-sm.png');
+    $bankLogoSrc = $resolveMailAsset('images/mail/real-bank-logo.png')
+        ?: $resolveMailAsset('logo-sm.png')
+        ?: $resolveMailAsset('logo-transparent.png')
+        ?: $resolveMailAsset('logo.png');
     $appStoreBadgeSrc   = $resolvedAppStoreUrl ? $resolveMailAsset('images/mail/badge-app-store.png') : null;
     $playStoreBadgeSrc  = $resolvedPlayStoreUrl ? $resolveMailAsset('images/mail/badge-google-play.png') : null;
 @endphp
@@ -80,7 +77,6 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="x-apple-disable-message-reformatting" />
     <meta name="format-detection" content="telephone=no,address=no,email=no,date=no,url=no" />
-    <title>Welcome to {{ $bankFullName }} — Agent Account</title>
     <!--[if mso]>
     <noscript>
         <xml>
@@ -104,13 +100,14 @@
             width: 100% !important;
             background-color: #ECECEC;
             color: #2D3748;
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif;
             -webkit-font-smoothing: antialiased;
         }
 
         .dark-btn:hover { background-color: #16281F !important; }
 
         @media only screen and (max-width: 620px) {
+            .canvas-pad { padding: 0 !important; }
             .email-container { width: 100% !important; max-width: 100% !important; }
             .top-band-pad { padding: 28px 20px 32px 20px !important; }
             .body-band-pad { padding: 30px 20px 34px 20px !important; }
@@ -127,17 +124,17 @@
         }
     </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
+<body style="margin: 0; padding: 0; background-color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif;">
 
     <!-- PREHEADER -->
     <div class="mso-hide" style="display: none; max-height: 0px; overflow: hidden; mso-hide: all;">
-        Welcome, {{ $recipientName }}. Your Free Field Agent Account ({{ $formattedId }}) with {{ $bankFullName }} is ready.
+        Welcome, {{ $recipientName }}. Your Free Field Agent Account ({{ $formattedId }}) with {{ rtrim($bankFullName, '.') }} is ready.
     </div>
 
     <!-- OUTER GREY CANVAS -->
     <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#ECECEC" style="background-color: #ECECEC; margin: 0; padding: 0;">
         <tr>
-            <td align="center" style="padding: 0;">
+            <td align="center" class="canvas-pad" style="padding: 24px 12px;">
                 <!--[if mso]>
                 <table role="presentation" align="center" border="0" cellspacing="0" cellpadding="0" width="600">
                 <tr>
@@ -145,7 +142,7 @@
                 <![endif]-->
 
                 <!-- MAIN 600PX EDITORIAL COLUMN -->
-                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="600" class="email-container" style="width: 100%; max-width: 600px; margin: 0 auto; background-color: #FFFFFF;">
+                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="600" class="email-container" style="width: 100%; max-width: 600px; margin: 0 auto; background-color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif;">
 
                     <!-- ========================================================= -->
                     <!-- 1. TOP SOFT-TINTED OFFICIAL BANK MASTHEAD & HERO BAND     -->
@@ -159,16 +156,16 @@
                                     <td align="center">
                                         @if($bankLogoSrc)
                                             <a href="{{ $loginUrl }}" target="_blank" style="display: inline-block; text-decoration: none;">
-                                                <img src="{{ $bankLogoSrc }}" alt="{{ $bankFullName }}" width="78" height="78" style="display: block; width: 78px; height: 78px; border-radius: 50%; margin: 0 auto; border: 0;" />
+                                                <img src="{{ $bankLogoSrc }}" alt="{{ $bankFullName }}" width="80" height="80" style="display: block; width: 80px; height: 80px; border-radius: 50%; margin: 0 auto; border: 0;" />
                                             </a>
                                         @else
-                                            <div style="width: 64px; height: 64px; line-height: 64px; border-radius: 50%; background-color: #0B5D31; color: #FFFFFF; font-size: 24px; font-weight: 800; text-align: center; margin: 0 auto;">P</div>
+                                            <div style="width: 64px; height: 64px; line-height: 64px; border-radius: 50%; background-color: #0B5D31; color: #FFFFFF; font-size: 24px; font-weight: 700; text-align: center; margin: 0 auto;">P</div>
                                         @endif
                                     </td>
                                 </tr>
                                 <tr>
                                     <td align="center" style="padding-top: 12px;">
-                                        <div class="bank-title" style="font-family: 'Manrope', 'Google Sans', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; font-size: 15.5px; font-weight: 800; color: #0A4D29; letter-spacing: -0.02em; line-height: 1.35;">
+                                        <div class="bank-title" style="font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 15.5px; font-weight: 700; color: #0A4D29; letter-spacing: -0.01em; line-height: 1.35;">
                                             {{ $bankFullName }}
                                         </div>
                                         @if(!empty($bankRegNumber))
@@ -198,7 +195,7 @@
                             </div>
 
                             <!-- 2-LINE CENTERED ACCENT HEADLINE -->
-                            <h1 class="hero-heading" style="margin: 0 0 16px 0; font-family: 'Manrope', 'Google Sans', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; font-size: 28px; line-height: 1.24; font-weight: 800; color: #0D7A43; letter-spacing: -0.03em;">
+                            <h1 class="hero-heading" style="margin: 0 0 16px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 27px; line-height: 1.24; font-weight: 700; color: #0D7A43; letter-spacing: -0.02em;">
                                 Welcome, {{ $recipientName }}<br />
                                 Co-operative Banking &amp; Finance
                             </h1>
@@ -212,7 +209,7 @@
                             <table role="presentation" border="0" cellpadding="0" cellspacing="0" align="center" style="margin: 0 auto;">
                                 <tr>
                                     <td align="center" bgcolor="#24352D" style="background-color: #24352D; border-radius: 2px;">
-                                        <a href="{{ $loginUrl }}" target="_blank" class="dark-btn" style="display: inline-block; background-color: #24352D; color: #FFFFFF; font-size: 12.5px; font-weight: 700; letter-spacing: 0.01em; text-decoration: none; padding: 12px 28px; border-radius: 2px;">
+                                        <a href="{{ $magicLoginUrl ?: $loginUrl }}" target="_blank" class="dark-btn" style="display: inline-block; background-color: #24352D; color: #FFFFFF; font-size: 12.5px; font-weight: 700; letter-spacing: 0.01em; text-decoration: none; padding: 12px 28px; border-radius: 2px;">
                                             Sign in to Agent Portal
                                         </a>
                                     </td>
@@ -247,7 +244,7 @@
                                             <tr>
                                                 <td width="40%" class="meta-col" valign="top" style="vertical-align: top; padding-right: 10px;">
                                                     <div style="font-size: 9.5px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #64748B; margin-bottom: 4px;">Agent ID</div>
-                                                    <div style="font-family: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13.5px; font-weight: 700; letter-spacing: 0.06em; color: #0F172A;">{{ $formattedId }}</div>
+                                                    <div style="font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13.5px; font-weight: 700; letter-spacing: 0.06em; color: #0F172A;">{{ $formattedId }}</div>
                                                 </td>
                                                 <td width="32%" class="meta-col" valign="top" style="vertical-align: top; padding-right: 10px;">
                                                     <div style="font-size: 9.5px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #64748B; margin-bottom: 4px;">Designation</div>
@@ -281,7 +278,7 @@
                                                             &nbsp;<span style="color: #0D7A43; font-size: 9px; font-weight: 700;">(CHANGE ON LOGIN)</span>
                                                         @endif
                                                     </div>
-                                                    <div style="font-family: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 14px; font-weight: 700; letter-spacing: 0.04em; color: #111827; word-break: break-all;">
+                                                    <div style="font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; font-weight: 700; letter-spacing: 0.04em; color: #111827; word-break: break-all;">
                                                         {{ $rawPassword }}
                                                     </div>
                                                 </td>
@@ -292,7 +289,7 @@
                             </table>
 
                             <!-- CENTERED SECTION HEADING -->
-                            <h2 style="margin: 0 0 22px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 20px; line-height: 1.24; font-weight: 800; color: #0D7A43; text-align: center; letter-spacing: -0.02em;">
+                            <h2 style="margin: 0 0 22px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 20px; line-height: 1.24; font-weight: 700; color: #0D7A43; text-align: center; letter-spacing: -0.02em;">
                                 Services
                             </h2>
 
@@ -300,7 +297,7 @@
                             <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
                                 <tr>
                                     <td width="48%" class="split-col-left" valign="top" style="vertical-align: top; padding: 18px; background-color: #F8FAFC; border: 1px solid #E2E8F0;">
-                                        <h3 style="margin: 0 0 8px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 15.5px; line-height: 1.3; font-weight: 700; color: #0D7A43;">
+                                        <h3 style="margin: 0 0 8px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 15.5px; line-height: 1.3; font-weight: 700; color: #0D7A43;">
                                             Deposits &amp; Commission
                                         </h3>
                                         <p style="margin: 0 0 14px 0; font-size: 12.5px; line-height: 1.65; color: #4A5568;">
@@ -312,7 +309,7 @@
                                     </td>
                                     <td width="4%" class="spec-spacer">&nbsp;</td>
                                     <td width="48%" class="split-col-right" valign="top" style="vertical-align: top; padding: 18px; background-color: #F8FAFC; border: 1px solid #E2E8F0;">
-                                        <h3 style="margin: 0 0 8px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 15.5px; line-height: 1.3; font-weight: 700; color: #0D7A43;">
+                                        <h3 style="margin: 0 0 8px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 15.5px; line-height: 1.3; font-weight: 700; color: #0D7A43;">
                                             Get the Agent App
                                         </h3>
                                         <p style="margin: 0 0 14px 0; font-size: 12.5px; line-height: 1.65; color: #4A5568;">

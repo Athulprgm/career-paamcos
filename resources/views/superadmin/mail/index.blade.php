@@ -1144,6 +1144,10 @@ window.gmInitialState = @json($gmInitialState, JSON_HEX_TAG | JSON_HEX_APOS | JS
         let candidate = String(rawUrl ?? '').trim();
         if (!candidate) return null;
 
+        if (isImageSrc && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(candidate)) {
+            return candidate;
+        }
+
         let decoded = candidate;
         for (let i = 0; i < 3; i++) {
             let next = decoded

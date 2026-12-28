@@ -362,6 +362,10 @@ class Commission extends Model
      */
     public function dueFrom(): ?CarbonInterface
     {
+        if ($this->isSpot()) {
+            return null;
+        }
+
         // Money already received for the installment earns it, even when collected in advance.
         if ($this->collection_payment_id || $this->isCoveredByReceivedInstallment()) {
             return null;
@@ -753,12 +757,12 @@ class Commission extends Model
 
     public function isSpot(): bool
     {
-        return ($this->commission_type ?? self::TYPE_REGULAR) === self::TYPE_SPOT;
+        return strtolower(trim((string) ($this->commission_type ?? self::TYPE_REGULAR))) === self::TYPE_SPOT;
     }
 
     public function isRegular(): bool
     {
-        return ($this->commission_type ?? self::TYPE_REGULAR) === self::TYPE_REGULAR;
+        return strtolower(trim((string) ($this->commission_type ?? self::TYPE_REGULAR))) === self::TYPE_REGULAR;
     }
 
     public function getCommissionTypeLabel(): string

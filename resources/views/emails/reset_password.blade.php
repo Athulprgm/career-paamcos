@@ -5,7 +5,7 @@
     Security Notification &nbsp;&bull;&nbsp; Password Reset
 </div>
 
-<h1 style="margin: 0 0 14px 0; font-family: 'Manrope', 'Google Sans', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; font-size: 27px; font-weight: 800; line-height: 1.24; letter-spacing: -0.03em; color: #0D7A43;">
+<h1 style="margin: 0 0 14px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 27px; font-weight: 700; line-height: 1.24; letter-spacing: -0.02em; color: #0D7A43;">
     Reset Your Password
 </h1>
 

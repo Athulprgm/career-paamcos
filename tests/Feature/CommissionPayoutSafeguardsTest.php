@@ -92,12 +92,18 @@ class CommissionPayoutSafeguardsTest extends TestCase
         ]);
     }
 
-    private function commission(string $amount, string $status, int $payoutYear = 1, ?string $period = null): Commission
-    {
+    private function commission(
+        string $amount,
+        string $status,
+        int $payoutYear = 1,
+        ?string $period = null,
+        string $commissionType = Commission::TYPE_REGULAR
+    ): Commission {
         return Commission::create([
             'agent_id' => $this->agent->id,
             'branch_id' => $this->branch->id,
             'deposit_id' => $this->deposit->id,
+            'commission_type' => $commissionType,
             'base_amount' => 50000,
             'rate' => 1,
             'commission_amount' => $amount,
@@ -227,6 +233,46 @@ class CommissionPayoutSafeguardsTest extends TestCase
             ->assertOk()
             ->assertSee('Due from')
             ->assertDontSee(route('admin.commissions.approve', $commission), false);
+    }
+
+    public function test_spot_commissions_show_approve_tick_button_and_can_be_processed_immediately(): void
+    {
+        $futureMonthPeriod = now()->addMonthsNoOverflow(2)->format('Y-m');
+        $spotCommission = $this->commission('120.00', Commission::STATUS_PENDING, 1, $futureMonthPeriod, Commission::TYPE_SPOT);
+        $futureRegularCommission = $this->commission('25.00', Commission::STATUS_PENDING, 2, now()->addYear()->format('Y-m'), Commission::TYPE_REGULAR);
+
+        $indexResponse = $this->actingAs($this->superAdmin)
+            ->get(route('admin.commissions.index', ['search' => $this->deposit->deposit_number]));
+
+        $indexResponse->assertSee(route('admin.commissions.approve', $spotCommission), false);
+        $indexResponse->assertDontSee(route('admin.commissions.approve', $futureRegularCommission), false);
+
+        $showResponse = $this->actingAs($this->superAdmin)
+            ->get(route('admin.commissions.show', $spotCommission));
+
+        $showResponse->assertSee(route('admin.commissions.approve', $spotCommission), false);
+        $showResponse->assertDontSee('Due from');
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('admin.commissions.approve', $spotCommission))
+            ->assertSessionHas('success');
+
+        $this->assertSame(Commission::STATUS_APPROVED, $spotCommission->refresh()->status);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('admin.commissions.mark-payable', $spotCommission))
+            ->assertSessionHas('success');
+
+        $this->assertSame(Commission::STATUS_PAYABLE, $spotCommission->refresh()->status);
+
+        $this->actingAs($this->superAdmin)
+            ->post(route('admin.commissions.process-payment', $spotCommission), [
+                'payment_date' => now()->toDateString(),
+                'payment_method' => 'CASH',
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertSame(Commission::STATUS_PAID, $spotCommission->refresh()->status);
     }
 
     public function test_maturity_cannot_be_forced_before_the_maturity_date(): void

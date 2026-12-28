@@ -19,10 +19,6 @@
     }
 
     $appUrl = (string) config('app.url', '');
-    $isPublicHttps = str_starts_with(strtolower($appUrl), 'https://')
-        && ! str_contains(strtolower($appUrl), 'localhost')
-        && ! str_contains($appUrl, '127.0.0.1');
-
     $parsedAppHost = parse_url($appUrl, PHP_URL_HOST);
     $fromDomain = str_contains((string) $bankSupportEmail, '@')
         ? substr(strrchr((string) $bankSupportEmail, '@'), 1)
@@ -34,20 +30,26 @@
     $canEmbed = isset($message)
         && is_object($message)
         && method_exists($message, 'embed')
-        && ! $isPublicHttps
         && ! app()->runningUnitTests()
         && (! request() || ! request()->routeIs('mail.preview*'));
 
-    $bankLogoPath = file_exists(public_path('images/mail/brand-mark.png'))
-        ? public_path('images/mail/brand-mark.png')
-        : (file_exists(public_path('logo-sm.png')) ? public_path('logo-sm.png') : null);
+    $logoCandidates = [
+        'images/mail/real-bank-logo.png',
+        'logo-sm.png',
+        'logo-transparent.png',
+        'logo.png',
+    ];
 
-    $bankLogoAsset = file_exists(public_path('images/mail/brand-mark.png'))
-        ? asset('images/mail/brand-mark.png')
-        : asset('logo-sm.png');
+    $bankLogoRelative = null;
+    foreach ($logoCandidates as $candidate) {
+        if (file_exists(public_path($candidate))) {
+            $bankLogoRelative = $candidate;
+            break;
+        }
+    }
 
-    $bankLogoSrc = $bankLogoPath !== null
-        ? ($canEmbed ? $message->embed($bankLogoPath) : $bankLogoAsset)
+    $bankLogoSrc = $bankLogoRelative !== null
+        ? ($canEmbed ? $message->embed(public_path($bankLogoRelative)) : asset($bankLogoRelative))
         : null;
 
     $resolvedAppStoreUrl  = (!empty($appStoreUrl) && $appStoreUrl !== '#') ? $appStoreUrl : null;
@@ -71,7 +73,6 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="x-apple-disable-message-reformatting" />
     <meta name="format-detection" content="telephone=no,address=no,email=no,date=no,url=no" />
-    <title>{{ $subject ?? $bankFullName }}</title>
     <!--[if mso]>
     <noscript>
         <xml>
@@ -94,7 +95,7 @@
             margin: 0 !important;
             padding: 0 !important;
             width: 100% !important;
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif;
             background-color: #ECECEC;
             color: #2D3748;
             -webkit-font-smoothing: antialiased;
@@ -103,6 +104,7 @@
         .cta-btn:hover { background-color: #16281F !important; }
 
         @media only screen and (max-width: 620px) {
+            .canvas-pad { padding: 0 !important; }
             .email-container { width: 100% !important; max-width: 100% !important; }
             .card-header-inner { padding: 28px 20px 20px 20px !important; }
             .card-content-inner { padding: 28px 20px 34px 20px !important; }
@@ -113,7 +115,7 @@
         }
     </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #ECECEC; color: #2D3748;">
+<body style="margin: 0; padding: 0; background-color: #ECECEC; color: #2D3748; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif;">
     <!-- PREHEADER -->
     <div class="mso-hide" style="display: none; max-height: 0px; overflow: hidden; mso-hide: all;">
         {{ $preheader ?? 'Notification from ' . $bankFullName }}
@@ -122,27 +124,27 @@
     <!-- OUTER GREY CANVAS -->
     <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#ECECEC" style="background-color: #ECECEC; table-layout: fixed;">
         <tr>
-            <td align="center" style="padding: 0;">
+            <td align="center" class="canvas-pad" style="padding: 24px 12px;">
                 <!--[if mso]>
                 <table role="presentation" align="center" border="0" cellspacing="0" cellpadding="0" width="600">
                 <tr>
                 <td>
                 <![endif]-->
 
-                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="600" class="email-container" style="width: 100%; max-width: 600px; margin: 0 auto; background-color: #FFFFFF;">
+                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="600" class="email-container" style="width: 100%; max-width: 600px; margin: 0 auto; background-color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif;">
 
                     <!-- TOP SOFT-TINTED OFFICIAL BANK HEADER & HERO BAND -->
                     <tr>
                         <td align="center" bgcolor="#F3F5FB" class="card-header-inner" style="background-color: #F3F5FB; padding: 34px 44px @hasSection('hero') 38px @else 24px @endif 44px; text-align: center;">
                             @if($bankLogoSrc)
                                 <a href="{{ config('app.url', url('/')) }}" target="_blank" style="display: inline-block; text-decoration: none;">
-                                    <img src="{{ $bankLogoSrc }}" alt="{{ $bankFullName }}" width="74" height="74" style="display: block; width: 74px; height: 74px; border-radius: 50%; margin: 0 auto; border: 0;" />
+                                    <img src="{{ $bankLogoSrc }}" alt="{{ $bankFullName }}" width="80" height="80" style="display: block; width: 80px; height: 80px; border-radius: 50%; margin: 0 auto; border: 0;" />
                                 </a>
                             @else
-                                <div style="width: 60px; height: 60px; line-height: 60px; border-radius: 50%; background-color: #0B5D31; color: #FFFFFF; font-size: 22px; font-weight: 800; text-align: center; margin: 0 auto;">P</div>
+                                <div style="width: 64px; height: 64px; line-height: 64px; border-radius: 50%; background-color: #0B5D31; color: #FFFFFF; font-size: 22px; font-weight: 700; text-align: center; margin: 0 auto;">P</div>
                             @endif
 
-                            <div style="margin-top: 12px; font-family: 'Manrope', 'Google Sans', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; font-size: 15.5px; font-weight: 800; color: #0A4D29; letter-spacing: -0.02em; line-height: 1.35;">
+                            <div style="margin-top: 12px; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 15.5px; font-weight: 700; color: #0A4D29; letter-spacing: -0.01em; line-height: 1.35;">
                                 {{ $bankFullName }}
                             </div>
                             <div style="margin-top: 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: #64748B;">

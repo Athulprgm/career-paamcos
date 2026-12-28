@@ -17,7 +17,7 @@
         OFFICIAL SHARE INVOICE &nbsp;&bull;&nbsp; ALLOTMENT APPROVED
     </div>
 
-    <h1 style="margin: 0 0 14px 0; font-family: 'Manrope', 'Google Sans', 'SF Pro Display', 'Segoe UI', Arial, sans-serif; font-size: 25px; line-height: 1.25; font-weight: 800; color: #0A4D29; letter-spacing: -0.025em;">
+    <h1 style="margin: 0 0 14px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 25px; line-height: 1.25; font-weight: 700; color: #0A4D29; letter-spacing: -0.02em;">
         Share Allotment Confirmed
     </h1>
 

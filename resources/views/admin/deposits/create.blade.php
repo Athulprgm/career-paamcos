@@ -140,7 +140,7 @@
 
                         <div class="col-md-6">
                             <label for="agent_id" class="form-label small fw-medium mb-1">Agent <span class="text-danger">*</span></label>
-                            <select name="agent_id" id="agent_id" class="form-select @error('agent_id') is-invalid @enderror" required onchange="onAgentSelect(this)">
+                            <select name="agent_id" id="agent_id" class="form-select searchable-select @error('agent_id') is-invalid @enderror" data-search-placeholder="Search agent name, code, rank or branch..." data-placeholder="— Select Agent —" required onchange="onAgentSelect(this)">
                                 <option value="">— Select Agent —</option>
                                 @foreach($agents as $ag)
                                     @php
@@ -163,7 +163,7 @@
                                     </option>
                                 @endforeach
                             </select>
-                            @error('agent_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                            @error('agent_id')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
                         </div>
 
                         <div class="col-md-7">
@@ -643,6 +643,8 @@
         </div>
     </div>
 </form>
+
+@include('components.searchable-select-script')
 @endsection
 
 @push('scripts')
@@ -1029,6 +1031,9 @@ function onLeadSelect(selectEl, isInit = false) {
             agentSelect.appendChild(agentOpt);
         }
         agentSelect.value = agentId;
+        if (typeof agentSelect._searchableSelectSync === 'function') {
+            agentSelect._searchableSelectSync();
+        }
         onAgentSelect(agentSelect);
     }
 

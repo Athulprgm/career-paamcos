@@ -4,7 +4,8 @@
     $agentName = (string) ($commission->agent?->name ?? 'Advisor');
     $amount = (float) ($commission->calculated_amount ?? $commission->commission_amount ?? 0);
     $amountFormatted = \App\Services\CurrencyFormatter::formatIndianNumber($amount, 2);
-    $preheader = "{$headline}: {$commission->commission_number} (₹{$amountFormatted}) — {$societyName}.";
+    $cleanSocietyName = rtrim((string) $societyName, '.');
+    $preheader = "{$headline}: {$commission->commission_number} (₹{$amountFormatted}) — {$cleanSocietyName}.";
 @endphp
 
 @section('hero')
@@ -12,12 +13,12 @@
         {{ $eyebrow }}
     </div>
 
-    <h1 style="margin: 0 0 14px 0; font-family: 'Segoe UI', Arial, sans-serif; font-size: 25px; line-height: 1.25; font-weight: 800; color: {{ $eventType === 'rejected' ? '#991B1B' : '#0A4D29' }}; letter-spacing: -0.025em;">
+    <h1 style="margin: 0 0 14px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 25px; line-height: 1.25; font-weight: 700; color: {{ $eventType === 'rejected' ? '#991B1B' : '#0A4D29' }}; letter-spacing: -0.02em;">
         {{ $headline }}
     </h1>
 
     <p style="margin: 0 auto 18px auto; max-width: 465px; font-size: 13px; line-height: 1.75; color: #4A5568;">
-        Dear <strong style="color: #1E293B;">{{ $agentName }}</strong>, {{ $introText }}
+        Dear <strong style="color: #1E293B;">{{ $agentName }}</strong>, {{ lcfirst((string) $introText) }}
     </p>
 @endsection
 
@@ -50,7 +51,7 @@
             </tr>
             <tr>
                 <td style="padding: 10px 14px; color: #475569; border-bottom: 1px solid #E2E8F0;">Status</td>
-                <td align="right" style="padding: 10px 14px; font-weight: 700; color: {{ $eventType === 'rejected' ? '#B91C1C' : '#0D7A43' }}; border-bottom: 1px solid #E2E8F0;">{{ $commission->status }}</td>
+                <td align="right" style="padding: 10px 14px; font-weight: 700; color: {{ $eventType === 'rejected' ? '#B91C1C' : '#0D7A43' }}; border-bottom: 1px solid #E2E8F0;">{{ strtoupper(str_replace('_', ' ', (string) $commission->status)) }}</td>
             </tr>
             @if($commission->deposit)
             <tr>
@@ -70,7 +71,7 @@
             </tr>
             <tr bgcolor="#ECFDF5" style="background-color: #ECFDF5;">
                 <td style="padding: 12px 14px; font-weight: 700; color: #065F46;">Commission Amount</td>
-                <td align="right" style="padding: 12px 14px; font-size: 15px; font-weight: 800; color: #065F46;">₹{{ $amountFormatted }}</td>
+                <td align="right" style="padding: 12px 14px; font-size: 15px; font-weight: 700; color: #065F46;">₹{{ $amountFormatted }}</td>
             </tr>
             @if((float) $commission->clawback_deducted_amount > 0)
             <tr>
@@ -79,7 +80,7 @@
             </tr>
             <tr>
                 <td style="padding: 10px 14px; font-weight: 700; color: #0F172A;">Net Paid</td>
-                <td align="right" style="padding: 10px 14px; font-weight: 800; color: #0F172A;">₹{{ \App\Services\CurrencyFormatter::formatIndianNumber($commission->net_payable_amount, 2) }}</td>
+                <td align="right" style="padding: 10px 14px; font-weight: 700; color: #0F172A;">₹{{ \App\Services\CurrencyFormatter::formatIndianNumber($commission->net_payable_amount, 2) }}</td>
             </tr>
             @endif
         </tbody>

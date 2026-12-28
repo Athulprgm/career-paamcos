@@ -4,12 +4,15 @@ namespace Tests\Feature;
 
 use App\Mail\AccountWelcomeMail;
 use App\Mail\AgentLoginLinkMail;
+use App\Mail\DepositDetailsMail;
 use App\Mail\PigmiCollectionInvoiceMail;
 use App\Mail\ResetPasswordMail;
 use App\Mail\SharePurchaseInvoiceMail;
 use App\Mail\SuperAdminComposeMail;
 use App\Mail\TestEmail;
 use App\Models\Agent;
+use App\Models\Customer;
+use App\Models\Deposit;
 use App\Models\PigmiCollection;
 use App\Models\ShareTransaction;
 use App\Models\User;
@@ -166,5 +169,51 @@ class MailDeliverabilityTest extends TestCase
             return $mail->hasTo('recipient@example.com')
                 && $mail->content()->text === 'emails.test_text';
         });
+    }
+
+    public function test_transactional_emails_use_official_bank_logo_and_omit_leaking_head_titles(): void
+    {
+        $deposit = new Deposit([
+            'deposit_number' => 'DEP20260099',
+            'deposit_type' => 'FD',
+            'amount' => 25000,
+            'maturity_amount' => 27500,
+            'status' => 'active',
+        ]);
+        $deposit->setRelation('customer', new Customer(['name' => 'JAYAPRAKASHAN']));
+        $deposit->setRelation('collections', collect());
+
+        $depositMail = new DepositDetailsMail($deposit, 'details');
+        $agentWelcomeMail = new AccountWelcomeMail(
+            recipientName: 'Rahul Menon',
+            accountType: 'Agent',
+            loginEmail: 'rahul.menon@example.com',
+            rawPassword: 'Mc#4821xQ',
+            loginUrl: 'https://portal.paamcos.in/agent/login',
+            identifier: 'AGT 2026 00147',
+            roleOrRank: 'Associate',
+            magicLoginUrl: 'https://portal.paamcos.in/agent/magic-login/signed'
+        );
+        $pigmiMail = new PigmiCollectionInvoiceMail(new PigmiCollection([
+            'collection_number' => 'PIG-102',
+            'amount' => 1000,
+            'ledger_after_balance' => 3000,
+        ]));
+        $testMail = new TestEmail('Logo verification');
+
+        $depositHtml = $depositMail->render();
+        $agentHtml = $agentWelcomeMail->render();
+        $pigmiHtml = $pigmiMail->render();
+        $testHtml = $testMail->render();
+
+        foreach ([$depositHtml, $agentHtml, $pigmiHtml, $testHtml] as $renderedHtml) {
+            $this->assertStringContainsString('images/mail/real-bank-logo.png', $renderedHtml);
+            $this->assertStringNotContainsString('images/mail/brand-mark.png', $renderedHtml);
+            $this->assertStringNotContainsString('<title>', strtolower($renderedHtml));
+        }
+
+        $this->assertStringContainsString('here is the complete summary of your deposit account', $depositHtml);
+        $this->assertStringContainsString('>ACTIVE<', $depositHtml);
+        $this->assertStringContainsString('href="https://portal.paamcos.in/agent/magic-login/signed"', $agentHtml);
     }
 }

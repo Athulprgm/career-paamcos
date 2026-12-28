@@ -620,6 +620,12 @@ html.dark .searchable-select-empty {
             });
         }
 
+        // Expose sync helper for programmatic option/value updates
+        select._searchableSelectSync = function() {
+            renderOptions();
+            updateTriggerDisplay();
+        };
+
         // Initial setup
         renderOptions();
         updateTriggerDisplay();

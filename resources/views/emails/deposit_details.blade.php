@@ -6,11 +6,12 @@
     $schemeName = (string) ($deposit->scheme?->name ?? 'Deposit Scheme');
     $schemeCode = (string) ($deposit->scheme?->code ?? '');
     $depositType = (string) ($deposit->deposit_type ?? $deposit->scheme?->scheme_type ?? 'FD');
-    $statusLabel = str_replace('_', ' ', (string) $deposit->status);
+    $statusLabel = strtoupper(str_replace('_', ' ', (string) $deposit->status));
     $amountFormatted = \App\Services\CurrencyFormatter::formatIndianNumber((float) $deposit->amount, 2);
     $maturityFormatted = \App\Services\CurrencyFormatter::formatIndianNumber((float) ($deposit->maturity_amount ?? $deposit->amount), 2);
     $interestFormatted = \App\Services\CurrencyFormatter::formatIndianNumber((float) $deposit->estimated_interest, 2);
-    $preheader = "{$headline} — Account {$deposit->deposit_number} (₹{$amountFormatted}) with {$societyName}.";
+    $cleanSocietyName = rtrim((string) $societyName, '.');
+    $preheader = "{$headline} — Account {$deposit->deposit_number} (₹{$amountFormatted}) with {$cleanSocietyName}.";
 @endphp
 
 @section('hero')
@@ -18,12 +19,12 @@
         {{ $eyebrow }}
     </div>
 
-    <h1 style="margin: 0 0 14px 0; font-family: 'Segoe UI', Arial, sans-serif; font-size: 25px; line-height: 1.25; font-weight: 800; color: {{ $eventType === 'rejected' ? '#991B1B' : '#0A4D29' }}; letter-spacing: -0.025em;">
+    <h1 style="margin: 0 0 14px 0; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif; font-size: 25px; line-height: 1.25; font-weight: 700; color: {{ $eventType === 'rejected' ? '#991B1B' : '#0A4D29' }}; letter-spacing: -0.02em;">
         {{ $headline }}
     </h1>
 
     <p style="margin: 0 auto 20px auto; max-width: 465px; font-size: 13px; line-height: 1.75; color: #4A5568;">
-        Dear <strong style="color: #1E293B;">{{ $customerName }}</strong>, {{ $introText }}
+        Dear <strong style="color: #1E293B;">{{ $customerName }}</strong>, {{ lcfirst((string) $introText) }}
     </p>
 @endsection
 
@@ -134,7 +135,7 @@
             </tr>
             <tr bgcolor="#F8FAFC" style="background-color: #F8FAFC;">
                 <td style="padding: 12px 14px; font-weight: 700; color: #0F172A;">{{ !empty($kspDetails) ? 'Estimated Total KSP Return' : 'Estimated Maturity Payout' }}</td>
-                <td align="right" style="padding: 12px 14px; font-size: 14px; font-weight: 800; color: #0D7A43;">₹{{ $maturityFormatted }}</td>
+                <td align="right" style="padding: 12px 14px; font-size: 14px; font-weight: 700; color: #0D7A43;">₹{{ $maturityFormatted }}</td>
             </tr>
         </tbody>
     </table>

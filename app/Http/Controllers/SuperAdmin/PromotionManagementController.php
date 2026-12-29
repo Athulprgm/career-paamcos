@@ -627,8 +627,8 @@ class PromotionManagementController extends Controller
         ])->all();
 
         $pdf = $pdfGenerator->generateTablePdf(
-            title: 'Pristine Agro - Agent Promotion Target Report',
-            subtitle: 'Weighted Promotion Eligibility, FD/RD Composition & Progress Summary',
+            title: 'Agent Promotion Target Report',
+            subtitle: 'Pristine Agro and Allied Multistate Co-operative Society Ltd. - Weighted Promotion Eligibility & Progress Summary',
             headers: $headers,
             rows: $rows,
             meta: [

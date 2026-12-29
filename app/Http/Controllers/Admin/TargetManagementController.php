@@ -4,17 +4,20 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Agent;
+use App\Models\AgentNotification;
 use App\Models\AgentRankTarget;
 use App\Models\AgentTargetAssignment;
 use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\CareerLevel;
 use App\Models\FinancialYear;
+use App\Services\AgentNotificationService;
 use App\Services\AgentTargetCalculationService;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class TargetManagementController extends Controller
@@ -468,6 +471,24 @@ class TargetManagementController extends Controller
             auditable: $assignment,
             newValues: $assignment->toArray()
         );
+
+        try {
+            app(AgentNotificationService::class)->notify(
+                agent: $agent,
+                category: AgentNotification::CATEGORY_CAREER,
+                type: 'custom_target_assigned',
+                title: 'Financial Year Target Updated',
+                body: 'Your target has been updated to ₹'.number_format($total, 2)." deposits (FD {$fdPct}% / RD {$rdPct}%) and {$assignment->recruitment_target} recruits effective {$assignment->effective_from->toDateString()}.",
+                entityType: AgentTargetAssignment::class,
+                entityId: $assignment->id,
+                linkRoute: '/career',
+                webLink: route('agent.performance'),
+                meta: 'CUSTOM_TARGET',
+                performedBy: auth()->user()
+            );
+        } catch (\Throwable $e) {
+            Log::warning("Custom target notification error for agent {$agent->id}: {$e->getMessage()}");
+        }
 
         return redirect()->back()
             ->with('success', "Custom target revision for {$agent->name} applied successfully with effective date {$assignment->effective_from->toDateString()}.");

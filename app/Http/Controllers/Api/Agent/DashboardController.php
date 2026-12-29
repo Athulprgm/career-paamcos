@@ -117,7 +117,8 @@ class DashboardController extends BaseAgentApiController
         }
 
         // 5. Lists
-        $pendingFollowUps = Lead::where('agent_id', $agentId)
+        $pendingFollowUps = Lead::with(['branch', 'interestedScheme', 'convertedCustomer', 'deposits.scheme'])
+            ->where('agent_id', $agentId)
             ->whereDate('follow_up_date', '<=', $today)
             ->whereNotIn('status', [Lead::STATUS_CONVERTED, Lead::STATUS_NOT_INTERESTED])
             ->orderBy('follow_up_date')
@@ -127,7 +128,8 @@ class DashboardController extends BaseAgentApiController
             ->values()
             ->all();
 
-        $recentLeads = Lead::where('agent_id', $agentId)
+        $recentLeads = Lead::with(['branch', 'interestedScheme', 'convertedCustomer', 'deposits.scheme'])
+            ->where('agent_id', $agentId)
             ->latest()
             ->limit(5)
             ->get()
@@ -135,7 +137,18 @@ class DashboardController extends BaseAgentApiController
             ->values()
             ->all();
 
-        $recentCommissions = Commission::where('agent_id', $agentId)
+        $recentCommissions = Commission::with([
+            'deposit.scheme',
+            'deposit.customer',
+            'deposit.lead',
+            'scheme',
+            'customer',
+            'lead',
+            'sourceAgent.rank',
+            'originalRank',
+            'rankAllocations.originalRank',
+        ])
+            ->where('agent_id', $agentId)
             ->latest()
             ->limit(5)
             ->get()

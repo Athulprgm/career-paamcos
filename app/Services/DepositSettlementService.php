@@ -41,7 +41,7 @@ class DepositSettlementService
         $type = strtoupper(trim((string) ($deposit->deposit_type ?: $deposit->scheme?->scheme_type ?: 'FD')));
         $freq = strtoupper(trim((string) ($deposit->collection_frequency ?: $deposit->scheme?->collection_frequency ?: 'ONE_TIME')));
 
-        if ($type === DepositScheme::TYPE_DD || $type === 'DAILY' || $type === 'PIGMY' || $freq === DepositScheme::FREQ_DAILY) {
+        if (DepositScheme::isDailyDepositType($type) || $freq === DepositScheme::FREQ_DAILY) {
             return DepositPreclosurePolicy::CATEGORY_DD;
         }
 

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Agent;
 
+use App\Models\AgentCashSettlement;
 use App\Models\DepositCollectionSubmission;
 use App\Models\PigmiCollection;
 use App\Models\PigmiCustomerAccount;
@@ -56,6 +57,10 @@ class PigmiController extends BaseAgentApiController
             ->where('status', PigmiCollection::STATUS_REJECTED)
             ->count();
 
+        $reversedCount = PigmiCollection::where('agent_id', $agent->id)
+            ->where('status', PigmiCollection::STATUS_REVERSED)
+            ->count();
+
         $authorizedPigmiIds = $this->assignmentService->getAgentAuthorizedPigmiAccountIds($agent);
         $pigmiAccountIdsFilter = empty($authorizedPigmiIds) ? [0] : $authorizedPigmiIds;
 
@@ -87,7 +92,7 @@ class PigmiController extends BaseAgentApiController
 
         $todayByMethod = PigmiCollection::where('agent_id', $agent->id)
             ->whereDate('collection_date', $today)
-            ->where('status', '!=', PigmiCollection::STATUS_REJECTED)
+            ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED])
             ->selectRaw('payment_method, COALESCE(SUM(amount), 0) as amt')
             ->groupBy('payment_method')
             ->pluck('amt', 'payment_method');
@@ -99,7 +104,7 @@ class PigmiController extends BaseAgentApiController
 
         $monthByMethod = PigmiCollection::where('agent_id', $agent->id)
             ->whereBetween('collection_date', [$monthStart, $monthEnd])
-            ->where('status', '!=', PigmiCollection::STATUS_REJECTED)
+            ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED])
             ->selectRaw('payment_method, COALESCE(SUM(amount), 0) as amt')
             ->groupBy('payment_method')
             ->pluck('amt', 'payment_method');
@@ -155,6 +160,36 @@ class PigmiController extends BaseAgentApiController
             ->where('status', DepositCollectionSubmission::STATUS_PENDING)
             ->sum('amount');
 
+        $verifiedPigmiCash = (float) PigmiCollection::where('agent_id', $agent->id)
+            ->where('payment_method', PigmiCollection::PAYMENT_METHOD_CASH)
+            ->where('status', PigmiCollection::STATUS_VERIFIED)
+            ->sum('amount');
+        $verifiedDepositCash = (float) DepositCollectionSubmission::where('agent_id', $agent->id)
+            ->where('payment_method', DepositCollectionSubmission::METHOD_CASH)
+            ->where('status', DepositCollectionSubmission::STATUS_VERIFIED)
+            ->sum('amount');
+        $totalCashCollected = round($verifiedPigmiCash + $verifiedDepositCash, 2);
+        $totalCashSettled = round((float) AgentCashSettlement::where('agent_id', $agent->id)
+            ->where('status', AgentCashSettlement::STATUS_SETTLED)
+            ->sum('settled_amount'), 2);
+        $recentSettlements = AgentCashSettlement::where('agent_id', $agent->id)
+            ->where('status', AgentCashSettlement::STATUS_SETTLED)
+            ->latest('settlement_date')
+            ->latest('id')
+            ->limit(5)
+            ->get()
+            ->map(fn (AgentCashSettlement $s): array => [
+                'id' => (int) $s->id,
+                'settlement_number' => (string) $s->settlement_number,
+                'settlement_date' => $s->settlement_date?->toDateString(),
+                'settled_amount' => round((float) $s->settled_amount, 2),
+                'reference_number' => $s->reference_number,
+                'notes' => $s->notes,
+                'settled_at' => $s->settled_at?->toISOString(),
+            ])
+            ->values()
+            ->all();
+
         $pigmiCustomerIds = (clone $pigmiAccountBase)->pluck('customer_id')->all();
         $depositCustomerIds = $authorizedDeposits->pluck('customer.id')->filter()->all();
         $totalAssignedCustomers = count(array_unique(array_merge($pigmiCustomerIds, $depositCustomerIds)));
@@ -186,6 +221,7 @@ class PigmiController extends BaseAgentApiController
                 'verified_count' => (int) ($verifiedStats?->cnt ?? 0),
                 'verified_amount' => (float) ($verifiedStats?->amt ?? 0),
                 'rejected_count' => (int) $rejectedCount,
+                'reversed_count' => (int) $reversedCount,
                 'assigned_customers_count' => $totalAssignedCustomers,
                 'assigned_pigmi_accounts_count' => count($authorizedPigmiIds),
                 'assigned_deposit_accounts_count' => $authorizedDeposits->count(),
@@ -201,6 +237,12 @@ class PigmiController extends BaseAgentApiController
                 'total_customer_verified' => (float) ($customerStats?->verified_sum ?? 0),
                 'today_date' => $today,
                 'month_range' => [$monthStart, $monthEnd],
+            ],
+            'cash_settlement_summary' => [
+                'total_cash_collected' => $totalCashCollected,
+                'total_settled' => $totalCashSettled,
+                'pending_settlement' => max(0.00, round($totalCashCollected - $totalCashSettled, 2)),
+                'recent_settlements' => $recentSettlements,
             ],
             'deposit_scheme_summary' => $schemeSummary,
             'limits' => $usage,
@@ -227,7 +269,7 @@ class PigmiController extends BaseAgentApiController
 
         $authorizedIds = $this->assignmentService->getAgentAuthorizedPigmiAccountIds($agent);
 
-        $query = PigmiCustomerAccount::with(['customer', 'branch:id,name,code'])
+        $query = PigmiCustomerAccount::with(['customer.kyc', 'branch:id,name,code'])
             ->whereIn('id', empty($authorizedIds) ? [0] : $authorizedIds)
             ->whereNull('deposit_id')
             ->whereHas('customer', fn ($q) => $q->where('status', 'ACTIVE'));
@@ -364,6 +406,9 @@ class PigmiController extends BaseAgentApiController
             'daily_expected_amount' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:9999999'],
             'target_amount' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:999999999'],
             'interest_rate' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
+            'tenure_years' => ['sometimes', 'nullable', 'integer', 'in:1,2,3'],
+            'deposit_scheme_id' => ['sometimes', 'nullable', 'integer', 'exists:deposit_schemes,id'],
+            'start_date' => ['sometimes', 'nullable', 'date'],
             'status' => ['sometimes', 'string', 'in:ACTIVE,INACTIVE,COMPLETED'],
             'dob' => ['nullable', 'string', 'max:30'],
             'date_of_birth' => ['nullable', 'string', 'max:30'],
@@ -388,8 +433,10 @@ class PigmiController extends BaseAgentApiController
             ->count();
         $todayCollected = (float) PigmiCollection::where('pigmi_customer_account_id', $updated->id)
             ->whereDate('collection_date', Carbon::today()->toDateString())
-            ->where('status', '!=', PigmiCollection::STATUS_REJECTED)
+            ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED])
             ->sum('amount');
+
+        $updated->loadMissing(['customer.kyc', 'branch:id,name,code']);
 
         return response()->json([
             'message' => 'Customer details updated successfully.',
@@ -406,7 +453,7 @@ class PigmiController extends BaseAgentApiController
         $this->ensurePigmiEnabled($agent);
 
         $authorizedIds = $this->assignmentService->getAgentAuthorizedPigmiAccountIds($agent);
-        $account = PigmiCustomerAccount::with(['customer', 'branch:id,name,code'])
+        $account = PigmiCustomerAccount::with(['customer.kyc', 'branch:id,name,code'])
             ->whereIn('id', empty($authorizedIds) ? [0] : $authorizedIds)
             ->where(function ($q) use ($id): void {
                 $q->where('id', $id)->orWhere('customer_id', $id);
@@ -454,7 +501,7 @@ class PigmiController extends BaseAgentApiController
 
         $todayCollected = (float) PigmiCollection::where('pigmi_customer_account_id', $account->id)
             ->whereDate('collection_date', Carbon::today()->toDateString())
-            ->where('status', '!=', PigmiCollection::STATUS_REJECTED)
+            ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED])
             ->sum('amount');
 
         return response()->json([
@@ -596,7 +643,7 @@ class PigmiController extends BaseAgentApiController
         $monthEnd = Carbon::today()->endOfMonth()->toDateString();
 
         $summaryBase = PigmiCollection::where('agent_id', $agent->id)
-            ->where('status', '!=', PigmiCollection::STATUS_REJECTED);
+            ->whereNotIn('status', [PigmiCollection::STATUS_REJECTED, PigmiCollection::STATUS_REVERSED]);
 
         $todayAmount = (float) (clone $summaryBase)->whereDate('collection_date', $today)->sum('amount');
         $monthAmount = (float) (clone $summaryBase)->whereBetween('collection_date', [$monthStart, $monthEnd])->sum('amount');
@@ -739,7 +786,7 @@ class PigmiController extends BaseAgentApiController
 
         $pdf = $this->pdfGenerator->generateTablePdf(
             $title,
-            'Pristine Agro / MultiCred Co-operative Society',
+            'Pristine Agro and Allied Multistate Co-operative Society Ltd.',
             ['Field', 'Details'],
             $rows,
             ['Receipt' => $receiptNo, 'Status' => (string) $collection->status]
@@ -794,12 +841,17 @@ class PigmiController extends BaseAgentApiController
             ? (int) $acc->last_collection_date->diffInDays(Carbon::today())
             : null;
 
+        $acc->loadMissing(['deposit:id,deposit_number', 'depositScheme:id,code,name']);
+
         return [
             'pigmi_customer_account_id' => (int) $acc->id,
             'pigmi_account_number' => (string) $acc->pigmi_account_number,
             'deposit_category' => 'DD_PIGMY',
             'deposit_id' => $acc->deposit_id ? (int) $acc->deposit_id : null,
+            'deposit_number' => $acc->deposit?->deposit_number,
             'deposit_scheme_id' => $acc->deposit_scheme_id ? (int) $acc->deposit_scheme_id : null,
+            'deposit_scheme_code' => $acc->depositScheme?->code,
+            'deposit_scheme_name' => $acc->depositScheme?->name,
             'tenure_years' => $acc->tenure_years ? (int) $acc->tenure_years : null,
             'start_date' => $acc->start_date?->toDateString(),
             'maturity_date' => $acc->maturity_date?->toDateString(),
@@ -811,8 +863,11 @@ class PigmiController extends BaseAgentApiController
             'dob' => $acc->customer?->date_of_birth?->toDateString(),
             'id_type' => $acc->customer?->kyc?->id_type,
             'id_number' => $acc->customer?->kyc?->id_number,
-            'id_photo_url' => $acc->customer?->kyc?->id_document_path
-                ? asset('storage/'.ltrim((string) $acc->customer->kyc->id_document_path, '/'))
+            'id_photo_url' => ($acc->customer?->kyc?->id_document_path && $acc->customer?->kyc?->id)
+                ? URL::temporarySignedRoute('pigmi.signed.evidence', now()->addMinutes(30), [
+                    'type' => 'kyc',
+                    'id' => $acc->customer->kyc->id,
+                ])
                 : null,
             'address' => $acc->customer?->address,
             'pin_code' => $acc->customer?->pin_code,
@@ -873,11 +928,13 @@ class PigmiController extends BaseAgentApiController
             'remarks' => $c->remarks,
             'verification_remarks' => $c->verification_remarks,
             'rejection_reason' => $c->rejection_reason,
+            'reversal_reason' => $c->reversal_reason,
             'ledger_before_balance' => $c->ledger_before_balance !== null ? (float) $c->ledger_before_balance : null,
             'ledger_after_balance' => $c->ledger_after_balance !== null ? (float) $c->ledger_after_balance : null,
             'verified_by' => $c->relationLoaded('verifier') ? $c->verifier?->name : null,
             'verified_at' => $c->verified_at?->toISOString(),
             'rejected_at' => $c->rejected_at?->toISOString(),
+            'reversed_at' => $c->reversed_at?->toISOString(),
             'created_at' => $c->created_at?->toISOString(),
             'receipt_url' => $c->isVerified()
                 ? URL::temporarySignedRoute('pigmi.signed.receipt', now()->addMinutes(30), ['pigmiCollection' => $c->id])

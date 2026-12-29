@@ -240,19 +240,36 @@ class PrideVoucherService
      */
     public function forCommission(Commission $commission): array
     {
-        $commission->loadMissing(['agent.rank', 'branch', 'deposit.scheme', 'customer', 'creator', 'approver', 'payer']);
+        $commission->loadMissing(['agent.rank', 'branch', 'deposit.scheme', 'customer', 'creator', 'approver', 'payer', 'rankAllocations.originalRank']);
 
         $amount = (float) $commission->calculated_amount;
         $recovered = (float) $commission->clawback_deducted_amount;
         $netAmount = $commission->net_payable_amount;
+        $directSummary = $commission->getDirectComponentSummary();
+        $directNarrationSuffix = '';
+        if ($directSummary['has_dual_components']) {
+            $componentDetails = implode(' + ', array_map(
+                fn (array $c): string => match ($c['component_type']) {
+                    'facilitator' => 'Facilitator ',
+                    'own_rank' => 'Own Rank ',
+                    default => '',
+                }."R{$c['rank_level']} ".number_format($c['rate'], 3).'% (₹'.CurrencyFormatter::formatIndianNumber($c['allocated_amount'], 2).')',
+                $directSummary['components']
+            ));
+            $directNarrationSuffix = count($directSummary['components']) > 2
+                ? " [Cumulative {$directSummary['ranks_summary']}: {$componentDetails}]"
+                : " [{$componentDetails}]";
+        }
+
         $lines = [
             [
                 'account_head' => 'Agency Mobilization Commission Expense',
                 'narration' => sprintf(
-                    '%s (%s%% on Base ₹%s) — Deposit %s (%s)',
+                    '%s (%s%% on Base ₹%s)%s — Deposit %s (%s)',
                     $commission->getAllocationTypeLabel(),
-                    number_format((float) $commission->rate, 2),
+                    number_format((float) $commission->rate, 3),
                     CurrencyFormatter::formatIndianNumber((float) $commission->base_amount, 2),
+                    $directNarrationSuffix,
                     $commission->deposit?->deposit_number ?? 'N/A',
                     $commission->period ?? '—'
                 ),

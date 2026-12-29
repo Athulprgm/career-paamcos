@@ -256,6 +256,14 @@ class SyncFdCommissionSchemesCommand extends Command
                         continue;
                     }
 
+                    // Own joining deposits follow Year 1 R1 and Year 2+ SUM(R1 → RN) via planGapDistribution();
+                    // skip legacy single-rank mutation to preserve cumulative totals and rank allocation snapshots.
+                    if ($deposit->isJoiningDepositOf($agent)) {
+                        $this->line("  Skipped own joining deposit [{$deposit->deposit_number}] (use commission:audit-reconcile instead).");
+
+                        continue;
+                    }
+
                     $exactYear = max(1, $tenureYears);
                     $rule = $commissionService->findApplicableRuleForDeposit($deposit, $exactYear);
                     if (! $rule) {

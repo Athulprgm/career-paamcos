@@ -8,6 +8,7 @@ use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\CollectionCustomerAssignment;
 use App\Models\Customer;
+use App\Models\CustomerKyc;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
 use App\Models\DepositCollectionSubmission;
@@ -16,6 +17,7 @@ use App\Models\PigmiAgentSetting;
 use App\Models\PigmiCollection;
 use App\Models\PigmiCustomerAccount;
 use App\Models\PigmiCustomerLedger;
+use App\Services\CurrencyFormatter;
 use App\Services\DepositSchemeCollectionService;
 use App\Services\NumberingService;
 use App\Services\PigmiCollectionService;
@@ -1460,6 +1462,56 @@ class PigmiController extends Controller
     }
 
     /**
+     * Public cryptographically signed deposit collection receipt for Flutter mobile WebView/browser access.
+     */
+    public function signedDepositReceipt(DepositCollectionSubmission $submission): View
+    {
+        if ($submission->isRejected() || $submission->isReversed()) {
+            abort(403, 'Receipt is not available for rejected or reversed submissions.');
+        }
+
+        $submission->load(['deposit', 'scheme', 'customer', 'agent', 'branch', 'verifiedBy']);
+        $isPending = $submission->isPending();
+        $receiptNumber = $isPending
+            ? $submission->collection_number.'-ACK'
+            : (trim((string) $submission->receipt_number) !== '' ? (string) $submission->receipt_number : ($submission->collection_number ?: 'deposit-receipt-'.$submission->id));
+
+        return view('agent.pigmi.receipt', [
+            'isDeposit' => true,
+            'isPending' => $isPending,
+            'receiptNumber' => $receiptNumber,
+            'collectionNumber' => (string) $submission->collection_number,
+            'accountLabel' => 'Deposit A/C',
+            'accountNumber' => (string) ($submission->deposit?->deposit_number ?? ''),
+            'schemeName' => (string) ($submission->scheme?->name ?? 'Deposit'),
+            'customerName' => (string) ($submission->customer?->name ?? ''),
+            'customerNumber' => (string) ($submission->customer?->customer_number ?? ''),
+            'customerMobile' => (string) ($submission->customer?->mobile ?? ''),
+            'customerEmail' => $submission->customer?->email,
+            'branchName' => $submission->branch?->name,
+            'branchCode' => $submission->branch?->code,
+            'agentName' => (string) ($submission->agent?->name ?? ''),
+            'agentCode' => (string) ($submission->agent?->agent_id ?? ''),
+            'amount' => (float) $submission->amount,
+            'amountInWords' => CurrencyFormatter::toWords((float) $submission->amount, true),
+            'collectionDate' => $submission->collection_date?->format('d M Y'),
+            'paymentMethod' => (string) $submission->payment_method,
+            'utrNumber' => (string) ($submission->utr_number ?? ''),
+            'bankName' => $submission->qr_bank_name,
+            'upiId' => $submission->qr_upi_id,
+            'ledgerBeforeBalance' => (float) ($submission->ledger_before_balance ?? 0),
+            'ledgerAfterBalance' => (float) ($submission->ledger_after_balance ?? 0),
+            'verifiedBy' => $submission->verifiedBy?->name,
+            'verifiedAt' => $submission->verified_at?->format('d M Y, h:i A'),
+            'status' => (string) $submission->status,
+            'backUrl' => null,
+            'pdfUrl' => null,
+            'emailActionUrl' => null,
+            'whatsappMessage' => null,
+        ]);
+    }
+
+    /**
      * Authenticated Admin view/download of Pigmi UPI payment screenshot evidence.
      */
     public function collectionEvidence(PigmiCollection $pigmiCollection): StreamedResponse
@@ -1485,9 +1537,11 @@ class PigmiController extends Controller
      */
     public function signedEvidence(string $type, int $id): StreamedResponse
     {
-        $path = $type === 'deposit'
-            ? DepositCollectionSubmission::findOrFail($id)->screenshot_path
-            : PigmiCollection::findOrFail($id)->screenshot_path;
+        $path = match ($type) {
+            'deposit' => DepositCollectionSubmission::findOrFail($id)->screenshot_path,
+            'kyc' => CustomerKyc::findOrFail($id)->id_document_path,
+            default => PigmiCollection::findOrFail($id)->screenshot_path,
+        };
 
         return $this->streamEvidenceFile($path);
     }
@@ -1707,7 +1761,7 @@ class PigmiController extends Controller
 
             $pdfBinary = $this->pdfGenerator->generateTablePdf(
                 title: $report['title'],
-                subtitle: 'Pristine Agro Co-operative Society - MultiCred Pigmi Collection Module',
+                subtitle: 'Pristine Agro and Allied Multistate Co-operative Society Ltd. - Pigmi Collection Module',
                 headers: $report['headers'],
                 rows: $report['rows'],
                 meta: $meta

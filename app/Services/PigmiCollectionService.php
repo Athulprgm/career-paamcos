@@ -10,9 +10,13 @@ use App\Models\AuditLog;
 use App\Models\CareerLevel;
 use App\Models\CollectionAssignmentHistory;
 use App\Models\CollectionCustomerAssignment;
+use App\Models\CollectionPayment;
+use App\Models\Commission;
+use App\Models\CommissionRankAllocation;
 use App\Models\Customer;
 use App\Models\CustomerKyc;
 use App\Models\Deposit;
+use App\Models\DepositCollection;
 use App\Models\DepositCollectionSubmission;
 use App\Models\DepositScheme;
 use App\Models\MailDeliveryLog;
@@ -364,6 +368,26 @@ class PigmiCollectionService
                 branchId: $agent->branch_id,
                 user: $actor
             );
+
+            try {
+                $this->notificationService->notify(
+                    agent: $agent,
+                    category: AgentNotification::CATEGORY_PIGMI,
+                    type: 'pigmi_limits_updated',
+                    title: $enabled ? 'Collection Permissions & Limits Updated' : 'Collection Permission Disabled',
+                    body: $enabled
+                        ? 'Your collection permissions or transaction limits have been updated by administration.'
+                        : 'Your Pigmi collection access has been disabled by administration.',
+                    entityType: PigmiAgentSetting::class,
+                    entityId: $updated->id,
+                    linkRoute: '/pigmi',
+                    webLink: route('agent.pigmi.dashboard'),
+                    meta: $enabled ? 'ENABLED' : 'DISABLED',
+                    performedBy: $actor
+                );
+            } catch (\Throwable $e) {
+                Log::warning("Pigmi limits notification error for agent {$agent->id}: {$e->getMessage()}");
+            }
 
             return $updated;
         });
@@ -771,6 +795,15 @@ class PigmiCollectionService
             $accountData = [];
             if (array_key_exists('daily_expected_amount', $data)) {
                 $accountData['daily_expected_amount'] = $data['daily_expected_amount'];
+            }
+            if (array_key_exists('deposit_scheme_id', $data)) {
+                $accountData['deposit_scheme_id'] = $data['deposit_scheme_id'];
+            }
+            if (array_key_exists('tenure_years', $data)) {
+                $accountData['tenure_years'] = $data['tenure_years'];
+            }
+            if (array_key_exists('start_date', $data) && ! empty($data['start_date'])) {
+                $accountData['start_date'] = $data['start_date'];
             }
             if (array_key_exists('interest_rate', $data) && $data['interest_rate'] !== null && $data['interest_rate'] !== '') {
                 $accountData['interest_rate'] = $data['interest_rate'];
@@ -1704,6 +1737,10 @@ class PigmiCollectionService
                 'ledger_after_balance' => $outstandingAfter,
             ]);
 
+            if ($lockedAccount->deposit_id) {
+                $this->syncVerifiedCollectionToDailyDeposit($lockedCollection, $lockedAccount, $actor, $remarks);
+            }
+
             $balanceSummary = $hasFixedTarget
                 ? 'Confirmed customer outstanding balance updated from ₹'.number_format($outstandingBefore, 2).' to ₹'.number_format($outstandingAfter, 2).'.'
                 : 'Confirmed customer verified savings updated from ₹'.number_format($verifiedBefore, 2).' to ₹'.number_format($verifiedAfter, 2).'.';
@@ -1730,6 +1767,26 @@ class PigmiCollectionService
 
             return $lockedCollection->fresh(['customer', 'agent', 'pigmiCustomerAccount', 'branch', 'verifier']);
         });
+
+        $verifiedAccount = $verified->pigmiCustomerAccount;
+        if ($verifiedAccount && $verifiedAccount->deposit_id) {
+            $linkedDeposit = Deposit::with('scheme')->find($verifiedAccount->deposit_id);
+            if ($linkedDeposit) {
+                try {
+                    app(PromotionTargetService::class)->recordContributionForDeposit($linkedDeposit->fresh(), $actor);
+                } catch (\Throwable $e) {
+                    Log::warning("Promotion contribution sync error on Pigmi verify [{$verified->collection_number}]: {$e->getMessage()}");
+                }
+            }
+        } elseif ($verifiedAccount && $verifiedAccount->deposit_scheme_id) {
+            try {
+                app(CommissionService::class)->generateForPigmiCollection($verified, $actor);
+            } catch (ValidationException $e) {
+                Log::info("Pigmi commission skipped for [{$verified->collection_number}]: ".$e->getMessage());
+            } catch (\Throwable $e) {
+                Log::warning("Pigmi commission generation error [{$verified->collection_number}]: {$e->getMessage()}");
+            }
+        }
 
         $this->notifyAgentOutcome($verified, 'verified', $actor);
 
@@ -1940,6 +1997,12 @@ class PigmiCollectionService
                 ]);
             }
 
+            if ($account->deposit_id) {
+                $this->reverseSyncedDailyDepositCollection($lockedCollection, $account, $actor, $cleanReason);
+            } else {
+                app(CommissionService::class)->reverseForPigmiCollection($lockedCollection, $actor, $cleanReason);
+            }
+
             $account->update([
                 'target_amount' => $targetAmount,
                 'total_verified_deposits' => $verifiedAfter,
@@ -1989,7 +2052,10 @@ class PigmiCollectionService
                 user: $actor
             );
 
-            return $lockedCollection->fresh(['customer', 'agent', 'pigmiCustomerAccount', 'branch', 'reverser']);
+            $reversed = $lockedCollection->fresh(['customer', 'agent', 'pigmiCustomerAccount', 'branch', 'reverser']);
+            $this->notifyAgentOutcome($reversed, 'reversed', $actor);
+
+            return $reversed;
         });
     }
 
@@ -2019,6 +2085,20 @@ class PigmiCollectionService
                     meta: PigmiCollection::STATUS_VERIFIED,
                     performedBy: $actor
                 );
+            } elseif ($outcome === 'reversed') {
+                $this->notificationService->notify(
+                    agent: $agent,
+                    category: AgentNotification::CATEGORY_PIGMI,
+                    type: 'pigmi_collection_reversed',
+                    title: "Pigmi Payment Reversed (₹{$amt})",
+                    body: "Collection #{$collection->collection_number} for {$custName} ({$refLabel}) was reversed: {$collection->reversal_reason}",
+                    entityType: PigmiCollection::class,
+                    entityId: $collection->id,
+                    linkRoute: "/pigmi/collections/{$collection->id}",
+                    webLink: route('agent.pigmi.dashboard'),
+                    meta: PigmiCollection::STATUS_REVERSED,
+                    performedBy: $actor
+                );
             } else {
                 $this->notificationService->notify(
                     agent: $agent,
@@ -2036,6 +2116,399 @@ class PigmiCollectionService
             }
         } catch (\Throwable $e) {
             Log::warning("Pigmi notification error for collection {$collection->collection_number}: ".$e->getMessage());
+        }
+    }
+
+    /**
+     * Synchronize a DD (Daily Deposit) account with its corresponding PigmiCustomerAccount.
+     * Leaves standalone accounts untouched if already linked to a different deposit.
+     */
+    public function syncAccountForDailyDeposit(Deposit $deposit, ?User $actor = null): ?PigmiCustomerAccount
+    {
+        $deposit->loadMissing('scheme');
+        $type = strtoupper((string) ($deposit->deposit_type ?: $deposit->scheme?->scheme_type ?: ''));
+        $freq = strtoupper((string) ($deposit->collection_frequency ?: $deposit->scheme?->collection_frequency ?: ''));
+
+        if (! DepositScheme::isDailyDepositType($type) && $freq !== DepositScheme::FREQ_DAILY) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($deposit, $actor): ?PigmiCustomerAccount {
+            $account = PigmiCustomerAccount::withTrashed()
+                ->where('customer_id', $deposit->customer_id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($account && $account->deposit_id !== null && (int) $account->deposit_id !== (int) $deposit->id) {
+                return null;
+            }
+
+            if ($account && $account->trashed()) {
+                $account->restore();
+            }
+
+            $totalPaid = round((float) $deposit->collections()->sum('paid_amount'), 2);
+            $tenureYears = max(1, min(3, $deposit->getTenureInYears() ?: 1));
+            $startDate = $deposit->start_date?->toDateString() ?? now()->toDateString();
+            $maturityDate = $deposit->maturity_date?->toDateString()
+                ?? Carbon::parse($startDate)->addYearsNoOverflow($tenureYears)->toDateString();
+            $interestRate = (float) ($deposit->interest_rate ?: PigmiCustomerAccount::standardRateForTenureYears($tenureYears));
+            $assignedAgentId = $deposit->agent_id ?: $account?->assigned_agent_id;
+            $status = match (strtoupper((string) $deposit->status)) {
+                Deposit::STATUS_CLOSED, Deposit::STATUS_MATURED => PigmiCustomerAccount::STATUS_COMPLETED,
+                Deposit::STATUS_REJECTED => PigmiCustomerAccount::STATUS_INACTIVE,
+                default => PigmiCustomerAccount::STATUS_ACTIVE,
+            };
+
+            $payload = [
+                'deposit_id' => $deposit->id,
+                'deposit_scheme_id' => $deposit->deposit_scheme_id,
+                'assigned_agent_id' => $assignedAgentId,
+                'branch_id' => $deposit->branch_id,
+                'tenure_years' => $tenureYears,
+                'start_date' => $startDate,
+                'maturity_date' => $maturityDate,
+                'daily_expected_amount' => round((float) $deposit->amount, 2),
+                'interest_rate' => $interestRate,
+                'total_verified_deposits' => $account
+                    ? max((float) $account->total_verified_deposits, $totalPaid)
+                    : $totalPaid,
+                'status' => $status,
+                'assigned_by' => $actor?->id ?? $account?->assigned_by,
+                'assigned_at' => $assignedAgentId ? ($account?->assigned_at ?? now()) : null,
+            ];
+
+            if ($account) {
+                $targetAmount = (float) $account->target_amount;
+                $payload['outstanding_balance'] = $targetAmount > 0
+                    ? max(0.00, round($targetAmount - (float) $payload['total_verified_deposits'], 2))
+                    : 0.00;
+                $wasUnlinked = $account->deposit_id === null;
+                $account->update($payload);
+
+                if ($wasUnlinked) {
+                    AuditLog::record(
+                        event: 'pigmi_dd_deposit_linked',
+                        description: "Linked Pigmi account [{$account->pigmi_account_number}] to DD deposit [{$deposit->deposit_number}].",
+                        auditable: $account,
+                        newValues: ['deposit_id' => $deposit->id, 'deposit_scheme_id' => $deposit->deposit_scheme_id],
+                        branchId: $deposit->branch_id,
+                        user: $actor
+                    );
+                }
+
+                return $account->fresh(['customer', 'assignedAgent', 'branch', 'deposit']);
+            }
+
+            $payload['customer_id'] = $deposit->customer_id;
+            $payload['pigmi_account_number'] = $this->numberingService->generateNext('pigmi_account');
+            $payload['target_amount'] = 0.00;
+            $payload['outstanding_balance'] = 0.00;
+            $payload['notes'] = "Auto-synced from DD deposit {$deposit->deposit_number}";
+
+            $created = PigmiCustomerAccount::create($payload);
+
+            AuditLog::record(
+                event: 'pigmi_dd_deposit_linked',
+                description: "Created Pigmi account [{$created->pigmi_account_number}] synced to DD deposit [{$deposit->deposit_number}].",
+                auditable: $created,
+                newValues: ['deposit_id' => $deposit->id, 'deposit_scheme_id' => $deposit->deposit_scheme_id],
+                branchId: $deposit->branch_id,
+                user: $actor
+            );
+
+            return $created->fresh(['customer', 'assignedAgent', 'branch', 'deposit']);
+        });
+    }
+
+    /**
+     * Allocate a verified Pigmi collection onto its linked DD deposit's installments
+     * so DepositCollection, CollectionPayment, and Commission stay synchronized.
+     */
+    private function syncVerifiedCollectionToDailyDeposit(
+        PigmiCollection $lockedCollection,
+        PigmiCustomerAccount $lockedAccount,
+        User $actor,
+        ?string $remarks = null
+    ): void {
+        $deposit = Deposit::with(['scheme', 'collections'])
+            ->whereKey($lockedAccount->deposit_id)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $deposit || (! $deposit->isActive() && ! $deposit->isMatured())) {
+            return;
+        }
+
+        $type = strtoupper((string) ($deposit->deposit_type ?: $deposit->scheme?->scheme_type ?: ''));
+        $freq = strtoupper((string) ($deposit->collection_frequency ?: $deposit->scheme?->collection_frequency ?: DepositScheme::FREQ_DAILY));
+        if (! DepositScheme::isDailyDepositType($type) && $freq !== DepositScheme::FREQ_DAILY) {
+            return;
+        }
+
+        $marker = "Synced from Pigmi collection {$lockedCollection->collection_number}";
+        if (CollectionPayment::where('deposit_id', $deposit->id)->where('notes', $marker)->exists()) {
+            return;
+        }
+
+        $remaining = round((float) $lockedCollection->amount, 2);
+        $paymentMethod = $lockedCollection->payment_method === PigmiCollection::PAYMENT_METHOD_CASH
+            ? DepositCollection::METHOD_CASH
+            : DepositCollection::METHOD_UPI;
+        $reference = $lockedCollection->utr_number ?: $lockedCollection->receipt_number;
+        $collDate = $lockedCollection->collection_date?->toDateString() ?? now()->toDateString();
+        $sourcingAgentId = $deposit->agent_id ?? $lockedCollection->agent_id;
+
+        $openInstallments = DepositCollection::where('deposit_id', $deposit->id)
+            ->whereNotIn('status', [DepositCollection::STATUS_PAID, DepositCollection::STATUS_CANCELLED])
+            ->orderBy('installment_number')
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($openInstallments as $inst) {
+            if ($remaining <= 0) {
+                break;
+            }
+
+            $dueLeft = $inst->outstanding_amount;
+            if ($dueLeft <= 0) {
+                continue;
+            }
+
+            $apply = min($remaining, $dueLeft);
+            $newPaid = round((float) $inst->paid_amount + $apply, 2);
+            $isFullyPaid = $newPaid >= round((float) $inst->due_amount, 2);
+
+            CollectionPayment::create([
+                'deposit_collection_id' => $inst->id,
+                'deposit_id' => $deposit->id,
+                'customer_id' => $deposit->customer_id,
+                'branch_id' => $deposit->branch_id,
+                'agent_id' => $lockedCollection->agent_id,
+                'amount' => $apply,
+                'penalty_amount' => 0.00,
+                'payment_date' => $collDate,
+                'payment_method' => $paymentMethod,
+                'reference_number' => $reference,
+                'collected_by' => $actor->id,
+                'notes' => $marker,
+            ]);
+
+            $inst->update([
+                'paid_amount' => $newPaid,
+                'collection_date' => $collDate,
+                'payment_method' => $paymentMethod,
+                'reference_number' => $reference,
+                'collected_by' => $actor->id,
+                'status' => $isFullyPaid ? DepositCollection::STATUS_PAID : DepositCollection::STATUS_PARTIAL,
+                'verified_by' => $actor->id,
+                'verified_at' => now(),
+                'verification_status' => DepositCollection::VERIFY_VERIFIED,
+                'verification_remarks' => $remarks,
+            ]);
+
+            $remaining = round($remaining - $apply, 2);
+        }
+
+        $lastInstNum = (int) DepositCollection::where('deposit_id', $deposit->id)->max('installment_number');
+        $lastDueDate = DepositCollection::where('deposit_id', $deposit->id)->max('due_date');
+        $cursorDate = $lastDueDate ? Carbon::parse($lastDueDate) : ($deposit->start_date ? Carbon::parse($deposit->start_date) : Carbon::today());
+        $installmentDueAmount = max(1.00, round((float) $deposit->amount, 2));
+        $createdIterations = 0;
+
+        while ($remaining > 0 && $createdIterations < 1200) {
+            $createdIterations++;
+            $lastInstNum++;
+            $cursorDate = $cursorDate->copy()->addDay();
+            $apply = min($remaining, $installmentDueAmount);
+            $isFullyPaid = $apply >= $installmentDueAmount;
+
+            $attributes = [
+                'deposit_id' => $deposit->id,
+                'customer_id' => $deposit->customer_id,
+                'branch_id' => $deposit->branch_id,
+                'agent_id' => $sourcingAgentId,
+                'installment_number' => $lastInstNum,
+                'due_date' => $cursorDate->toDateString(),
+                'due_amount' => $installmentDueAmount,
+                'paid_amount' => 0.00,
+                'status' => DepositCollection::STATUS_DUE,
+                'verification_status' => DepositCollection::VERIFY_UNVERIFIED,
+                'notes' => "Daily installment synced from Pigmi collection {$lockedCollection->collection_number}",
+            ];
+
+            $newInst = DepositCollection::onlyTrashed()
+                ->where('deposit_id', $deposit->id)
+                ->where('installment_number', $lastInstNum)
+                ->lockForUpdate()
+                ->first();
+
+            if ($newInst) {
+                $newInst->restore();
+                $newInst->update($attributes);
+            } else {
+                $newInst = DepositCollection::create($attributes);
+            }
+
+            CollectionPayment::create([
+                'deposit_collection_id' => $newInst->id,
+                'deposit_id' => $deposit->id,
+                'customer_id' => $deposit->customer_id,
+                'branch_id' => $deposit->branch_id,
+                'agent_id' => $lockedCollection->agent_id,
+                'amount' => $apply,
+                'penalty_amount' => 0.00,
+                'payment_date' => $collDate,
+                'payment_method' => $paymentMethod,
+                'reference_number' => $reference,
+                'collected_by' => $actor->id,
+                'notes' => $marker,
+            ]);
+
+            $newInst->update([
+                'paid_amount' => $apply,
+                'collection_date' => $collDate,
+                'payment_method' => $paymentMethod,
+                'reference_number' => $reference,
+                'collected_by' => $actor->id,
+                'status' => $isFullyPaid ? DepositCollection::STATUS_PAID : DepositCollection::STATUS_PARTIAL,
+                'verified_by' => $actor->id,
+                'verified_at' => now(),
+                'verification_status' => DepositCollection::VERIFY_VERIFIED,
+                'verification_remarks' => $remarks,
+            ]);
+
+            $remaining = round($remaining - $apply, 2);
+        }
+    }
+
+    /**
+     * Reverse any DepositCollection / CollectionPayment / Commission rows synced from a Pigmi collection.
+     *
+     * @throws ValidationException
+     */
+    private function reverseSyncedDailyDepositCollection(
+        PigmiCollection $lockedCollection,
+        PigmiCustomerAccount $account,
+        User $actor,
+        string $cleanReason
+    ): void {
+        $marker = "Synced from Pigmi collection {$lockedCollection->collection_number}";
+        $payments = CollectionPayment::where('deposit_id', $account->deposit_id)
+            ->where('notes', $marker)
+            ->lockForUpdate()
+            ->get();
+
+        if ($payments->isEmpty()) {
+            return;
+        }
+
+        $affectedPaymentIds = $payments->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $affectedCollectionIds = $payments->pluck('deposit_collection_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+
+        $commissions = Commission::where('status', '!=', Commission::STATUS_REJECTED)
+            ->where(function ($q) use ($affectedCollectionIds, $affectedPaymentIds): void {
+                if ($affectedCollectionIds !== []) {
+                    $q->whereIn('deposit_collection_id', $affectedCollectionIds);
+                }
+                if ($affectedPaymentIds !== []) {
+                    $q->orWhereIn('collection_payment_id', $affectedPaymentIds);
+                }
+            })
+            ->lockForUpdate()
+            ->get();
+
+        if ($commissions->contains(fn (Commission $c): bool => $c->isPaid())) {
+            throw ValidationException::withMessages([
+                'status' => 'Cannot reverse this Pigmi collection because one or more synced DD deposit commissions have already been PAID.',
+            ]);
+        }
+
+        // Preserve upfront deposit-level scheduled commissions; only unlink them from the reversed installment.
+        $scheduledIds = CommissionRankAllocation::whereIn('commission_ledger_id', $commissions->pluck('id'))
+            ->where('source_type', CommissionRankAllocation::SOURCE_DEPOSIT)
+            ->pluck('commission_ledger_id');
+        if ($scheduledIds->isNotEmpty()) {
+            Commission::whereKey($scheduledIds)->update(['deposit_collection_id' => null]);
+            $commissions = $commissions->reject(fn (Commission $c): bool => $scheduledIds->contains($c->id));
+        }
+
+        $reversedAt = now();
+        $rejectionReason = "Pigmi collection [{$lockedCollection->collection_number}] reversed: {$cleanReason}";
+
+        foreach ($commissions as $comm) {
+            if (! in_array($comm->status, [Commission::STATUS_PENDING, Commission::STATUS_APPROVED, Commission::STATUS_PAYABLE], true)) {
+                continue;
+            }
+
+            $oldStatus = $comm->status;
+            $comm->update([
+                'status' => Commission::STATUS_REJECTED,
+                'rejected_by' => $actor->id,
+                'rejected_at' => $reversedAt,
+                'rejection_reason' => $rejectionReason,
+            ]);
+
+            CommissionRankAllocation::where('commission_ledger_id', $comm->id)
+                ->where('status', CommissionRankAllocation::STATUS_ACTIVE)
+                ->update([
+                    'status' => CommissionRankAllocation::STATUS_REVERSED,
+                    'active_unique_key' => null,
+                ]);
+
+            AuditLog::record(
+                event: 'deposit_collection_commission_reversed',
+                description: "Commission [{$comm->commission_number}] reversed due to reversal of Pigmi collection [{$lockedCollection->collection_number}]. Reason: {$cleanReason}.",
+                auditable: $comm,
+                oldValues: ['status' => $oldStatus],
+                newValues: ['status' => Commission::STATUS_REJECTED, 'rejection_reason' => $rejectionReason],
+                amount: (float) $comm->commission_amount,
+                branchId: $lockedCollection->branch_id,
+                user: $actor
+            );
+        }
+
+        $today = Carbon::today();
+        foreach ($payments as $payment) {
+            $instId = (int) $payment->deposit_collection_id;
+            $paymentAmount = (float) $payment->amount;
+            $payment->delete();
+
+            $inst = DepositCollection::whereKey($instId)->lockForUpdate()->first();
+            if (! $inst) {
+                continue;
+            }
+
+            $newPaid = max(0.00, round((float) $inst->paid_amount - $paymentAmount, 2));
+            $hasRemaining = CollectionPayment::where('deposit_collection_id', $inst->id)->exists();
+            $wasAutoCreated = str_starts_with((string) ($inst->notes ?? ''), 'Daily installment synced from Pigmi collection '.$lockedCollection->collection_number);
+
+            if ($newPaid <= 0 && ! $hasRemaining) {
+                $inst->update([
+                    'paid_amount' => 0.00,
+                    'status' => $wasAutoCreated
+                        ? DepositCollection::STATUS_CANCELLED
+                        : (($inst->due_date && $inst->due_date->lt($today)) ? DepositCollection::STATUS_OVERDUE : DepositCollection::STATUS_DUE),
+                    'collection_date' => null,
+                    'payment_method' => null,
+                    'reference_number' => null,
+                    'collected_by' => null,
+                    'verified_by' => null,
+                    'verified_at' => null,
+                    'verification_status' => DepositCollection::VERIFY_UNVERIFIED,
+                    'verification_remarks' => null,
+                ]);
+                if ($wasAutoCreated) {
+                    $inst->delete();
+                }
+            } else {
+                $inst->update([
+                    'paid_amount' => $newPaid,
+                    'status' => $newPaid <= 0
+                        ? (($inst->due_date && $inst->due_date->lt($today)) ? DepositCollection::STATUS_OVERDUE : DepositCollection::STATUS_DUE)
+                        : DepositCollection::STATUS_PARTIAL,
+                ]);
+            }
         }
     }
 

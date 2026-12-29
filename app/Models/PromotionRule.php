@@ -453,7 +453,7 @@ class PromotionRule extends Model
         $targets = $this->getTenureTargetPercentages();
         $type = strtoupper(trim($depositType));
 
-        if (in_array($type, ['DD', 'DAILY', 'DAILY DEPOSIT'], true)) {
+        if (DepositScheme::isDailyDepositType($type)) {
             $schemeKey = 'dd';
         } elseif (in_array($type, ['RD', 'RECURRING', 'RECURRING DEPOSIT'], true)) {
             $schemeKey = 'rd';

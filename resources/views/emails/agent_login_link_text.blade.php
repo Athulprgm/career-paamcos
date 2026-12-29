@@ -6,6 +6,9 @@ Hello {{ $agent->name }},
 Use the link below to access your {{ $appName }} Agent Portal:
 {{ $loginLink }}
 
+Download the Agent Mobile App (APK / Google Play):
+{{ route('app.download') }}
+
 Account Summary:
 - Agent ID: {{ $agent->member_code ?? $agent->agent_id }}
 - Registered Email: {{ $agent->email }}

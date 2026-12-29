@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Mail\AccountWelcomeMail;
 use App\Mail\AgentLoginLinkMail;
 use App\Models\Agent;
+use App\Models\AgentDeviceToken;
 use App\Models\AgentProfileChangeRequest;
 use App\Models\AgentRank;
 use App\Models\AuditLog;
@@ -744,6 +745,11 @@ class AgentController extends Controller
         $this->authorizeRecruitStatusChange($agent, $newStatus);
         $agent->update(['status' => $newStatus]);
 
+        if ($newStatus !== 'active') {
+            $agent->user?->tokens()->delete();
+            AgentDeviceToken::where('agent_id', $agent->id)->update(['is_active' => false]);
+        }
+
         $actionWord = $newStatus === 'active' ? 'activated' : 'deactivated';
 
         AuditLog::record(
@@ -932,6 +938,8 @@ class AgentController extends Controller
 
         $oldStatus = $agent->status;
         $agent->update(['status' => Agent::STATUS_REJECTED]);
+        $agent->user?->tokens()->delete();
+        AgentDeviceToken::where('agent_id', $agent->id)->update(['is_active' => false]);
 
         AuditLog::record(
             event: 'agent_rejected',

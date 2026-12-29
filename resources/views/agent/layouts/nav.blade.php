@@ -323,6 +323,20 @@
     </a>
 </div>
 
+<!-- Download Agent App -->
+<div class="tree-diagram-wrap">
+    <a href="{{ route('app.download') }}"
+       target="_blank"
+       rel="noopener"
+       class="tree-root-item"
+       data-tooltip="Download Agent App">
+        <span class="d-flex align-items-center gap-2">
+            <i class="bi bi-phone"></i>
+            <span>Download App</span>
+        </span>
+    </a>
+</div>
+
 <!-- Profile -->
 <div class="tree-diagram-wrap">
     <a href="{{ route('superadmin.profile') }}"

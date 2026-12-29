@@ -456,7 +456,7 @@ class PigmiDepositController extends Controller
 
         $pdf = $this->pdfGenerator->generateTablePdf(
             $title,
-            'Pristine Agro / MultiCred Co-operative Society',
+            'Pristine Agro and Allied Multistate Co-operative Society Ltd.',
             ['Field', 'Details'],
             $rows,
             ['Receipt' => $receiptNo, 'Status' => (string) $submission->status]

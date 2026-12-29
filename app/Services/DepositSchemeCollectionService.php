@@ -15,6 +15,7 @@ use App\Models\DepositScheme;
 use App\Models\MailDeliveryLog;
 use App\Models\PigmiAgentSetting;
 use App\Models\PigmiCollection;
+use App\Models\PigmiCustomerAccount;
 use App\Models\Setting;
 use App\Models\User;
 use Carbon\Carbon;
@@ -190,7 +191,7 @@ class DepositSchemeCollectionService
         $penaltyPercent = $rdPolicy ? (float) $rdPolicy->penalty_percent : 0.00;
 
         $schemeTypeCode = strtoupper((string) ($deposit->deposit_type ?: $scheme?->scheme_type ?: 'FD'));
-        $depositCategory = ($schemeTypeCode === DepositScheme::TYPE_DD || $frequency === DepositScheme::FREQ_DAILY)
+        $depositCategory = (DepositScheme::isDailyDepositType($schemeTypeCode) || $frequency === DepositScheme::FREQ_DAILY)
             ? 'DD_PIGMY'
             : $schemeTypeCode;
 
@@ -877,6 +878,8 @@ class DepositSchemeCollectionService
                 'allocation_summary' => $allocations,
             ]);
 
+            $this->syncLinkedPigmiAccountBalance($deposit, $locked->collection_date?->toDateString());
+
             AuditLog::record(
                 event: 'deposit_collection_verified',
                 description: "Verified deposit collection [{$locked->collection_number}] for Deposit [{$deposit->deposit_number}] of ₹".number_format((float) $locked->amount, 2).". Receipt: {$receiptNumber}.",
@@ -1196,6 +1199,8 @@ class DepositSchemeCollectionService
                 'active_utr_key' => null,
             ]);
 
+            $this->syncLinkedPigmiAccountBalance($deposit);
+
             AuditLog::record(
                 event: 'deposit_collection_reversed',
                 description: "Reversed deposit collection [{$locked->collection_number}] for ₹".number_format((float) $locked->amount, 2).". Reason: {$cleanReason}.",
@@ -1217,6 +1222,8 @@ class DepositSchemeCollectionService
                 Log::warning("Promotion contribution refresh error on collection reverse [{$reversed->collection_number}]: {$e->getMessage()}");
             }
         }
+
+        $this->notifyAgentOutcome($reversed, 'reversed', $actor);
 
         return $reversed;
     }
@@ -1299,6 +1306,37 @@ class DepositSchemeCollectionService
         };
     }
 
+    /**
+     * Keep linked PigmiCustomerAccount totals synchronized when a DD deposit
+     * collection submission is verified or reversed via the Deposit module.
+     */
+    private function syncLinkedPigmiAccountBalance(Deposit $deposit, ?string $collectionDate = null): void
+    {
+        $deposit->loadMissing('scheme');
+        $type = strtoupper((string) ($deposit->deposit_type ?: $deposit->scheme?->scheme_type ?: ''));
+        $freq = strtoupper((string) ($deposit->collection_frequency ?: $deposit->scheme?->collection_frequency ?: ''));
+        if (! DepositScheme::isDailyDepositType($type) && $freq !== DepositScheme::FREQ_DAILY) {
+            return;
+        }
+
+        $account = PigmiCustomerAccount::where('deposit_id', $deposit->id)->lockForUpdate()->first();
+        if (! $account) {
+            return;
+        }
+
+        $totalPaid = round((float) DepositCollection::where('deposit_id', $deposit->id)->sum('paid_amount'), 2);
+        $targetAmount = (float) $account->target_amount;
+        $outstanding = $targetAmount > 0 ? max(0.00, round($targetAmount - $totalPaid, 2)) : 0.00;
+        $updates = [
+            'total_verified_deposits' => $totalPaid,
+            'outstanding_balance' => $outstanding,
+        ];
+        if ($collectionDate !== null && $collectionDate !== '') {
+            $updates['last_collection_date'] = $collectionDate;
+        }
+        $account->update($updates);
+    }
+
     private function isUniqueViolation(QueryException $e): bool
     {
         $sqlState = (string) ($e->errorInfo[0] ?? '');
@@ -1337,10 +1375,10 @@ class DepositSchemeCollectionService
         return match ($frequency) {
             'DAILY' => $date->copy()->addDay(),
             'WEEKLY' => $date->copy()->addWeek(),
-            'QUARTERLY' => $date->copy()->addMonths(3),
-            'HALF_YEARLY', 'HALF-YEARLY' => $date->copy()->addMonths(6),
-            'YEARLY', 'ANNUAL' => $date->copy()->addYear(),
-            default => $date->copy()->addMonth(),
+            'QUARTERLY' => $date->copy()->addMonthsNoOverflow(3),
+            'HALF_YEARLY', 'HALF-YEARLY' => $date->copy()->addMonthsNoOverflow(6),
+            'YEARLY', 'ANNUAL' => $date->copy()->addYearsNoOverflow(1),
+            default => $date->copy()->addMonthsNoOverflow(1),
         };
     }
 
@@ -1372,6 +1410,20 @@ class DepositSchemeCollectionService
                     entityId: $submission->id,
                     linkRoute: $depositLinkRoute,
                     meta: DepositCollectionSubmission::STATUS_VERIFIED,
+                    data: $notificationData,
+                    performedBy: $actor
+                );
+            } elseif ($outcome === 'reversed') {
+                $this->notificationService->notify(
+                    agent: $agent,
+                    category: AgentNotification::CATEGORY_PIGMI,
+                    type: 'deposit_collection_reversed',
+                    title: "{$schemeName} Payment Reversed (₹{$amt})",
+                    body: "Collection #{$submission->collection_number} for {$custName} was reversed: {$submission->reversal_reason}",
+                    entityType: DepositCollectionSubmission::class,
+                    entityId: $submission->id,
+                    linkRoute: $depositLinkRoute,
+                    meta: DepositCollectionSubmission::STATUS_REVERSED,
                     data: $notificationData,
                     performedBy: $actor
                 );

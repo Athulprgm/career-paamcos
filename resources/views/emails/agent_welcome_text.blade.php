@@ -23,6 +23,9 @@ Account Details:
 Sign in to Agent Portal:
 {{ $loginUrl }}
 
+Download the Agent Mobile App (APK / Google Play):
+{{ route('app.download') }}
+
 Security Guidelines:
 Please update your temporary password in Profile Settings after signing in and never share your credentials or OTP with anyone.
 

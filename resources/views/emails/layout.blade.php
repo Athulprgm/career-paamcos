@@ -53,7 +53,9 @@
         : null;
 
     $resolvedAppStoreUrl  = (!empty($appStoreUrl) && $appStoreUrl !== '#') ? $appStoreUrl : null;
-    $resolvedPlayStoreUrl = (!empty($playStoreUrl) && $playStoreUrl !== '#') ? $playStoreUrl : null;
+    $resolvedPlayStoreUrl = (!empty($playStoreUrl) && $playStoreUrl !== '#')
+        ? $playStoreUrl
+        : (($showAppBadges ?? false) ? route('app.download.google-play') : null);
     $showAppBadges = (bool) ($showAppBadges ?? false) && ($resolvedAppStoreUrl !== null || $resolvedPlayStoreUrl !== null);
 
     $appStoreBadgePath  = public_path('images/mail/badge-app-store.png');

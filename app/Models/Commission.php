@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\CommissionService;
 use App\Services\NumberingService;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -90,8 +91,8 @@ class Commission extends Model
 
     protected $casts = [
         'base_amount' => 'decimal:2',
-        'rate' => 'decimal:2',
-        'commission_rate' => 'decimal:2',
+        'rate' => 'decimal:3',
+        'commission_rate' => 'decimal:3',
         'calculated_amount' => 'decimal:2',
         'commission_amount' => 'decimal:2',
         'clawback_deducted_amount' => 'decimal:2',
@@ -724,6 +725,87 @@ class Commission extends Model
     }
 
     /**
+     * Break a direct commission ledger record into its underlying active rank components
+     * (e.g., cumulative Ranks 1–7 on Year 2+ own joining deposits).
+     *
+     * @return array{
+     *     has_dual_components: bool,
+     *     is_cumulative: bool,
+     *     ranks_summary: string,
+     *     components: array<int, array{
+     *         rank_id: ?int,
+     *         rank_level: int,
+     *         rank_name: string,
+     *         is_facilitator: bool,
+     *         component_type: string,
+     *         rate: float,
+     *         allocated_amount: float,
+     *         reason: string
+     *     }>
+     * }
+     */
+    public function getDirectComponentSummary(): array
+    {
+        if (! $this->isDirect()) {
+            return ['has_dual_components' => false, 'is_cumulative' => false, 'ranks_summary' => '', 'components' => []];
+        }
+
+        $allocs = $this->relationLoaded('rankAllocations')
+            ? $this->rankAllocations
+            : $this->rankAllocations()->get();
+
+        $activeDirect = $allocs
+            ->filter(fn (CommissionRankAllocation $a): bool => ! $a->is_gap && $a->status === CommissionRankAllocation::STATUS_ACTIVE)
+            ->sortBy('original_rank_level')
+            ->values();
+
+        if ($activeDirect->isEmpty()) {
+            return ['has_dual_components' => false, 'is_cumulative' => false, 'ranks_summary' => '', 'components' => []];
+        }
+
+        $facRank = AgentRank::facilitator();
+        $facLevel = (int) ($facRank?->level ?? 1);
+        $recipientLevel = (int) ($this->recipient_rank_level ?? 0);
+
+        $components = $activeDirect->map(function (CommissionRankAllocation $a) use ($facRank, $facLevel, $recipientLevel): array {
+            $lvl = (int) $a->original_rank_level;
+            $isFac = ($facRank !== null && (int) $a->original_rank_id === (int) $facRank->id) || $lvl === $facLevel;
+            $isOwn = $recipientLevel > 0 && $lvl === $recipientLevel;
+
+            return [
+                'rank_id' => $a->original_rank_id ? (int) $a->original_rank_id : null,
+                'rank_level' => $lvl,
+                'rank_name' => (string) $a->original_rank_name,
+                'is_facilitator' => $isFac,
+                'component_type' => $isFac ? 'facilitator' : ($isOwn ? 'own_rank' : 'intermediate_rank'),
+                'rate' => (float) $a->rate,
+                'allocated_amount' => (float) $a->allocated_amount,
+                'reason' => (string) ($a->allocation_reason ?? ''),
+            ];
+        })->all();
+
+        $hasMultiple = count($components) > 1;
+        $ranksSummary = $hasMultiple
+            ? CommissionService::formatRankRangesLabel(array_column($components, 'rank_level'))
+            : '';
+
+        return [
+            'has_dual_components' => $hasMultiple,
+            'is_cumulative' => $hasMultiple,
+            'ranks_summary' => $ranksSummary,
+            'components' => $components,
+        ];
+    }
+
+    /**
+     * Determine whether this direct commission combines multiple entitlements (e.g., Facilitator + Own Rank).
+     */
+    public function hasDualDirectComponents(): bool
+    {
+        return $this->getDirectComponentSummary()['has_dual_components'];
+    }
+
+    /**
      * Display label for the original rank(s) that generated this commission entitlement.
      */
     public function getOriginalRankDisplay(): string
@@ -736,6 +818,21 @@ class Commission extends Model
 
         if ($this->isGap()) {
             return $this->getMissingRanksSummary();
+        }
+
+        $directSummary = $this->getDirectComponentSummary();
+        if ($directSummary['has_dual_components']) {
+            if (count($directSummary['components']) > 2) {
+                $first = $directSummary['components'][0];
+                $last = $directSummary['components'][count($directSummary['components']) - 1];
+
+                return "Cumulative {$directSummary['ranks_summary']} ({$first['rank_name']}–{$last['rank_name']})";
+            }
+
+            return implode(' + ', array_map(
+                fn (array $c): string => ($c['is_facilitator'] ? 'Facilitator ' : '')."Rank {$c['rank_level']} ({$c['rank_name']})",
+                $directSummary['components']
+            ));
         }
 
         if ($this->original_rank_level !== null) {

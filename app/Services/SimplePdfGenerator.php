@@ -138,7 +138,7 @@ class SimplePdfGenerator
 
         foreach ($pagesContent as $idx => $stream) {
             $pageCount = count($pagesContent);
-            $footer = "0.45 0.5 0.55 rg\n".$this->textCmd('F1', 7.5, 32, 18, 'Pristine Agro Co-operative Society - MultiCred Pigmi Collection').
+            $footer = "0.45 0.5 0.55 rg\n".$this->textCmd('F1', 7.5, 32, 18, 'Pristine Agro and Allied Multistate Co-operative Society Ltd. | MSCS/CR/1725/2026').
                 $this->textCmd('F1', 7.5, $pageW - 95, 18, 'Page '.($idx + 1).' of '.$pageCount);
             $fullStream = $stream.$footer;
 

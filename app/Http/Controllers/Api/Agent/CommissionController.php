@@ -81,6 +81,7 @@ class CommissionController extends BaseAgentApiController
             'lead',
             'sourceAgent.rank',
             'originalRank',
+            'rankAllocations.originalRank',
         ])->where('agent_id', $agent->id);
 
         if ($request->filled('period')) {

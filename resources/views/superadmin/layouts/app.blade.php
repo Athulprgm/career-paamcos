@@ -775,6 +775,18 @@
                 </span>
             </a>
         </div>
+
+        <!-- Mobile App Distribution & APK Releases (Super Admin) -->
+        <div class="tree-diagram-wrap">
+            <a href="{{ route('superadmin.app-release.index') }}"
+               class="tree-root-item {{ request()->routeIs('superadmin.app-release.*') ? 'active' : '' }}"
+               data-tooltip="Mobile App & APK">
+                <span class="d-flex align-items-center gap-2">
+                    <i class="bi bi-phone"></i>
+                    <span>Mobile App &amp; APK</span>
+                </span>
+            </a>
+        </div>
         @endif
 
         @if(auth()->check() && auth()->user()->isAdmin())

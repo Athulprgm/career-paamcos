@@ -104,6 +104,12 @@ class ProfileController extends BaseAgentApiController
         $agent->save();
         $agent->saveViewablePassword((string) $validated['new_password']);
 
+        // Revoke other active device tokens while keeping the current session alive
+        $currentTokenId = $user->currentAccessToken()?->id;
+        if ($currentTokenId !== null) {
+            $user->tokens()->where('id', '!=', $currentTokenId)->delete();
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Password updated successfully.',

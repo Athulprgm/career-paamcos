@@ -67,9 +67,14 @@
 </table>
 
 <!-- FALLBACK LINK & SECURITY GUIDELINES -->
-<div style="font-size: 12px; line-height: 1.7; color: #4A5568; margin-bottom: 18px;">
+<div style="font-size: 12px; line-height: 1.7; color: #4A5568; margin-bottom: 14px;">
     <strong style="color: #1E293B;">Direct Link:</strong>
     <a href="{{ $loginLink }}" target="_blank" style="color: #0D7A43; text-decoration: underline; word-break: break-all;">{{ $loginLink }}</a>
+</div>
+
+<div style="font-size: 12px; line-height: 1.7; color: #4A5568; margin-bottom: 18px;">
+    <strong style="color: #1E293B;">Mobile App:</strong>
+    <a href="{{ route('app.download') }}" target="_blank" style="color: #0D7A43; text-decoration: underline; font-weight: 600;">Open Official Download Page (APK / Google Play)</a>
 </div>
 
 <div style="border-top: 1px solid #E2E8F0; padding-top: 16px; font-size: 12px; line-height: 1.7; color: #4A5568;">

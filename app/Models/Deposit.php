@@ -546,9 +546,9 @@ class Deposit extends Model
         $startDate = $this->start_date ? Carbon::parse($this->start_date) : null;
 
         return array_merge($projection, [
-            'deposit_end_date' => $startDate?->copy()->addYears($projection['deposit_period']),
-            'return_start_date' => $startDate?->copy()->addYears($projection['return_start_year']),
-            'return_end_date' => $startDate?->copy()->addYears($projection['return_end_year']),
+            'deposit_end_date' => $startDate?->copy()->addYearsNoOverflow($projection['deposit_period']),
+            'return_start_date' => $startDate?->copy()->addYearsNoOverflow($projection['return_start_year']),
+            'return_end_date' => $startDate?->copy()->addYearsNoOverflow($projection['return_end_year']),
         ]);
     }
 
@@ -779,7 +779,7 @@ class Deposit extends Model
             return 0.00;
         }
 
-        $schemeKey = in_array(strtoupper(trim($type)), ['DD', 'DAILY', 'DAILY DEPOSIT'], true)
+        $schemeKey = DepositScheme::isDailyDepositType($type)
             ? 'dd'
             : (in_array(strtoupper(trim($type)), ['RD', 'RECURRING', 'RECURRING DEPOSIT'], true) ? 'rd' : 'fd');
 
@@ -1096,7 +1096,7 @@ class Deposit extends Model
                 $type === 'DOUBLE' => SchemeType::CALC_DOUBLE,
                 $type === 'MIS' => SchemeType::CALC_LUMP_SUM,
                 $type === 'RD' || $type === 'RECURRING' || $freq === DepositScheme::FREQ_MONTHLY || $freq === DepositScheme::FREQ_WEEKLY => SchemeType::CALC_RECURRING,
-                $type === 'DD' || $type === 'DAILY' || $freq === DepositScheme::FREQ_DAILY => SchemeType::CALC_DAILY,
+                DepositScheme::isDailyDepositType($type) || $freq === DepositScheme::FREQ_DAILY => SchemeType::CALC_DAILY,
                 default => SchemeType::CALC_LUMP_SUM,
             };
         }
@@ -1242,7 +1242,7 @@ class Deposit extends Model
         $calcType = $this->scheme?->schemeType?->calculation_type ?? match (true) {
             $type === 'MIS' => SchemeType::CALC_LUMP_SUM,
             $type === 'RD' || $type === 'RECURRING' || $freq === DepositScheme::FREQ_MONTHLY || $freq === DepositScheme::FREQ_WEEKLY => SchemeType::CALC_RECURRING,
-            $type === 'DD' || $type === 'DAILY' || $freq === DepositScheme::FREQ_DAILY => SchemeType::CALC_DAILY,
+            DepositScheme::isDailyDepositType($type) || $freq === DepositScheme::FREQ_DAILY => SchemeType::CALC_DAILY,
             default => SchemeType::CALC_LUMP_SUM,
         };
 

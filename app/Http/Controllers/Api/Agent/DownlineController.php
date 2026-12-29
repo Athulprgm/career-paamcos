@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Agent;
 
+use App\Mail\AccountWelcomeMail;
 use App\Models\Agent;
 use App\Models\AgentRank;
 use App\Models\Deposit;
@@ -17,19 +18,41 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 
 class DownlineController extends BaseAgentApiController
 {
     /**
-     * List all direct downline agents recruited by the authenticated agent.
+     * List direct, indirect, or all downline agents in the authenticated agent's tree.
      */
     public function index(Request $request): JsonResponse
     {
         $agent = $this->getAuthenticatedAgent();
+        $scope = strtolower(trim((string) $request->input('scope', 'direct')));
+        if (! in_array($scope, ['direct', 'indirect', 'all'], true)) {
+            $scope = 'direct';
+        }
 
-        $query = Agent::where('parent_agent_id', $agent->id)
+        $tree = $this->resolveDownlineTree((int) $agent->id);
+        $depthMap = $tree['depth_map'];
+        $directIds = $tree['direct_ids'];
+        $indirectIds = $tree['indirect_ids'];
+        $allIds = $tree['all_ids'];
+
+        $targetIds = match ($scope) {
+            'indirect' => $indirectIds,
+            'all' => $allIds,
+            default => $directIds,
+        };
+
+        $query = Agent::whereIn('id', empty($targetIds) ? [0] : $targetIds)
             ->with(['rank', 'branch'])
-            ->withCount(['leads', 'downlineAgents']);
+            ->withCount([
+                'leads',
+                'leads as converted_leads_count' => fn ($q) => $q->where('status', Lead::STATUS_CONVERTED),
+                'downlineAgents',
+            ])
+            ->withSum('deposits', 'amount');
 
         if ($request->filled('search')) {
             $term = trim((string) $request->input('search'));
@@ -51,32 +74,98 @@ class DownlineController extends BaseAgentApiController
             }
         }
 
-        $perPage = (int) $request->get('per_page', 20);
+        $perPage = max(1, min(50, (int) $request->get('per_page', 20)));
         $paginator = $query->latest('joining_date')->paginate($perPage);
 
-        // Team stats
-        $totalDownlines = Agent::where('parent_agent_id', $agent->id)->count();
-        $activeDownlines = Agent::where('parent_agent_id', $agent->id)->where('status', Agent::STATUS_ACTIVE)->count();
-        $pendingDownlines = Agent::where('parent_agent_id', $agent->id)->where('status', Agent::STATUS_PENDING)->count();
-        $inactiveDownlines = Agent::where('parent_agent_id', $agent->id)->where('status', Agent::STATUS_INACTIVE)->count();
-        $rejectedDownlines = Agent::where('parent_agent_id', $agent->id)->where('status', Agent::STATUS_REJECTED)->count();
-        $directDownlineIds = Agent::where('parent_agent_id', $agent->id)->pluck('id');
-        $totalTeamLeads = Lead::whereIn('agent_id', $directDownlineIds)->count();
-        $totalTeamCollection = (float) Deposit::whereIn('agent_id', $directDownlineIds)->sum('amount');
+        $parentIds = $paginator->getCollection()->pluck('parent_agent_id')->filter()->unique()->all();
+        $sponsorMap = ! empty($parentIds)
+            ? Agent::whereIn('id', $parentIds)
+                ->get(['id', 'name', 'agent_id', 'member_code'])
+                ->mapWithKeys(fn (Agent $a): array => [
+                    (int) $a->id => [
+                        'id' => (int) $a->id,
+                        'name' => (string) $a->name,
+                        'agent_id' => (string) ($a->agent_id ?? $a->member_code ?? ''),
+                    ],
+                ])
+                ->all()
+            : [];
+
+        // Team stats across direct downlines + tree counts
+        $statsIds = empty($allIds) ? [0] : $allIds;
+        $statusCounts = Agent::whereIn('id', $statsIds)
+            ->selectRaw('status, COUNT(*) as cnt')
+            ->groupBy('status')
+            ->pluck('cnt', 'status');
+
+        $totalTeamLeads = ! empty($allIds) ? Lead::whereIn('agent_id', $allIds)->count() : 0;
+        $totalTeamCollection = ! empty($allIds) ? (float) Deposit::whereIn('agent_id', $allIds)->sum('amount') : 0.0;
 
         return response()->json([
+            'scope' => $scope,
             'kpis' => [
-                'total_downlines' => (int) $totalDownlines,
-                'active_count' => (int) $activeDownlines,
-                'pending_count' => (int) $pendingDownlines,
-                'inactive_count' => (int) $inactiveDownlines,
-                'rejected_count' => (int) $rejectedDownlines,
+                'total_downlines' => count($allIds),
+                'direct_count' => count($directIds),
+                'indirect_count' => count($indirectIds),
+                'active_count' => (int) ($statusCounts[Agent::STATUS_ACTIVE] ?? 0),
+                'pending_count' => (int) ($statusCounts[Agent::STATUS_PENDING] ?? 0),
+                'inactive_count' => (int) ($statusCounts[Agent::STATUS_INACTIVE] ?? 0),
+                'rejected_count' => (int) ($statusCounts[Agent::STATUS_REJECTED] ?? 0),
                 'total_team_leads' => (int) $totalTeamLeads,
                 'total_team_collection' => (float) $totalTeamCollection,
             ],
-            'data' => $paginator->getCollection()->map(fn ($d) => $this->formatDownline($d))->values()->all(),
+            'data' => $paginator->getCollection()
+                ->map(fn (Agent $d) => $this->formatDownline($d, $depthMap[(int) $d->id] ?? 1, $sponsorMap))
+                ->values()
+                ->all(),
             'meta' => $this->formatPaginationMeta($paginator),
         ]);
+    }
+
+    /**
+     * Resolve full downline tree using cycle-safe BFS traversal on parent_agent_id.
+     *
+     * @return array{direct_ids: array<int, int>, indirect_ids: array<int, int>, all_ids: array<int, int>, depth_map: array<int, int>}
+     */
+    protected function resolveDownlineTree(int $rootAgentId, int $maxDepth = 10): array
+    {
+        $directIds = [];
+        $indirectIds = [];
+        $allIds = [];
+        $depthMap = [];
+        $visited = [$rootAgentId => true];
+        $frontier = [$rootAgentId];
+
+        for ($depth = 1; $depth <= $maxDepth && ! empty($frontier); $depth++) {
+            $children = Agent::whereIn('parent_agent_id', $frontier)
+                ->pluck('id')
+                ->map(fn ($id): int => (int) $id)
+                ->all();
+
+            $nextFrontier = [];
+            foreach ($children as $childId) {
+                if (isset($visited[$childId])) {
+                    continue;
+                }
+                $visited[$childId] = true;
+                $depthMap[$childId] = $depth;
+                $allIds[] = $childId;
+                $nextFrontier[] = $childId;
+                if ($depth === 1) {
+                    $directIds[] = $childId;
+                } else {
+                    $indirectIds[] = $childId;
+                }
+            }
+            $frontier = $nextFrontier;
+        }
+
+        return [
+            'direct_ids' => $directIds,
+            'indirect_ids' => $indirectIds,
+            'all_ids' => $allIds,
+            'depth_map' => $depthMap,
+        ];
     }
 
     /**
@@ -135,6 +224,7 @@ class DownlineController extends BaseAgentApiController
             'place' => ['nullable', 'string', 'max:255'],
             'address' => ['nullable', 'string', 'max:500'],
             'joining_date' => ['nullable', 'date'],
+            'send_welcome_email' => ['nullable', 'boolean'],
             'profile_image' => ['nullable', 'image', 'max:5120'],
         ]);
 
@@ -144,6 +234,10 @@ class DownlineController extends BaseAgentApiController
             ? trim($validated['agent_id'])
             : app(NumberingService::class)->generateAgentId($validated['name'], $joiningDate);
 
+        if (! empty($validated['agent_id'])) {
+            app(NumberingService::class)->recordUsage('agent', $agentId);
+        }
+
         $rawPassword = ! empty($validated['password'])
             ? $validated['password']
             : app(PasswordGeneratorService::class)->generate();
@@ -151,6 +245,10 @@ class DownlineController extends BaseAgentApiController
         $rankId = ! empty($validated['rank_id'])
             ? (int) $validated['rank_id']
             : AgentRank::active()->where('level', '<=', $maxAllowedLevel)->orderBy('level', 'asc')->value('id');
+
+        $assignedBranchId = ! empty($validated['branch_id'])
+            ? (int) $validated['branch_id']
+            : ($currentAgent->branch_id ? (int) $currentAgent->branch_id : null);
 
         $profileImagePath = null;
         if ($request->hasFile('profile_image')) {
@@ -161,7 +259,7 @@ class DownlineController extends BaseAgentApiController
             );
         }
 
-        $newAgent = DB::transaction(function () use ($validated, $agentId, $rawPassword, $rankId, $currentAgent, $joiningDate, $profileImagePath) {
+        $newAgent = DB::transaction(function () use ($validated, $agentId, $rawPassword, $rankId, $currentAgent, $joiningDate, $profileImagePath, $assignedBranchId) {
             $agent = Agent::create([
                 'name' => $validated['name'],
                 'agent_id' => $agentId,
@@ -171,7 +269,7 @@ class DownlineController extends BaseAgentApiController
                 'place' => $validated['place'] ?? null,
                 'address' => $validated['address'] ?? null,
                 'password' => Hash::make($rawPassword),
-                'branch_id' => $validated['branch_id'] ?? $currentAgent->branch_id,
+                'branch_id' => $assignedBranchId,
                 'rank_id' => $rankId,
                 'parent_agent_id' => $currentAgent->id,
                 'reporting_staff_id' => $currentAgent->reporting_staff_id,
@@ -203,20 +301,68 @@ class DownlineController extends BaseAgentApiController
             Log::warning("API downline recruit notification error: {$e->getMessage()}");
         }
 
-        return response()->json($this->formatDownline($newAgent), 201);
+        if ($request->boolean('send_welcome_email', true) && ! empty($newAgent->email)) {
+            try {
+                $newAgent->loadMissing(['branch', 'rank']);
+                Mail::to($newAgent->email)->send(new AccountWelcomeMail(
+                    recipientName: $newAgent->name,
+                    accountType: 'Agent (Pending Verification)',
+                    loginEmail: $newAgent->email,
+                    rawPassword: $rawPassword,
+                    loginUrl: route('agent.login'),
+                    identifier: $newAgent->agent_id,
+                    branchName: $newAgent->branch?->name,
+                    roleOrRank: $newAgent->rank?->name,
+                    customMessage: "You were registered as a team agent by {$currentAgent->name}. Your account is undergoing Super Admin verification and acceptance."
+                ));
+            } catch (\Throwable $e) {
+                Log::warning("API downline welcome email error [{$newAgent->email}]: {$e->getMessage()}");
+            }
+        }
+
+        $newAgent->loadCount([
+            'leads',
+            'leads as converted_leads_count' => fn ($q) => $q->where('status', Lead::STATUS_CONVERTED),
+        ])->loadSum('deposits', 'amount');
+
+        return response()->json($this->formatDownline($newAgent, 1, [
+            (int) $currentAgent->id => [
+                'id' => (int) $currentAgent->id,
+                'name' => (string) $currentAgent->name,
+                'agent_id' => (string) ($currentAgent->agent_id ?? $currentAgent->member_code ?? ''),
+            ],
+        ]), 201);
     }
 
     /**
-     * View downline agent profile.
+     * View downline agent profile (direct or indirect within the authenticated agent's tree).
      */
     public function show($id): JsonResponse
     {
         $currentAgent = $this->getAuthenticatedAgent();
+        $tree = $this->resolveDownlineTree((int) $currentAgent->id);
+        $targetId = (int) $id;
 
-        $downline = Agent::where('id', $id)
-            ->where('parent_agent_id', $currentAgent->id)
-            ->firstOrFail();
+        if (! isset($tree['depth_map'][$targetId])) {
+            abort(404, 'Downline agent not found in your network.');
+        }
 
-        return response()->json($this->formatDownline($downline));
+        $downline = Agent::with(['rank', 'branch', 'parentAgent:id,name,agent_id,member_code'])
+            ->withCount([
+                'leads',
+                'leads as converted_leads_count' => fn ($q) => $q->where('status', Lead::STATUS_CONVERTED),
+            ])
+            ->withSum('deposits', 'amount')
+            ->findOrFail($targetId);
+
+        $sponsorMap = $downline->parentAgent ? [
+            (int) $downline->parentAgent->id => [
+                'id' => (int) $downline->parentAgent->id,
+                'name' => (string) $downline->parentAgent->name,
+                'agent_id' => (string) ($downline->parentAgent->agent_id ?? $downline->parentAgent->member_code ?? ''),
+            ],
+        ] : [];
+
+        return response()->json($this->formatDownline($downline, $tree['depth_map'][$targetId], $sponsorMap));
     }
 }

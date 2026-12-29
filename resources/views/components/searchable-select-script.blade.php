@@ -43,6 +43,13 @@
     box-shadow: 0 0 0 0.25rem rgba(220, 69, 69, 0.15) !important;
 }
 
+.searchable-select-btn:disabled {
+    background-color: var(--surface-subtle, #f8faf9);
+    color: var(--text-muted, #64748B);
+    cursor: not-allowed;
+    opacity: 0.7;
+}
+
 .searchable-select-btn .btn-arrow {
     transition: transform .2s ease;
     color: var(--text-muted, #64748B);
@@ -234,6 +241,11 @@ html.dark .searchable-select-btn.is-invalid {
     box-shadow: 0 0 0 0.25rem rgba(240, 120, 120, 0.2) !important;
 }
 
+html.dark .searchable-select-btn:disabled {
+    background-color: var(--surface-subtle, #18241E);
+    color: var(--text-muted, #94A3B8);
+}
+
 html.dark .searchable-select-btn .btn-arrow {
     color: var(--text-muted, #94A3B8);
 }
@@ -382,6 +394,23 @@ html.dark .searchable-select-empty {
 
         wrapper.appendChild(menu);
 
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        function syncDisabledState() {
+            const isDisabled = Boolean(select.disabled);
+            trigger.disabled = isDisabled;
+            if (isDisabled) {
+                closeMenu();
+            }
+        }
+
         function renderOptions() {
             list.innerHTML = '';
             const options = Array.from(select.options);
@@ -403,15 +432,25 @@ html.dark .searchable-select-empty {
                     }
                 }
 
+                const extraSearch = [
+                    opt.getAttribute('data-mobile'),
+                    opt.getAttribute('data-phone'),
+                    opt.getAttribute('data-email'),
+                    opt.getAttribute('data-code'),
+                    opt.getAttribute('data-branch-name'),
+                    opt.getAttribute('data-rank'),
+                    opt.getAttribute('data-agent-name'),
+                ].filter(Boolean).join(' ');
+
                 const item = document.createElement('div');
                 item.className = 'searchable-select-option' + (isSelected ? ' is-selected' : '');
                 item.dataset.value = optVal;
                 item.dataset.index = idx;
-                item.dataset.searchText = optText.toLowerCase() + ' ' + badgeText.toLowerCase();
+                item.dataset.searchText = [optText, badgeText, extraSearch].join(' ').toLowerCase();
 
-                let html = `<span class="option-label text-truncate">${mainText}</span>`;
+                let html = `<span class="option-label text-truncate">${escapeHtml(mainText)}</span>`;
                 if (badgeText) {
-                    html += `<span class="option-badge">${badgeText}</span>`;
+                    html += `<span class="option-badge">${escapeHtml(badgeText)}</span>`;
                 }
                 html += '<i class="bi bi-check2 check-icon"></i>';
                 item.innerHTML = html;
@@ -442,14 +481,14 @@ html.dark .searchable-select-empty {
                     }
                 }
 
-                let displayHtml = `<span class="fw-medium text-dark text-truncate">${mainText}</span>`;
+                let displayHtml = `<span class="fw-medium text-dark text-truncate">${escapeHtml(mainText)}</span>`;
                 if (badgeText) {
-                    displayHtml += `<span class="badge bg-light text-dark border font-monospace ms-auto" style="font-size:0.75rem;">${badgeText}</span>`;
+                    displayHtml += `<span class="badge bg-light text-dark border font-monospace ms-auto" style="font-size:0.75rem;">${escapeHtml(badgeText)}</span>`;
                 }
                 triggerContent.innerHTML = displayHtml;
             } else {
                 const placeholder = select.getAttribute('data-placeholder') || (selectedOpt ? selectedOpt.text : 'Select an option');
-                triggerContent.innerHTML = `<span class="searchable-select-placeholder text-truncate">${placeholder}</span>`;
+                triggerContent.innerHTML = `<span class="searchable-select-placeholder text-truncate">${escapeHtml(placeholder)}</span>`;
             }
         }
 
@@ -498,6 +537,7 @@ html.dark .searchable-select-empty {
         }
 
         function openMenu() {
+            if (select.disabled) return;
             // Close all other open searchable select menus
             document.querySelectorAll('.searchable-select-menu').forEach(m => {
                 if (m !== menu) {
@@ -537,6 +577,7 @@ html.dark .searchable-select-empty {
         // Trigger Click
         trigger.addEventListener('click', function(e) {
             e.stopPropagation();
+            if (select.disabled) return;
             if (menu.style.display === 'block') {
                 closeMenu();
             } else {
@@ -624,11 +665,13 @@ html.dark .searchable-select-empty {
         select._searchableSelectSync = function() {
             renderOptions();
             updateTriggerDisplay();
+            syncDisabledState();
         };
 
         // Initial setup
         renderOptions();
         updateTriggerDisplay();
+        syncDisabledState();
     }
 
     // Initialize all .searchable-select elements on page

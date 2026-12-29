@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Agent;
 use App\Http\Controllers\Controller;
 use App\Models\Agent;
 use App\Models\Commission;
+use App\Models\CommissionRankAllocation;
 use App\Models\Lead;
 use App\Models\PigmiCollection;
 use App\Models\PigmiCustomerAccount;
@@ -259,18 +260,33 @@ abstract class BaseAgentApiController extends Controller
 
     /**
      * Format Downline Agent item.
+     *
+     * @param  array<int, array{id: int, name: string, agent_id: string}>|null  $sponsorMap
      */
-    protected function formatDownline(Agent $downline): array
+    protected function formatDownline(Agent $downline, ?int $depth = null, ?array $sponsorMap = null): array
     {
         $downline->loadMissing(['branch', 'rank']);
 
-        $totalLeads = $downline->leads_count ?? $downline->leads()->count();
-        $convertedLeads = $downline->leads()->where('status', Lead::STATUS_CONVERTED)->count();
-        $totalCollection = (float) $downline->deposits()->sum('amount');
+        $totalLeads = array_key_exists('leads_count', $downline->getAttributes())
+            ? (int) $downline->getAttribute('leads_count')
+            : $downline->leads()->count();
+        $convertedLeads = array_key_exists('converted_leads_count', $downline->getAttributes())
+            ? (int) $downline->getAttribute('converted_leads_count')
+            : $downline->leads()->where('status', Lead::STATUS_CONVERTED)->count();
+        $totalCollection = array_key_exists('deposits_sum_amount', $downline->getAttributes())
+            ? (float) ($downline->getAttribute('deposits_sum_amount') ?? 0)
+            : (float) $downline->deposits()->sum('amount');
+
+        $resolvedDepth = $depth ?? 1;
+        $sponsor = $sponsorMap[$downline->parent_agent_id] ?? null;
 
         return [
             'id' => (int) $downline->id,
             'parent_agent_id' => (int) $downline->parent_agent_id,
+            'depth' => $resolvedDepth,
+            'is_direct' => $resolvedDepth === 1,
+            'sponsor_name' => $sponsor['name'] ?? null,
+            'sponsor_agent_id' => $sponsor['agent_id'] ?? null,
             'agent_id' => (string) ($downline->agent_id ?? $downline->member_code ?? ''),
             'member_code' => (string) ($downline->member_code ?? $downline->agent_id ?? ''),
             'name' => (string) $downline->name,
@@ -292,9 +308,9 @@ abstract class BaseAgentApiController extends Controller
             'address' => $downline->address ?? null,
             'joining_date' => $downline->joining_date ? $downline->joining_date->toISOString() : now()->toISOString(),
             'profile_image_url' => $downline->profile_image_url ?? null,
-            'total_leads_count' => (int) $totalLeads,
-            'converted_leads_count' => (int) $convertedLeads,
-            'total_collection_amount' => (float) $totalCollection,
+            'total_leads_count' => $totalLeads,
+            'converted_leads_count' => $convertedLeads,
+            'total_collection_amount' => $totalCollection,
         ];
     }
 
@@ -389,10 +405,24 @@ abstract class BaseAgentApiController extends Controller
             ? Commission::ALLOCATION_GAP
             : ($commission->is_override ? Commission::ALLOCATION_OVERRIDE : Commission::ALLOCATION_DIRECT);
 
+        $referenceNumber = $depositNumber;
+        if ($referenceNumber === null && ! $commission->lead_id) {
+            $pigmiAlloc = CommissionRankAllocation::where('commission_ledger_id', $commission->id)
+                ->where('source_type', CommissionRankAllocation::SOURCE_PIGMI_COLLECTION)
+                ->first(['source_id']);
+            if ($pigmiAlloc) {
+                $pigmiCol = PigmiCollection::with('pigmiCustomerAccount:id,pigmi_account_number')
+                    ->find($pigmiAlloc->source_id, ['id', 'collection_number', 'pigmi_customer_account_id']);
+                $referenceNumber = $pigmiCol?->pigmiCustomerAccount?->pigmi_account_number
+                    ?? $pigmiCol?->collection_number
+                    ?? 'PIGMI-'.$pigmiAlloc->source_id;
+            }
+        }
+
         $payload = [
             'id' => (int) $commission->id,
             'commission_number' => (string) ($commission->commission_number ?? $commission->commission_id ?? 'COM'.$commission->id),
-            'deposit_number' => $depositNumber ?? 'LEAD-'.($commission->lead_id ?? $commission->id),
+            'deposit_number' => $referenceNumber ?? 'LEAD-'.($commission->lead_id ?? $commission->id),
             'customer_or_lead_name' => (string) $customerName,
             'scheme' => [
                 'id' => (int) ($scheme?->id ?? 1),
@@ -433,6 +463,9 @@ abstract class BaseAgentApiController extends Controller
             ] : null,
             'missing_ranks' => is_array($commission->missing_ranks) ? array_values($commission->missing_ranks) : [],
             'missing_ranks_summary' => $commission->getMissingRanksSummary(),
+            'is_cumulative_direct' => ($directComponentSummary = $commission->getDirectComponentSummary())['is_cumulative'],
+            'direct_components_summary' => $directComponentSummary['ranks_summary'],
+            'direct_components' => $directComponentSummary['components'],
             'allocation_reason' => $commission->allocation_reason,
             'approved_at' => $commission->approved_at ? $commission->approved_at->toISOString() : null,
             'payment_date' => $commission->payment_date ? $commission->payment_date->toISOString() : null,

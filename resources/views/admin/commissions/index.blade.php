@@ -1000,6 +1000,7 @@
                             $isDd = $commAgentLevel >= 12;
                             $hasCombinedSuperAdminGap = $comm->hasCombinedSuperAdminOwnRank();
                             $gapSummary = $hasCombinedSuperAdminGap ? $comm->getGapComponentSummary() : null;
+                            $directSummary = $isDirect ? $comm->getDirectComponentSummary() : ['has_dual_components' => false, 'components' => []];
                             $sched = \App\Services\CommissionService::describeScheduleEntry($comm, $deposit);
                         @endphp
                         <tr class="child-commission-row dep-schedule-{{ $deposit->id }}">
@@ -1063,6 +1064,14 @@
                                     @if($hasCombinedSuperAdminGap && $gapSummary)
                                         <span class="text-warning-emphasis d-block" style="font-size: 0.67rem; padding-left: 2px;" title="{{ $comm->allocation_reason }}">
                                             R{{ $gapSummary['own_rank_level'] }} ({{ number_format($gapSummary['own_rate'], 2) }}%: ₹{{ number_format($gapSummary['own_amount'], 2) }}) + Gap {{ $comm->getMissingRanksSummary() }} ({{ number_format($gapSummary['gap_rate'], 2) }}%: ₹{{ number_format($gapSummary['gap_amount'], 2) }})
+                                        </span>
+                                    @elseif($directSummary['has_dual_components'])
+                                        <span class="text-success-emphasis d-block" style="font-size: 0.67rem; padding-left: 2px;" title="{{ $comm->allocation_reason }}">
+                                            @if(count($directSummary['components']) > 2)
+                                                Cumulative {{ $directSummary['ranks_summary'] }} ({{ number_format((float) $comm->rate, 2) }}%: ₹{{ number_format((float) $comm->calculated_amount, 2) }})
+                                            @else
+                                                {{ implode(' + ', array_map(fn ($c) => ($c['is_facilitator'] ? 'Facilitator ' : ($c['component_type'] === 'own_rank' ? 'Own ' : '')) . "R{$c['rank_level']} (" . number_format($c['rate'], 2) . '%: ₹' . number_format($c['allocated_amount'], 2) . ')', $directSummary['components'])) }}
+                                            @endif
                                         </span>
                                     @elseif($comm->isGap())
                                         <span class="text-warning-emphasis d-block" style="font-size: 0.67rem; padding-left: 2px;" title="{{ $comm->allocation_reason }}">

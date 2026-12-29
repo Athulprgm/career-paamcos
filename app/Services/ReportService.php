@@ -349,7 +349,7 @@ class ReportService
         $branchId = $restrictedBranchId ?? ($filters['branch_id'] ?? null);
         $agentId = $restrictedAgentId ?? ($filters['agent_id'] ?? null);
 
-        $query = Commission::with(['agent.rank', 'sourceAgent.rank', 'originalRank', 'lead', 'customer', 'deposit.scheme', 'collection', 'branch']);
+        $query = Commission::with(['agent.rank', 'sourceAgent.rank', 'originalRank', 'rankAllocations.originalRank', 'lead', 'customer', 'deposit.scheme', 'collection', 'branch']);
         $this->applyScope($query, $branchId, $agentId);
 
         // Filters

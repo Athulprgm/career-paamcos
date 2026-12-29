@@ -27,6 +27,7 @@ use App\Http\Controllers\Agent\SupportTicketController as AgentSupportTicketCont
 use App\Http\Controllers\Agent\TargetController as AgentTargetController;
 use App\Http\Controllers\AgentLoginController;
 use App\Http\Controllers\AgentMagicLoginController;
+use App\Http\Controllers\AppDownloadController;
 use App\Http\Controllers\BranchAdmin\DashboardController as BranchAdminDashboardController;
 use App\Http\Controllers\BranchAdmin\NotificationController as BranchAdminNotificationController;
 use App\Http\Controllers\BranchLoginController;
@@ -36,6 +37,7 @@ use App\Http\Controllers\Staff\DashboardController as StaffDashboardController;
 use App\Http\Controllers\SuperAdmin\AgentPasswordController;
 use App\Http\Controllers\SuperAdmin\AgentProfileRequestController;
 use App\Http\Controllers\SuperAdmin\AgentRankController;
+use App\Http\Controllers\SuperAdmin\AppReleaseController;
 use App\Http\Controllers\SuperAdmin\AuthController as SuperAdminAuthController;
 use App\Http\Controllers\SuperAdmin\BranchAdminController;
 use App\Http\Controllers\SuperAdmin\BranchController;
@@ -123,6 +125,16 @@ Route::prefix('privacy-policy')->name('privacy-policy.')->group(function () {
     Route::get('/app', [PrivacyPolicyController::class, 'app'])->name('app');
 });
 
+// Public Official Mobile App Download Page, Direct APK, Smart Google Play Redirect & QR Code
+Route::prefix('download-app')->name('app.download')->group(function () {
+    Route::get('/', [AppDownloadController::class, 'show']);
+    Route::get('/apk', [AppDownloadController::class, 'downloadApk'])
+        ->middleware('throttle:30,1')
+        ->name('.apk');
+    Route::get('/google-play', [AppDownloadController::class, 'googlePlay'])->name('.google-play');
+    Route::get('/qr.svg', [AppDownloadController::class, 'qrCode'])->name('.qr');
+});
+
 // Public storage fallback route when public/storage symlink is missing or restricted on live hosting
 Route::get('/storage/{path}', PublicStorageController::class)
     ->where('path', '.*')
@@ -133,10 +145,14 @@ Route::get('/pigmi/documents/{pigmiCollection}/receipt', [AdminPigmiController::
     ->name('pigmi.signed.receipt')
     ->middleware('signed')
     ->whereNumber('pigmiCollection');
+Route::get('/pigmi/documents/deposit-collections/{submission}/receipt', [AdminPigmiController::class, 'signedDepositReceipt'])
+    ->name('pigmi.signed.deposit-receipt')
+    ->middleware('signed')
+    ->whereNumber('submission');
 Route::get('/pigmi/documents/{type}/{id}/evidence', [AdminPigmiController::class, 'signedEvidence'])
     ->name('pigmi.signed.evidence')
     ->middleware('signed')
-    ->whereIn('type', ['pigmi', 'deposit'])
+    ->whereIn('type', ['pigmi', 'deposit', 'kyc'])
     ->whereNumber('id');
 
 // Cryptographically signed Share documents for mobile app WebView/browser access
@@ -668,6 +684,20 @@ Route::prefix('superadmin')->name('superadmin.')->group(function () {
             Route::post('/deposits/{deposit}/send', [MailDeliveryController::class, 'sendDepositEmail'])->name('deposits.send')->whereNumber('deposit');
             Route::post('/commissions/{commission}/send', [MailDeliveryController::class, 'sendCommissionEmail'])->name('commissions.send')->whereNumber('commission');
             Route::post('/deposit-submissions/{submission}/send', [MailDeliveryController::class, 'sendDepositSubmissionEmail'])->name('deposit-submissions.send')->whereNumber('submission');
+        });
+
+        // Mobile App Distribution, APK Releases & Google Play Status (Super Admin only)
+        Route::prefix('app-release')->name('app-release.')->group(function () {
+            Route::get('/', [AppReleaseController::class, 'index'])->name('index');
+            Route::post('/upload-apk', [AppReleaseController::class, 'uploadApk'])->name('upload-apk');
+            Route::post('/chunks/init', [AppReleaseController::class, 'initChunkUpload'])->name('chunks.init');
+            Route::post('/chunks/upload', [AppReleaseController::class, 'uploadChunk'])->name('chunks.upload');
+            Route::post('/chunks/complete', [AppReleaseController::class, 'completeChunkUpload'])->name('chunks.complete');
+            Route::delete('/chunks/{uploadId}', [AppReleaseController::class, 'cancelChunkUpload'])
+                ->name('chunks.cancel')
+                ->whereUuid('uploadId');
+            Route::put('/settings', [AppReleaseController::class, 'updateSettings'])->name('settings.update');
+            Route::delete('/apk', [AppReleaseController::class, 'destroyApk'])->name('apk.destroy');
         });
 
         // Private Storage Link Utility (Super Admin only)

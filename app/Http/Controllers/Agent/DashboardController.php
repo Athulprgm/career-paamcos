@@ -83,7 +83,7 @@ class DashboardController extends Controller
 
         // 4. Recent Commissions with Deposit & Lead info and optional filters
         $recentCommissionsQuery = Commission::where('agent_id', $agentId)
-            ->with(['deposit.lead', 'deposit.scheme', 'lead', 'sourceAgent.rank', 'originalRank', 'rule', 'customer']);
+            ->with(['deposit.lead', 'deposit.scheme', 'lead', 'sourceAgent.rank', 'originalRank', 'rankAllocations.originalRank', 'rule', 'customer']);
 
         if ($request->filled('commission_type')) {
             $recentCommissionsQuery->byCommissionType($request->commission_type);

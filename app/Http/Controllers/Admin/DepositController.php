@@ -23,6 +23,7 @@ use App\Services\CommissionService;
 use App\Services\DepositSettlementService;
 use App\Services\MailDeliveryService;
 use App\Services\NomineeKycSanitizer;
+use App\Services\PigmiCollectionService;
 use App\Services\PrideVoucherService;
 use App\Services\PromotionTargetService;
 use App\Services\RdInstallmentPenaltyService;
@@ -290,10 +291,58 @@ class DepositController extends Controller
 
         // Active Schemes only!
         $schemes = DepositScheme::active()
-            ->with(['activeInterestRates', 'mrpConfiguration', 'mrpRates'])
+            ->with(['activeInterestRates', 'mrpConfiguration', 'mrpRates', 'schemeType'])
             ->orderBy('name')
             ->get()
             ->sortBy('name', SORT_NATURAL | SORT_FLAG_CASE)
+            ->values();
+
+        // Deposit Types derived from active schemes (DOUBLE -> FD, PIGMI/PIGMY -> DD)
+        $schemeTypeLabels = DepositScheme::getSchemeTypes();
+        $resolveDepositType = static function (DepositScheme $scheme): string {
+            $typeCode = strtoupper((string) ($scheme->schemeType?->code ?: $scheme->scheme_type ?: DepositScheme::TYPE_FD));
+            if ($typeCode === DepositScheme::TYPE_DOUBLE) {
+                return DepositScheme::TYPE_FD;
+            }
+            if (DepositScheme::isDailyDepositType($typeCode)) {
+                return DepositScheme::TYPE_DD;
+            }
+
+            return $typeCode;
+        };
+
+        $schemeDepositTypeMap = [];
+        $depositTypes = collect();
+        foreach ($schemes as $scheme) {
+            $typeCode = $resolveDepositType($scheme);
+            $schemeDepositTypeMap[$scheme->id] = $typeCode;
+            if ($typeCode === '') {
+                continue;
+            }
+
+            if (! $depositTypes->has($typeCode)) {
+                $schemeTypeCode = strtoupper((string) ($scheme->schemeType?->code ?? ''));
+                $typeName = ($schemeTypeCode === $typeCode && $scheme->schemeType?->name)
+                    ? $scheme->schemeType->name
+                    : ($schemeTypeLabels[$typeCode] ?? $typeCode);
+                $sortOrder = ($schemeTypeCode === $typeCode && $scheme->scheme_type_id)
+                    ? (int) $scheme->scheme_type_id
+                    : ($typeCode === DepositScheme::TYPE_FD ? 1 : PHP_INT_MAX);
+
+                $depositTypes->put($typeCode, [
+                    'code' => $typeCode,
+                    'name' => $typeName,
+                    'sort_order' => $sortOrder,
+                    'count' => 0,
+                ]);
+            }
+
+            $entry = $depositTypes->get($typeCode);
+            $entry['count']++;
+            $depositTypes->put($typeCode, $entry);
+        }
+        $depositTypes = $depositTypes
+            ->sortBy(fn (array $item): string => sprintf('%06d_%s', $item['sort_order'], strtolower($item['name'])))
             ->values();
 
         // Agent Leads available for conversion to deposit accounts
@@ -388,6 +437,20 @@ class DepositController extends Controller
         $preselectedAgentId = $request->query('agent_id');
         $isSelfDepositRequested = $request->boolean('self');
 
+        $selectedSchemeId = old('deposit_scheme_id', $selectedLead?->interested_scheme_id);
+        $selectedDepositType = strtoupper(trim((string) old('deposit_type_filter', $request->query('deposit_type', ''))));
+        if ($selectedDepositType === DepositScheme::TYPE_DOUBLE) {
+            $selectedDepositType = DepositScheme::TYPE_FD;
+        } elseif (DepositScheme::isDailyDepositType($selectedDepositType)) {
+            $selectedDepositType = DepositScheme::TYPE_DD;
+        }
+        if ($selectedDepositType === '' && $selectedSchemeId) {
+            $matchedScheme = $schemes->firstWhere('id', (int) $selectedSchemeId);
+            if ($matchedScheme) {
+                $selectedDepositType = $resolveDepositType($matchedScheme);
+            }
+        }
+
         return view('admin.deposits.create', compact(
             'preselectedAgentId',
             'isSelfDepositRequested',
@@ -396,6 +459,9 @@ class DepositController extends Controller
             'leadsJson',
             'agents',
             'schemes',
+            'schemeDepositTypeMap',
+            'depositTypes',
+            'selectedDepositType',
             'restrictedBranchId',
             'restrictedAgentId',
             'selectedLead',
@@ -1218,6 +1284,7 @@ class DepositController extends Controller
                 (bool) $lockedDeposit->is_senior_citizen !== $isSeniorCitizen ||
                 (int) $lockedDeposit->tenure !== $tenure ||
                 strtoupper((string) $lockedDeposit->tenure_unit) !== $tenureUnit ||
+                $lockedDeposit->start_date?->format('Y-m-d') !== $startDate->format('Y-m-d') ||
                 (int) $lockedDeposit->agent_id !== (int) $validated['agent_id'] ||
                 (int) ($lockedDeposit->lead_id ?? 0) !== (int) ($validated['lead_id'] ?? 0)
             );
@@ -1415,6 +1482,7 @@ class DepositController extends Controller
             'commissions.agent.rank',
             'commissions.sourceAgent.rank',
             'commissions.originalRank',
+            'commissions.rankAllocations.originalRank',
             'commissions.lead',
             'settlements.requester',
             'settlements.approver',
@@ -1522,6 +1590,7 @@ class DepositController extends Controller
             }
 
             app(CollectionAssignmentService::class)->syncDepositAgentAssignment($lockedDeposit->fresh(), auth()->user());
+            app(PigmiCollectionService::class)->syncAccountForDailyDeposit($lockedDeposit->fresh(['scheme']), auth()->user());
 
             return null;
         });
@@ -1834,6 +1903,7 @@ class DepositController extends Controller
             }
 
             app(CollectionAssignmentService::class)->syncDepositAgentAssignment($lockedDeposit->fresh(), auth()->user());
+            app(PigmiCollectionService::class)->syncAccountForDailyDeposit($lockedDeposit->fresh(['scheme']), auth()->user());
 
             return null;
         });

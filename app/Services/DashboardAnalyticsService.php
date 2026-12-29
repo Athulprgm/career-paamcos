@@ -59,7 +59,7 @@ class DashboardAnalyticsService
     public function getMonthlyCashflowTrends(?int $branchId = null, int $months = 12, ?int $agentId = null): array
     {
         $months = max(1, min(24, $months));
-        $start = Carbon::now()->subMonths($months - 1)->startOfMonth();
+        $start = Carbon::now()->startOfMonth()->subMonthsNoOverflow($months - 1);
         $end = Carbon::now()->endOfMonth();
 
         $deposits = $this->scopeQuery(
@@ -109,7 +109,7 @@ class DashboardAnalyticsService
 
         $series = [];
         for ($i = $months - 1; $i >= 0; $i--) {
-            $cursor = Carbon::now()->subMonths($i)->startOfMonth();
+            $cursor = Carbon::now()->startOfMonth()->subMonthsNoOverflow($i);
             $key = $cursor->format('Y-m');
 
             $monthDeposits = $depositBuckets->get($key, collect());

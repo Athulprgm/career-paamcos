@@ -284,6 +284,52 @@
                     </div>
                 </div>
 
+                @php
+                    $directSummary = $commission->getDirectComponentSummary();
+                @endphp
+                @if($directSummary['has_dual_components'])
+                <div class="mt-3 pt-3 border-top">
+                    <h6 class="fw-bold small text-uppercase text-muted mb-2">
+                        <i class="bi bi-layers me-1 text-success"></i>Direct Commission Breakdown (Cumulative {{ $directSummary['ranks_summary'] }})
+                    </h6>
+                    <div class="table-responsive border rounded">
+                        <table class="table table-sm mb-0 align-middle">
+                            <thead class="table-light small">
+                                <tr>
+                                    <th>Entitlement Component</th>
+                                    <th class="text-end">Configured Rate</th>
+                                    <th class="text-end">Allocated Amount (₹)</th>
+                                    <th>Reason</th>
+                                </tr>
+                            </thead>
+                            <tbody class="small">
+                                @foreach($directSummary['components'] as $dc)
+                                <tr>
+                                    <td class="fw-semibold">
+                                        Rank {{ $dc['rank_level'] }} — {{ $dc['rank_name'] }}
+                                        <span class="badge {{ $dc['is_facilitator'] ? 'pill-spot' : ($dc['component_type'] === 'own_rank' ? 'pill-direct' : 'bg-info-subtle text-info-emphasis border border-info-subtle') }} ms-1" style="font-size: 0.65rem;">
+                                            {{ $dc['is_facilitator'] ? 'Facilitator' : ($dc['component_type'] === 'own_rank' ? 'Own Rank' : 'Intermediate') }}
+                                        </span>
+                                    </td>
+                                    <td class="text-end font-monospace">{{ number_format((float) $dc['rate'], 3) }}%</td>
+                                    <td class="text-end font-monospace fw-semibold text-success">₹{{ number_format((float) $dc['allocated_amount'], 2) }}</td>
+                                    <td class="text-muted">{{ $dc['reason'] ?: 'Own joining deposit component allocation.' }}</td>
+                                </tr>
+                                @endforeach
+                            </tbody>
+                            <tfoot class="table-light small fw-bold">
+                                <tr>
+                                    <td>Combined Direct Total</td>
+                                    <td class="text-end font-monospace">{{ number_format((float) $commission->rate, 3) }}%</td>
+                                    <td class="text-end font-monospace text-success">₹{{ number_format((float) $commission->calculated_amount, 2) }}</td>
+                                    <td class="text-muted fw-normal">Single direct ledger entry with per-rank snapshots</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                </div>
+                @endif
+
                 @if($commission->isGap() && is_array($commission->missing_ranks) && count($commission->missing_ranks) > 0)
                 @php
                     $showGapSummary = $commission->getGapComponentSummary();

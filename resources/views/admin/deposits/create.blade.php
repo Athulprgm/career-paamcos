@@ -111,7 +111,7 @@
 
                         <div class="col-md-6">
                             <label for="lead_id" class="form-label small fw-medium mb-1">Lead (Optional)</label>
-                            <select name="lead_id" id="lead_id" class="form-select @error('lead_id') is-invalid @enderror" onchange="onLeadSelect(this)">
+                            <select name="lead_id" id="lead_id" class="form-select searchable-select @error('lead_id') is-invalid @enderror" data-search-placeholder="Search lead name, mobile, email or agent..." data-placeholder="— Select Lead —" onchange="onLeadSelect(this)">
                                 <option value="">— Select Lead —</option>
                                 @foreach($agentLeads as $lead)
                                     @php
@@ -135,7 +135,7 @@
                                     </option>
                                 @endforeach
                             </select>
-                            @error('lead_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                            @error('lead_id')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
                         </div>
 
                         <div class="col-md-6">
@@ -204,7 +204,22 @@
                 </div>
                 <div class="card-body p-3">
                     <div class="row g-3">
-                        <div class="col-md-7">
+                        <div class="col-md-3">
+                            <label for="deposit_type_filter" class="form-label small fw-medium mb-1">Deposit Type</label>
+                            <select name="deposit_type_filter" id="deposit_type_filter" class="form-select" onchange="onDepositTypeFilterChange(this)">
+                                <option value="">— All Types —</option>
+                                @foreach($depositTypes as $dtype)
+                                    <option value="{{ $dtype['code'] }}"
+                                            data-label="{{ $dtype['name'] }}"
+                                            {{ ($selectedDepositType ?? '') === $dtype['code'] ? 'selected' : '' }}>
+                                        {{ $dtype['name'] }}
+                                    </option>
+                                @endforeach
+                            </select>
+                            <small id="deposit_type_hint" class="text-muted d-block mt-1" style="font-size: 0.74rem;"></small>
+                        </div>
+
+                        <div class="col-md-5">
                             <label for="deposit_scheme_id" class="form-label small fw-medium mb-1">Deposit Scheme <span class="text-danger">*</span></label>
                             <select name="deposit_scheme_id" id="deposit_scheme_id" class="form-select @error('deposit_scheme_id') is-invalid @enderror" required onchange="onSchemeChange(this)">
                                 <option value="">— Select Scheme —</option>
@@ -212,6 +227,7 @@
                                     @php
                                         $schIsMrp = $sch->isMrp();
                                         $schIsKsp = $sch->isKsp();
+                                        $schDepositType = $schemeDepositTypeMap[$sch->id] ?? strtoupper((string) ($sch->schemeType?->code ?: $sch->scheme_type ?: \App\Models\DepositScheme::TYPE_FD));
                                         $schKspConfig = $schIsKsp ? $sch->getKspConfig() : null;
                                         $schCollFreq = $sch->getEffectiveCollectionFrequency();
                                         $schPayoutFreq = $sch->getEffectivePayoutFrequency();
@@ -228,6 +244,7 @@
                                     <option value="{{ $sch->id }}"
                                             data-scheme-name="{{ $sch->name }}"
                                             data-scheme-code="{{ $sch->code }}"
+                                            data-deposit-type="{{ $schDepositType }}"
                                             data-min="{{ $sch->min_amount }}"
                                             data-max="{{ $sch->max_amount ?? '' }}"
                                             data-tenure="{{ $sch->tenure }}"
@@ -279,7 +296,7 @@
                             @error('deposit_scheme_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
                         </div>
 
-                        <div class="col-md-5">
+                        <div class="col-md-4">
                             <label for="tenure_tier_select" class="form-label small fw-medium mb-1">Tenure <span class="text-danger">*</span></label>
                             <select id="tenure_tier_select" class="form-select" onchange="onTenureTierChange(this)">
                                 <option value="">Select scheme first</option>
@@ -656,6 +673,67 @@ const initialOldTenureUnit = @json(old('tenure_unit'));
 
 let currentSchemeTenureRates = [];
 let activeSchemeFetchId = 0;
+let allSchemeOptions = [];
+
+function getDepositTypeCodeForScheme(schemeId) {
+    if (!schemeId) return '';
+    const match = allSchemeOptions.find(opt => String(opt.value) === String(schemeId));
+    return match ? String(match.getAttribute('data-deposit-type') || '').toUpperCase() : '';
+}
+
+function filterSchemesByDepositType(typeCode, options = {}) {
+    const schemeSelect = document.getElementById('deposit_scheme_id');
+    const typeHint = document.getElementById('deposit_type_hint');
+    if (!schemeSelect) return;
+
+    const selectedType = String(typeCode || '').trim().toUpperCase();
+    const previousValue = String(schemeSelect.value || '');
+    const targetValue = options.preserveSchemeId !== undefined
+        ? String(options.preserveSchemeId || '')
+        : previousValue;
+
+    const matchingOptions = allSchemeOptions.filter(opt => {
+        if (!selectedType) return true;
+        return String(opt.getAttribute('data-deposit-type') || '').toUpperCase() === selectedType;
+    });
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = selectedType
+        ? `— Select ${selectedType} Scheme —`
+        : '— Select Scheme —';
+
+    schemeSelect.replaceChildren(placeholder, ...matchingOptions);
+
+    const hasTarget = targetValue !== '' && matchingOptions.some(opt => String(opt.value) === targetValue);
+    if (hasTarget) {
+        schemeSelect.value = targetValue;
+    } else {
+        schemeSelect.value = '';
+        if (options.clearLeadAutofill) {
+            delete schemeSelect.dataset.leadAutofilled;
+        }
+        if (!options.skipSchemeReset && previousValue !== '') {
+            resetSchemeFields();
+        }
+    }
+
+    if (typeHint) {
+        if (selectedType) {
+            typeHint.textContent = `${matchingOptions.length} ${matchingOptions.length === 1 ? 'scheme' : 'schemes'} available`;
+        } else {
+            typeHint.textContent = '';
+        }
+    }
+}
+
+function onDepositTypeFilterChange(selectEl) {
+    const schemeSelect = document.getElementById('deposit_scheme_id');
+    filterSchemesByDepositType(selectEl ? selectEl.value : '', {
+        preserveSchemeId: schemeSelect ? schemeSelect.value : '',
+        clearLeadAutofill: true,
+    });
+}
 
 function formatInr(val) {
     return '₹' + (Number(val) || 0).toLocaleString('en-IN', {
@@ -683,8 +761,19 @@ function formatTenureLabel(count, unit) {
 document.addEventListener('DOMContentLoaded', function () {
     const leadSelect = document.getElementById('lead_id');
     const agentSelect = document.getElementById('agent_id');
+    const depositTypeSelect = document.getElementById('deposit_type_filter');
     const schemeSelect = document.getElementById('deposit_scheme_id');
     const amountInput = document.getElementById('amount');
+
+    if (schemeSelect) {
+        allSchemeOptions = Array.from(schemeSelect.options).filter(opt => opt.value !== '');
+        if (depositTypeSelect && depositTypeSelect.value) {
+            filterSchemesByDepositType(depositTypeSelect.value, {
+                preserveSchemeId: schemeSelect.value,
+                skipSchemeReset: true,
+            });
+        }
+    }
 
     if (amountInput) {
         if (amountInput.value) {
@@ -1044,6 +1133,15 @@ function onLeadSelect(selectEl, isInit = false) {
     }
 
     if (schemeSelect && schemeId && (!schemeSelect.value || (!isInit && schemeSelect.dataset.leadAutofilled === '1'))) {
+        const depositTypeSelect = document.getElementById('deposit_type_filter');
+        const leadSchemeType = getDepositTypeCodeForScheme(schemeId);
+        if (depositTypeSelect && leadSchemeType) {
+            depositTypeSelect.value = leadSchemeType;
+            filterSchemesByDepositType(leadSchemeType, {
+                preserveSchemeId: schemeId,
+                skipSchemeReset: true,
+            });
+        }
         schemeSelect.value = schemeId;
         schemeSelect.dataset.leadAutofilled = '1';
         if (!isInit) {
@@ -1102,6 +1200,9 @@ function onSelfDepositToggle(toggle) {
     if (leadSelect) {
         leadSelect.disabled = toggle.checked;
         leadSelect.value = '';
+        if (typeof leadSelect._searchableSelectSync === 'function') {
+            leadSelect._searchableSelectSync();
+        }
     }
 
     const opt = agentSelect ? agentSelect.options[agentSelect.selectedIndex] : null;

@@ -773,6 +773,8 @@
         <footer class="login-footer">
             <span>&copy; {{ date('Y') }} {{ $resolvedShortName }}</span>
             <nav class="policy-links" aria-label="Privacy policies">
+                <a href="{{ route('app.download') }}">Download App</a>
+                <span aria-hidden="true">&bull;</span>
                 <a href="{{ route('privacy-policy.software') }}">Software Privacy Policy</a>
                 <span aria-hidden="true">&bull;</span>
                 <a href="{{ route('privacy-policy.app') }}">App Privacy Policy</a>

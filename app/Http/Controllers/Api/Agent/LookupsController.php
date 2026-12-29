@@ -22,8 +22,7 @@ class LookupsController extends BaseAgentApiController
     {
         $this->getAuthenticatedAgent();
 
-        $branches = Branch::where('is_active', true)
-            ->orWhereNull('is_active')
+        $branches = Branch::active()
             ->orderBy('name')
             ->get()
             ->map(function ($b) {
@@ -36,8 +35,7 @@ class LookupsController extends BaseAgentApiController
                 ];
             });
 
-        $schemes = DepositScheme::where('status', DepositScheme::STATUS_ACTIVE)
-            ->orWhere('status', 'active')
+        $schemes = DepositScheme::active()
             ->orderBy('name')
             ->get()
             ->map(function ($s) {
@@ -51,9 +49,7 @@ class LookupsController extends BaseAgentApiController
                 ];
             });
 
-        $ranks = AgentRank::where('status', 'active')
-            ->orWhere('status', 'ACTIVE')
-            ->orWhereNull('status')
+        $ranks = AgentRank::active()
             ->orderBy('level')
             ->get()
             ->map(function ($r) {

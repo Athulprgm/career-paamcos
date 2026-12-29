@@ -45,7 +45,7 @@
 
     <!-- Official Dispatch Notice -->
     <div style="margin-top: 14px; padding-top: 6px; border-top: 1px solid #cbd5e1; text-align: center; font-size: 6.8pt; color: #64748b; line-height: 1.4;">
-        <span><strong>{{ config('app.name', 'MultiCred') }} Multi-Credit Co-operative Society Limited</strong> &bull; MultiCred Operational Audit Dispatch</span>
+        <span><strong>Pristine Agro and Allied Multistate Co-operative Society Ltd.</strong> &bull; MSCS/CR/1725/2026 &bull; Operational Audit Dispatch</span>
         <span class="mx-2">&bull;</span>
         <span>Confidential Internal Financial Record</span>
         <span class="mx-2">&bull;</span>

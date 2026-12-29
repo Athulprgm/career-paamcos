@@ -25,6 +25,8 @@ class CommissionRankAllocation extends Model
 
     public const SOURCE_COLLECTION_PAYMENT = 'collection_payment';
 
+    public const SOURCE_PIGMI_COLLECTION = 'pigmi_collection';
+
     protected $fillable = [
         'commission_ledger_id',
         'source_type',

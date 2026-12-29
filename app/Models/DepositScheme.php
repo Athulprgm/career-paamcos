@@ -709,7 +709,7 @@ class DepositScheme extends Model
             return 0.00;
         }
 
-        $schemeKey = in_array($schemeType, ['DD', 'DAILY', 'DAILY DEPOSIT'], true)
+        $schemeKey = self::isDailyDepositType($schemeType)
             ? 'dd'
             : (in_array($schemeType, ['RD', 'RECURRING', 'RECURRING DEPOSIT'], true) ? 'rd' : 'fd');
 
@@ -1117,6 +1117,20 @@ class DepositScheme extends Model
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
+    public static function isDailyDepositType(?string $type): bool
+    {
+        return in_array(strtoupper(trim((string) $type)), [
+            self::TYPE_DD,
+            'DAILY',
+            'DAILY DEPOSIT',
+            'PIGMI',
+            'PIGMY',
+            'PIGMI DEPOSIT',
+            'PIGMY DEPOSIT',
+            'DD_PIGMY',
+        ], true);
+    }
+
     public static function detectSchemeType(?string $name): string
     {
         if (empty($name)) {
@@ -1133,7 +1147,7 @@ class DepositScheme extends Model
             return self::TYPE_RD;
         }
 
-        if (str_contains($upper, 'DAIL') || str_contains($upper, 'PIGMY') || preg_match('/\bDD\b/', $upper)) {
+        if (str_contains($upper, 'DAIL') || str_contains($upper, 'PIGMY') || str_contains($upper, 'PIGMI') || preg_match('/\bDD\b/', $upper)) {
             return self::TYPE_DD;
         }
 
@@ -1317,7 +1331,7 @@ class DepositScheme extends Model
         } elseif ($depositTypeUpper === self::TYPE_RD) {
             $cleanName = (string) preg_replace('/^(recurring\s*deposit|rd)\b\s*/i', '', $cleanName);
         } elseif ($depositTypeUpper === self::TYPE_DD) {
-            $cleanName = (string) preg_replace('/^(daily\s*deposit|dd|pigmy)\b\s*/i', '', $cleanName);
+            $cleanName = (string) preg_replace('/^(daily\s*deposit|dd|pigmy|pigmi)\b\s*/i', '', $cleanName);
         } elseif ($depositTypeUpper === 'MIS') {
             $cleanName = (string) preg_replace('/^(monthly\s*income\s*scheme|mis)\b\s*/i', '', $cleanName);
         } else {

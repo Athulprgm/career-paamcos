@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Agent;
 
+use App\Mail\SharePurchaseInvoiceMail;
 use App\Models\Customer;
 use App\Models\ShareAccount;
 use App\Models\ShareTransaction;
@@ -9,6 +10,7 @@ use App\Services\CurrencyFormatter;
 use App\Services\ShareManagementService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\Rule;
 
@@ -358,6 +360,45 @@ class ShareController extends BaseAgentApiController
                 now()->addMinutes(30),
                 ['shareTransaction' => $transaction->id, 'agent_id' => $agent->id]
             ) : null,
+        ]);
+    }
+
+    /**
+     * Email an approved share purchase invoice and certificate link.
+     */
+    public function sendInvoiceEmail(Request $request, int $id): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+        $transaction = $this->findAuthorizedTransaction($id, $agent->id);
+
+        if (! $transaction->isApproved()) {
+            return response()->json([
+                'message' => 'Official share purchase invoice email is available only after allotment approval.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'email' => ['nullable', 'email', 'max:255'],
+        ]);
+
+        $recipientEmail = trim((string) (
+            $validated['email']
+            ?? ($transaction->holder_type === ShareAccount::HOLDER_AGENT ? $agent->email : $transaction->customer?->email)
+            ?? ''
+        ));
+
+        if ($recipientEmail === '') {
+            return response()->json([
+                'message' => 'A valid recipient email address is required to send the invoice.',
+            ], 422);
+        }
+
+        Mail::to($recipientEmail)->send(new SharePurchaseInvoiceMail($transaction));
+
+        return response()->json([
+            'success' => true,
+            'message' => "Share purchase invoice sent to {$recipientEmail}.",
+            'email' => $recipientEmail,
         ]);
     }
 

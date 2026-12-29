@@ -5,16 +5,19 @@ namespace App\Http\Controllers\Api\Agent;
 use App\Models\Deposit;
 use App\Models\DepositCollectionSubmission;
 use App\Models\DepositScheme;
+use App\Models\MailDeliveryLog;
 use App\Services\CollectionAssignmentService;
 use App\Services\CurrencyFormatter;
 use App\Services\DepositSchemeCollectionService;
 use App\Services\DepositSettlementService;
+use App\Services\MailDeliveryService;
 use App\Services\PigmiCollectionService;
 use App\Services\SimplePdfGenerator;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\URL;
 
 class DepositCollectionController extends BaseAgentApiController
 {
@@ -222,6 +225,13 @@ class DepositCollectionController extends BaseAgentApiController
         $perPage = min(50, max(10, (int) $request->input('per_page', 20)));
         $paginator = $query->orderByDesc('id')->paginate($perPage);
 
+        $today = Carbon::today()->toDateString();
+        $monthStart = Carbon::today()->startOfMonth()->toDateString();
+        $monthEnd = Carbon::today()->endOfMonth()->toDateString();
+
+        $summaryBase = DepositCollectionSubmission::where('agent_id', $agent->id)
+            ->whereNotIn('status', [DepositCollectionSubmission::STATUS_REJECTED, DepositCollectionSubmission::STATUS_REVERSED]);
+
         $items = $paginator->getCollection()
             ->map(fn (DepositCollectionSubmission $s) => $this->depositCollectionService->formatSubmission($s))
             ->values()
@@ -235,7 +245,31 @@ class DepositCollectionController extends BaseAgentApiController
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
+            'summary' => [
+                'today_amount' => round((float) (clone $summaryBase)->whereDate('collection_date', $today)->sum('amount'), 2),
+                'month_amount' => round((float) (clone $summaryBase)->whereBetween('collection_date', [$monthStart, $monthEnd])->sum('amount'), 2),
+                'cash_amount' => round((float) (clone $summaryBase)->where('payment_method', DepositCollectionSubmission::METHOD_CASH)->sum('amount'), 2),
+                'upi_amount' => round((float) (clone $summaryBase)->where('payment_method', DepositCollectionSubmission::METHOD_UPI_QR)->sum('amount'), 2),
+                'pending_count' => DepositCollectionSubmission::where('agent_id', $agent->id)->where('status', DepositCollectionSubmission::STATUS_PENDING)->count(),
+                'verified_count' => DepositCollectionSubmission::where('agent_id', $agent->id)->where('status', DepositCollectionSubmission::STATUS_VERIFIED)->count(),
+            ],
         ]);
+    }
+
+    /**
+     * Show single deposit collection submission detail.
+     */
+    public function show(int $id): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+        $this->ensurePigmiEnabled($agent);
+
+        $submission = DepositCollectionSubmission::with(['deposit', 'scheme', 'customer', 'agent', 'verifiedBy', 'rejectedBy', 'reversedBy'])
+            ->where('agent_id', $agent->id)
+            ->where('id', $id)
+            ->firstOrFail();
+
+        return response()->json($this->depositCollectionService->formatSubmission($submission));
     }
 
     /**
@@ -286,6 +320,59 @@ class DepositCollectionController extends BaseAgentApiController
             'verified_by' => $submission->verifiedBy?->name,
             'verified_at' => $submission->verified_at?->toISOString(),
             'status' => (string) $submission->status,
+            'printable_url' => URL::temporarySignedRoute('pigmi.signed.deposit-receipt', now()->addMinutes(30), [
+                'submission' => $submission->id,
+            ]),
+        ]);
+    }
+
+    /**
+     * Send or resend deposit collection receipt email to the customer.
+     */
+    public function sendReceiptEmail(Request $request, int $id): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+        $this->ensurePigmiEnabled($agent);
+
+        $submission = DepositCollectionSubmission::with(['deposit', 'scheme', 'customer', 'agent'])
+            ->where('agent_id', $agent->id)
+            ->where('id', $id)
+            ->firstOrFail();
+
+        if ($submission->isRejected() || $submission->isReversed()) {
+            return response()->json([
+                'message' => 'Receipt email is not available for rejected or reversed submissions.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'email' => ['nullable', 'email', 'max:255'],
+        ]);
+
+        $recipientEmail = trim((string) ($validated['email'] ?? $submission->customer?->email ?? ''));
+        if ($recipientEmail === '') {
+            return response()->json([
+                'message' => 'Customer email address is required to send the receipt.',
+            ], 422);
+        }
+
+        if ($submission->customer && empty($submission->customer->email)) {
+            $submission->customer->updateQuietly(['email' => $recipientEmail]);
+        }
+
+        app(MailDeliveryService::class)->sendDepositCollectionReceipt(
+            submission: $submission,
+            recipientEmail: $recipientEmail,
+            triggerType: MailDeliveryLog::TRIGGER_MANUAL,
+            actor: $request->user(),
+            throwOnFailure: true,
+            respectToggle: false,
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => "Deposit collection receipt sent to {$recipientEmail}.",
+            'email' => $recipientEmail,
         ]);
     }
 
@@ -333,7 +420,7 @@ class DepositCollectionController extends BaseAgentApiController
 
         $pdf = $this->pdfGenerator->generateTablePdf(
             $title,
-            'Pristine Agro / MultiCred Co-operative Society',
+            'Pristine Agro and Allied Multistate Co-operative Society Ltd.',
             ['Field', 'Details'],
             $rows,
             ['Receipt' => $receiptNo, 'Status' => (string) $submission->status]

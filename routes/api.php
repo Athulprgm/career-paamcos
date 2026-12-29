@@ -62,8 +62,8 @@ Route::prefix('v1/agent')->group(function () {
             // Downline Team Management
             Route::get('/downlines', [DownlineController::class, 'index']);
             Route::get('/downlines/next-id', [DownlineController::class, 'nextId']);
-            Route::post('/downlines', [DownlineController::class, 'recruit']);
-            Route::get('/downlines/{id}', [DownlineController::class, 'show']);
+            Route::post('/downlines', [DownlineController::class, 'recruit'])->middleware('throttle:20,1');
+            Route::get('/downlines/{id}', [DownlineController::class, 'show'])->whereNumber('id');
 
             // Commission Ledger
             Route::get('/commissions/overview', [CommissionController::class, 'overview']);
@@ -74,18 +74,20 @@ Route::prefix('v1/agent')->group(function () {
             Route::get('/shares/summary', [ShareController::class, 'summary']);
             Route::get('/shares/customers', [ShareController::class, 'customers']);
             Route::get('/shares/transactions', [ShareController::class, 'index']);
-            Route::post('/shares/purchase', [ShareController::class, 'purchase']);
+            Route::post('/shares/purchase', [ShareController::class, 'purchase'])->middleware('throttle:20,1');
             Route::get('/shares/transactions/{id}', [ShareController::class, 'show'])->whereNumber('id');
             Route::get('/shares/transactions/{id}/invoice', [ShareController::class, 'invoice'])->whereNumber('id');
+            Route::post('/shares/transactions/{id}/send-email', [ShareController::class, 'sendInvoiceEmail'])->whereNumber('id')->middleware('throttle:10,1');
             Route::get('/shares/transactions/{id}/certificate', [ShareController::class, 'certificate'])->whereNumber('id');
             Route::get('/shares/transactions/{id}/receipt', [ShareController::class, 'receipt'])->whereNumber('id');
 
             // Career Progression & Targets
             Route::get('/career/evaluation', [CareerController::class, 'evaluation']);
+            Route::get('/career/targets', [CareerController::class, 'targets']);
             Route::get('/career/promotion-progress', [CareerController::class, 'promotionProgress']);
             Route::get('/career/promotion-contributions', [CareerController::class, 'promotionContributions']);
             Route::get('/career/history', [CareerController::class, 'history']);
-            Route::post('/career/promotion-requests', [CareerController::class, 'storePromotionRequest']);
+            Route::post('/career/promotion-requests', [CareerController::class, 'storePromotionRequest'])->middleware('throttle:10,1');
 
             // Full-agent Share Card
             Route::get('/profile/share-card', [ProfileController::class, 'shareCard']);
@@ -95,31 +97,33 @@ Route::prefix('v1/agent')->group(function () {
         Route::prefix('pigmi')->group(function () {
             Route::get('/dashboard', [PigmiController::class, 'dashboard']);
             Route::get('/customers', [PigmiController::class, 'customers']);
-            Route::post('/customers', [PigmiController::class, 'storeCustomer']);
+            Route::post('/customers', [PigmiController::class, 'storeCustomer'])->middleware('throttle:30,1');
             Route::get('/customers/{id}', [PigmiController::class, 'customerShow'])->whereNumber('id');
             Route::match(['put', 'patch'], '/customers/{id}', [PigmiController::class, 'updateCustomer'])->whereNumber('id');
             Route::get('/bank-qr', [PigmiController::class, 'bankQr']);
             Route::get('/collections', [PigmiController::class, 'collections']);
-            Route::post('/collections', [PigmiController::class, 'storeCollection']);
+            Route::post('/collections', [PigmiController::class, 'storeCollection'])->middleware('throttle:40,1');
             Route::get('/collections/{id}', [PigmiController::class, 'showCollection'])->whereNumber('id');
             Route::get('/collections/{id}/receipt', [PigmiController::class, 'receipt'])->whereNumber('id');
             Route::get('/collections/{id}/receipt/pdf', [PigmiController::class, 'receiptPdf'])->whereNumber('id');
-            Route::post('/collections/{id}/send-email', [PigmiController::class, 'sendReceiptEmail'])->whereNumber('id');
+            Route::post('/collections/{id}/send-email', [PigmiController::class, 'sendReceiptEmail'])->whereNumber('id')->middleware('throttle:10,1');
 
             // Unified Deposit Scheme Collections
             Route::get('/schemes', [DepositCollectionController::class, 'schemes']);
             Route::get('/deposits', [DepositCollectionController::class, 'deposits']);
             Route::get('/deposits/{deposit}', [DepositCollectionController::class, 'showDeposit'])->whereNumber('deposit');
             Route::get('/deposits/{deposit}/settlement-preview', [DepositCollectionController::class, 'settlementPreview'])->whereNumber('deposit');
-            Route::post('/deposits/{deposit}/collect', [DepositCollectionController::class, 'collect'])->whereNumber('deposit');
+            Route::post('/deposits/{deposit}/collect', [DepositCollectionController::class, 'collect'])->whereNumber('deposit')->middleware('throttle:40,1');
             Route::get('/deposit-collections', [DepositCollectionController::class, 'history']);
+            Route::get('/deposit-collections/{id}', [DepositCollectionController::class, 'show'])->whereNumber('id');
             Route::get('/deposit-collections/{id}/receipt', [DepositCollectionController::class, 'receipt'])->whereNumber('id');
             Route::get('/deposit-collections/{id}/receipt/pdf', [DepositCollectionController::class, 'receiptPdf'])->whereNumber('id');
+            Route::post('/deposit-collections/{id}/send-email', [DepositCollectionController::class, 'sendReceiptEmail'])->whereNumber('id')->middleware('throttle:10,1');
         });
 
         // Notifications
         Route::get('/notifications', [NotificationController::class, 'index']);
-        Route::post('/notifications/test-push', [NotificationController::class, 'sendTestPush']);
+        Route::post('/notifications/test-push', [NotificationController::class, 'sendTestPush'])->middleware('throttle:5,1');
         Route::match(['put', 'patch', 'post'], '/notifications/mark-all-read', [NotificationController::class, 'markAllAsRead']);
         Route::match(['put', 'patch'], '/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
 
@@ -131,14 +135,14 @@ Route::prefix('v1/agent')->group(function () {
         // Profile & Security
         Route::get('/profile', [ProfileController::class, 'show']);
         Route::match(['put', 'patch'], '/profile', [ProfileController::class, 'update']);
-        Route::match(['put', 'patch', 'post'], '/profile/password', [ProfileController::class, 'changePassword']);
+        Route::match(['put', 'patch', 'post'], '/profile/password', [ProfileController::class, 'changePassword'])->middleware('throttle:10,1');
         Route::get('/profile/requests', [ProfileController::class, 'listRequests']);
-        Route::post('/profile/requests', [ProfileController::class, 'submitRequest']);
+        Route::post('/profile/requests', [ProfileController::class, 'submitRequest'])->middleware('throttle:10,1');
 
         // Help & Support Tickets
         Route::get('/support-tickets', [SupportTicketController::class, 'index']);
-        Route::post('/support-tickets', [SupportTicketController::class, 'store']);
+        Route::post('/support-tickets', [SupportTicketController::class, 'store'])->middleware('throttle:15,1');
         Route::get('/support-tickets/{id}', [SupportTicketController::class, 'show'])->whereNumber('id');
-        Route::post('/support-tickets/{id}/reply', [SupportTicketController::class, 'reply'])->whereNumber('id');
+        Route::post('/support-tickets/{id}/reply', [SupportTicketController::class, 'reply'])->whereNumber('id')->middleware('throttle:30,1');
     });
 });

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Agent;
 use App\Models\CareerLevel;
 use App\Models\Deposit;
+use App\Models\DepositScheme;
 use App\Models\FinancialYear;
 use App\Models\PromotionRequest;
 use App\Models\PromotionRule;
@@ -222,7 +223,7 @@ class PromotionEligibilityService
                 $rdCount++;
                 $rdGross += $raw;
                 $rdCredited += $credited;
-            } elseif (in_array($schemeType, ['DD', 'DAILY', 'DAILY DEPOSIT'], true)) {
+            } elseif (DepositScheme::isDailyDepositType($schemeType)) {
                 $ddCount++;
                 $ddGross += $raw;
                 $ddCredited += $credited;
@@ -301,7 +302,7 @@ class PromotionEligibilityService
                 $downlineRdCount++;
                 $downlineRdGross += $raw;
                 $downlineRdCredited += $credited;
-            } elseif (in_array($schemeType, ['DD', 'DAILY', 'DAILY DEPOSIT'], true)) {
+            } elseif (DepositScheme::isDailyDepositType($schemeType)) {
                 $downlineDdCount++;
                 $downlineDdGross += $raw;
                 $downlineDdCredited += $credited;

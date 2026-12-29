@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\CurrencyFormatter;
 use App\Services\NumberingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -259,6 +260,111 @@ class ShareTransaction extends Model
         return $this->share_range_from === $this->share_range_to
             ? $from
             : "{$from} – {$to}";
+    }
+
+    /**
+     * Resolve normalized display fields for the official A4 landscape share certificate.
+     *
+     * @return array{
+     *     certificate_number: string,
+     *     issue_date: string,
+     *     branch_name: string,
+     *     membership_no: string,
+     *     holder_name: string,
+     *     address: string,
+     *     age_gender: string,
+     *     nominee_name: string,
+     *     nominee_relation: string,
+     *     share_units: string,
+     *     share_price: string,
+     *     share_amount: string,
+     *     amount_in_words: string,
+     *     share_account_number: string,
+     *     distinctive_range: string|null,
+     *     transaction_number: string,
+     *     approver_name: string|null
+     * }
+     */
+    public function certificateDetails(): array
+    {
+        $isAgent = $this->holder_type === ShareAccount::HOLDER_AGENT;
+        $customer = $this->customer;
+        $agent = $this->agent;
+
+        $branchName = $this->branch?->name
+            ?? ($isAgent ? $agent?->branch?->name : $customer?->branch?->name)
+            ?? 'Head Office';
+
+        $address = '—';
+        if ($isAgent && $agent) {
+            $parts = array_filter([
+                trim((string) $agent->address),
+                trim((string) $agent->place),
+            ], fn (string $part): bool => $part !== '');
+            if (! empty($parts)) {
+                $address = implode(', ', array_unique($parts));
+            }
+        } elseif ($customer) {
+            $rawAddress = trim((string) $customer->address);
+            $pinCode = trim((string) $customer->pin_code);
+            if ($rawAddress !== '' && $pinCode !== '' && ! str_contains($rawAddress, $pinCode)) {
+                $address = "{$rawAddress}, PIN: {$pinCode}";
+            } elseif ($rawAddress !== '') {
+                $address = $rawAddress;
+            } elseif ($pinCode !== '') {
+                $address = "PIN: {$pinCode}";
+            }
+        }
+
+        $ageGender = '—';
+        if (! $isAgent && $customer && $customer->date_of_birth) {
+            $age = $customer->date_of_birth->age;
+            $ageGender = "{$age} Years";
+        }
+
+        $nomineeName = '—';
+        $nomineeRelation = '—';
+        if (! $isAgent && $customer) {
+            $latestNomineeDeposit = $customer->relationLoaded('deposits')
+                ? $customer->deposits->first(fn (Deposit $d): bool => ! empty($d->nominee_name))
+                : $customer->deposits()
+                    ->whereNotNull('nominee_name')
+                    ->where('nominee_name', '!=', '')
+                    ->latest('id')
+                    ->first(['id', 'nominee_name', 'nominee_relation']);
+
+            if ($latestNomineeDeposit) {
+                $nomineeName = (string) $latestNomineeDeposit->nominee_name;
+                $nomineeRelation = trim((string) ($latestNomineeDeposit->nominee_relation ?? '')) !== ''
+                    ? (string) $latestNomineeDeposit->nominee_relation
+                    : '—';
+            }
+        }
+
+        $amountInWords = trim(CurrencyFormatter::toWords((float) $this->amount, true));
+        if ($amountInWords !== '' && ! str_ends_with(strtolower($amountInWords), 'only')) {
+            $amountInWords .= ' Only';
+        }
+
+        return [
+            'certificate_number' => (string) ($this->certificate_number ?? '—'),
+            'issue_date' => $this->approved_at?->format('d-m-Y') ?? $this->payment_date?->format('d-m-Y') ?? '—',
+            'branch_name' => (string) $branchName,
+            'membership_no' => $this->holder_code !== '' ? $this->holder_code : '—',
+            'holder_name' => $this->holder_name,
+            'address' => $address,
+            'age_gender' => $ageGender,
+            'nominee_name' => $nomineeName,
+            'nominee_relation' => $nomineeRelation,
+            'share_units' => number_format((int) $this->shares_count),
+            'share_price' => number_format((float) $this->share_price, 0),
+            'share_amount' => 'Rs. '.CurrencyFormatter::formatIndianNumber($this->amount, 2).'/-',
+            'amount_in_words' => $amountInWords !== '' ? $amountInWords : '—',
+            'share_account_number' => (string) ($this->shareAccount?->share_account_number ?? '—'),
+            'distinctive_range' => $this->distinctive_range_label,
+            'transaction_number' => (string) $this->transaction_number,
+            'approver_name' => $this->approver?->name,
+        ];
     }
 
     public function getStatusBadgeClass(): string

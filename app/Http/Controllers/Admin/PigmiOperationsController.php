@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Agent;
 use App\Models\AgentCashSettlement;
+use App\Models\AgentNotification;
 use App\Models\AuditLog;
 use App\Models\CollectionAssignmentHistory;
 use App\Models\CollectionCustomerAssignment;
@@ -13,6 +14,7 @@ use App\Models\DepositCollectionSubmission;
 use App\Models\DepositScheme;
 use App\Models\MailDeliveryLog;
 use App\Models\PigmiCollection;
+use App\Services\AgentNotificationService;
 use App\Services\CollectionAssignmentService;
 use App\Services\DepositSchemeCollectionService;
 use App\Services\MailDeliveryService;
@@ -21,6 +23,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -454,6 +457,25 @@ class PigmiOperationsController extends Controller
                 branchId: $settlement->branch_id,
                 user: $request->user()
             );
+
+            try {
+                app(AgentNotificationService::class)->notify(
+                    agent: $lockedAgent,
+                    category: AgentNotification::CATEGORY_PIGMI,
+                    type: 'agent_cash_settled',
+                    title: 'Cash Handover Settled (₹'.number_format($settledAmount, 2).')',
+                    body: "Settlement #{$settlement->settlement_number} recorded on {$settlement->settlement_date?->toDateString()}."
+                        .($settlement->reference_number ? " Ref: {$settlement->reference_number}." : ''),
+                    entityType: AgentCashSettlement::class,
+                    entityId: $settlement->id,
+                    linkRoute: '/pigmi',
+                    webLink: route('agent.pigmi.dashboard'),
+                    meta: AgentCashSettlement::STATUS_SETTLED,
+                    performedBy: $request->user()
+                );
+            } catch (\Throwable $e) {
+                Log::warning("Cash settlement notification error for agent {$lockedAgent->id}: {$e->getMessage()}");
+            }
         });
 
         return back()->with('success', "Cash settlement recorded for agent '{$agent->name}'.");

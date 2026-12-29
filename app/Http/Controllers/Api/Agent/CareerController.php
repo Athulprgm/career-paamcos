@@ -9,6 +9,7 @@ use App\Models\CareerLevel;
 use App\Models\Deposit;
 use App\Models\PromotionContribution;
 use App\Models\PromotionRequest;
+use App\Services\AgentTargetCalculationService;
 use App\Services\CareerPerformanceService;
 use App\Services\PromotionTargetService;
 use Illuminate\Http\JsonResponse;
@@ -128,6 +129,57 @@ class CareerController extends BaseAgentApiController
             'requested_at' => $hasPendingRequest ? now()->toISOString() : null,
             'updated_at' => now()->toISOString(),
             'promotion_progress' => $this->promotionTargetService->getAgentProgressPayload($agent),
+        ]);
+    }
+
+    /**
+     * Financial Year target performance summary for the authenticated agent.
+     */
+    public function targets(Request $request): JsonResponse
+    {
+        $agent = $this->getAuthenticatedAgent();
+        $fyParam = $request->input('financial_year');
+        $service = app(AgentTargetCalculationService::class);
+        $perf = $service->calculateAgentTargetPerformance($agent, $fyParam);
+
+        $deposit = is_array($perf['deposit'] ?? null) ? $perf['deposit'] : [];
+        $recruitment = is_array($perf['recruitment'] ?? null) ? $perf['recruitment'] : [];
+        $targets = is_array($perf['targets'] ?? null) ? $perf['targets'] : [];
+
+        return response()->json([
+            'financial_year' => [
+                'id' => (int) ($perf['financial_year_id'] ?? 0),
+                'code' => (string) ($perf['financial_year_code'] ?? ''),
+                'name' => (string) ($perf['financial_year_name'] ?? ''),
+            ],
+            'target_type' => (string) ($perf['target_type'] ?? 'rank_default'),
+            'rank_name' => (string) ($perf['rank_name'] ?? ''),
+            'rank_level' => (int) ($perf['rank_level'] ?? 1),
+            'overall_status' => (string) ($perf['overall_status'] ?? 'not_started'),
+            'is_fully_achieved' => (bool) ($perf['is_fully_achieved'] ?? false),
+            'targets' => [
+                'total_deposit' => (float) ($targets['total_deposit'] ?? 0),
+                'fd_percentage' => (float) ($targets['fd_percentage'] ?? 0),
+                'rd_percentage' => (float) ($targets['rd_percentage'] ?? 0),
+                'fd_amount' => (float) ($targets['fd_amount'] ?? 0),
+                'rd_amount' => (float) ($targets['rd_amount'] ?? 0),
+                'recruitment' => (int) ($targets['recruitment'] ?? 0),
+            ],
+            'deposit' => [
+                'total_achieved' => (float) ($deposit['total_achieved'] ?? 0),
+                'total_percentage' => (float) ($deposit['total_percentage'] ?? 0),
+                'fd_achieved' => (float) ($deposit['fd_achieved'] ?? 0),
+                'fd_percentage' => (float) ($deposit['fd_percentage'] ?? 0),
+                'rd_achieved' => (float) ($deposit['rd_achieved'] ?? 0),
+                'rd_percentage' => (float) ($deposit['rd_percentage'] ?? 0),
+                'is_target_met' => (bool) ($deposit['is_target_met'] ?? false),
+            ],
+            'recruitment' => [
+                'target' => (int) ($recruitment['target'] ?? $targets['recruitment'] ?? 0),
+                'achieved' => (int) ($recruitment['achieved'] ?? 0),
+                'percentage' => (float) ($recruitment['percentage'] ?? 0),
+                'is_recruitment_met' => (bool) ($recruitment['is_recruitment_met'] ?? false),
+            ],
         ]);
     }
 
@@ -318,18 +370,32 @@ class CareerController extends BaseAgentApiController
             requester: auth()->user()
         );
 
+        $wasPromoted = $promotionRequest->isPromoted();
+        $agent->refresh()->loadMissing('rank');
+        $resolvedLevel = $proposedLevel ?? $agent->rank;
+        $outcome = $wasPromoted ? 'PROMOTED' : (string) ($promotionRequest->status ?: 'PENDING_REVIEW');
+
         return response()->json([
             'success' => true,
-            'message' => 'Promotion request submitted successfully.',
+            'message' => $wasPromoted
+                ? "Congratulations! You have been automatically promoted to {$resolvedLevel?->name}."
+                : 'Promotion request submitted successfully.',
             'request_id' => (int) $promotionRequest->id,
-            'outcome' => 'PENDING_REVIEW',
+            'outcome' => $outcome,
+            'was_promoted' => $wasPromoted,
+            'new_rank' => $wasPromoted && $agent->rank ? [
+                'id' => (int) $agent->rank->id,
+                'name' => (string) $agent->rank->name,
+                'code' => (string) ($agent->rank->code ?? 'RNK'.$agent->rank->id),
+                'level' => (int) ($agent->rank->level ?? $agent->rank->sort_order ?? 1),
+            ] : null,
             'request' => [
                 'id' => (int) $promotionRequest->id,
                 'period' => (string) ($promotionRequest->performance_period ?? now()->format('Y-m')),
-                'requested_rank_id' => (int) ($promotionRequest->proposed_level_id ?? $proposedLevel?->id ?? 1),
-                'requested_rank_name' => $proposedLevel?->name ?? 'Higher Rank',
-                'requested_rank_level' => (int) ($proposedLevel?->level ?? $proposedLevel?->sort_order ?? 2),
-                'status' => 'PENDING_REVIEW',
+                'requested_rank_id' => (int) ($promotionRequest->proposed_level_id ?? $resolvedLevel?->id ?? 1),
+                'requested_rank_name' => $resolvedLevel?->name ?? 'Higher Rank',
+                'requested_rank_level' => (int) ($resolvedLevel?->level ?? $resolvedLevel?->sort_order ?? 2),
+                'status' => $outcome,
                 'remarks' => $promotionRequest->remarks,
                 'created_at' => $promotionRequest->created_at ? $promotionRequest->created_at->toISOString() : now()->toISOString(),
             ],

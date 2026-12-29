@@ -10,6 +10,7 @@ use App\Models\Branch;
 use App\Models\CareerHistory;
 use App\Models\CareerLevel;
 use App\Models\Deposit;
+use App\Models\DepositScheme;
 use App\Models\FinancialYear;
 use App\Models\PromotionRule;
 use Carbon\Carbon;
@@ -341,7 +342,7 @@ class AgentTargetCalculationService
             $schemeType = strtoupper((string) ($deposit->deposit_type ?? $deposit->scheme?->scheme_type ?? 'FD'));
 
             $isRd = in_array($schemeType, ['RD', 'RECURRING', 'RECURRING DEPOSIT'], true);
-            $isDd = in_array($schemeType, ['DD', 'DAILY', 'DAILY DEPOSIT', 'KISAN'], true);
+            $isDd = DepositScheme::isDailyDepositType($schemeType) || $schemeType === 'KISAN';
 
             if ($applyTenureTargets) {
                 $creditedAmount = $rule
@@ -427,7 +428,7 @@ class AgentTargetCalculationService
             $subDeposits = Deposit::with('scheme')->whereIn('agent_id', $downlineIds)
                 ->whereIn('status', [Deposit::STATUS_ACTIVE, Deposit::STATUS_APPROVED, Deposit::STATUS_MATURED])
                 ->whereBetween(DB::raw('COALESCE(start_date, deposit_date)'), [$startDate, $endDate])
-                ->whereNotIn(DB::raw('UPPER(deposit_type)'), ['DD', 'DAILY', 'DAILY DEPOSIT', 'KISAN'])
+                ->whereNotIn(DB::raw('UPPER(deposit_type)'), ['DD', 'DAILY', 'DAILY DEPOSIT', 'PIGMI', 'PIGMY', 'PIGMI DEPOSIT', 'PIGMY DEPOSIT', 'DD_PIGMY', 'KISAN'])
                 ->get();
 
             foreach ($subDeposits as $subDep) {

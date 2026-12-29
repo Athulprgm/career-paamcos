@@ -25,14 +25,14 @@
                 </div>
             @endif
             <div>
-                <div style="font-size: 13pt; font-weight: 800; color: #14532d; letter-spacing: -0.01em; text-transform: uppercase; line-height: 1.2;">
-                    {{ config('app.name', 'MultiCred') }} Multi-Credit Co-operative Society Ltd.
+                <div style="font-size: 11.5pt; font-weight: 800; color: #14532d; letter-spacing: -0.01em; text-transform: uppercase; line-height: 1.2;">
+                    Pristine Agro and Allied Multistate Co-operative Society Ltd.
                 </div>
                 <div style="font-size: 7.5pt; color: #475569; font-weight: 600; margin-top: 2px;">
-                    Multi-State Co-operative Credit &amp; Thrift Society &bull; Regd. under MSCS Act &bull; Operational Audit Dispatch
+                    MSCS/CR/1725/2026 &bull; Ministry of Co-operation, Govt. of India &bull; Operational Audit Dispatch
                 </div>
                 <div style="font-size: 7.2pt; color: #64748b;">
-                    Administrative Division &bull; MultiCred Deposit Mobilization &amp; Commission Management Platform
+                    Administrative Office: KM 3/1813 Indrapadmam, Behind Old Municipal Bus Stand, Kanhangad, 671315, Kasaragod, Kerala
                 </div>
             </div>
         </div>

@@ -9,8 +9,9 @@
     $customMessage = $customMessage ?? null;
     $magicLoginUrl = $magicLoginUrl ?? null;
 
+    $downloadPageUrl      = !empty($downloadPageUrl) ? $downloadPageUrl : route('app.download');
     $resolvedAppStoreUrl  = (!empty($appStoreUrl) && $appStoreUrl !== '#' && $appStoreUrl !== $loginUrl) ? $appStoreUrl : null;
-    $resolvedPlayStoreUrl = (!empty($playStoreUrl) && $playStoreUrl !== '#' && $playStoreUrl !== $loginUrl) ? $playStoreUrl : null;
+    $resolvedPlayStoreUrl = (!empty($playStoreUrl) && $playStoreUrl !== '#' && $playStoreUrl !== $loginUrl) ? $playStoreUrl : route('app.download.google-play');
 
     $defaultSocietyName = 'Pristine Agro & Allied Multi State Co-operative Society Ltd.';
     $defaultRegNumber   = 'MSCS/CR/1725/2026';
@@ -315,8 +316,8 @@
                                         <p style="margin: 0 0 14px 0; font-size: 12.5px; line-height: 1.65; color: #4A5568;">
                                             Manage your depositor portfolio on the move, submit field collections seamlessly, and monitor career rank progression from your mobile device.
                                         </p>
-                                        <a href="{{ $resolvedPlayStoreUrl ?: $loginUrl }}" target="_blank" style="color: #0D7A43; font-size: 12px; font-weight: 700; text-decoration: underline;">
-                                            Learn More &rarr;
+                                        <a href="{{ $downloadPageUrl }}" target="_blank" style="color: #0D7A43; font-size: 12px; font-weight: 700; text-decoration: underline;">
+                                            Download App &rarr;
                                         </a>
                                     </td>
                                 </tr>

@@ -189,6 +189,7 @@
                                     @php
                                         $entryHasCombined = $entry->hasCombinedSuperAdminOwnRank();
                                         $entryGapSummary = $entryHasCombined ? $entry->getGapComponentSummary() : null;
+                                        $entryDirectSummary = $entry->isDirect() ? $entry->getDirectComponentSummary() : ['has_dual_components' => false, 'components' => []];
                                     @endphp
                                     <td>
                                         <div class="d-flex align-items-center gap-2 flex-wrap">
@@ -208,6 +209,8 @@
                                                 {{ $entry->agent->rank->name }}
                                                 @if($entryHasCombined && $entryGapSummary)
                                                     &bull; <span class="text-warning-emphasis">R{{ $entryGapSummary['own_rank_level'] }} ({{ number_format($entryGapSummary['own_rate'], 2) }}%: ₹{{ number_format($entryGapSummary['own_amount'], 2) }}) + Gap {{ $entry->getMissingRanksSummary() }} ({{ number_format($entryGapSummary['gap_rate'], 2) }}%: ₹{{ number_format($entryGapSummary['gap_amount'], 2) }})</span>
+                                                @elseif($entryDirectSummary['has_dual_components'])
+                                                    &bull; <span class="text-success-emphasis" title="{{ $entry->allocation_reason }}">@if(count($entryDirectSummary['components']) > 2)Cumulative {{ $entryDirectSummary['ranks_summary'] }} ({{ number_format($entryRate, 2) }}%: ₹{{ number_format((float) $entry->calculated_amount, 2) }})@else{{ implode(' + ', array_map(fn ($c) => ($c['is_facilitator'] ? 'Facilitator ' : ($c['component_type'] === 'own_rank' ? 'Own ' : '')) . "R{$c['rank_level']} (" . number_format($c['rate'], 2) . '%: ₹' . number_format($c['allocated_amount'], 2) . ')', $entryDirectSummary['components'])) }}@endif</span>
                                                 @elseif($entry->isGap())
                                                     &bull; <span class="text-warning-emphasis">Missing: {{ $entry->getMissingRanksSummary() }}</span>
                                                 @endif

@@ -13,6 +13,7 @@ use App\Models\CollectionPayment;
 use App\Models\Customer;
 use App\Models\Deposit;
 use App\Models\DepositCollection;
+use App\Models\DepositScheme;
 use App\Models\FinancialYear;
 use App\Models\Lead;
 use App\Models\PromotionAdjustment;
@@ -338,7 +339,7 @@ class PromotionTargetService
         if (in_array($clean, ['RD', 'RECURRING', 'RECURRING DEPOSIT'], true)) {
             return 'RD';
         }
-        if (in_array($clean, ['DD', 'DAILY', 'DAILY DEPOSIT', 'PIGMI'], true)) {
+        if (DepositScheme::isDailyDepositType($clean)) {
             return 'DD';
         }
         if (in_array($clean, ['FD', 'FIXED', 'FIXED DEPOSIT', 'DOUBLE'], true)) {

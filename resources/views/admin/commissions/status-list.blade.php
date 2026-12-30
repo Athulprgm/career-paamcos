@@ -230,10 +230,11 @@
                                 $commAgent = $comm->agent;
                                 $commAgentLevel = $comm->recipient_rank_level ?? $commAgent?->careerLevel?->level ?? $commAgent?->rank?->level ?? 0;
                                 $isDirect = $comm->isDirect();
+                                $isSelfOverride = $comm->isSelfOverride();
                                 $isDd = $commAgentLevel >= 12;
                                 $hasCombinedSuperAdminGap = $comm->hasCombinedSuperAdminOwnRank();
                                 $gapSummary = $hasCombinedSuperAdminGap ? $comm->getGapComponentSummary() : null;
-                                $directSummary = $isDirect ? $comm->getDirectComponentSummary() : ['has_dual_components' => false, 'components' => []];
+                                $directSummary = ($isDirect || $isSelfOverride) ? $comm->getRankComponentSummary() : ['has_dual_components' => false, 'components' => []];
                             @endphp
                             <tr>
                                 <td class="ps-3 font-monospace">
@@ -283,7 +284,7 @@
                                     @elseif($directSummary['has_dual_components'])
                                         <div class="text-success-emphasis" style="font-size: 0.68rem;" title="{{ $comm->allocation_reason }}">
                                             @if(count($directSummary['components']) > 2)
-                                                Cumulative {{ $directSummary['ranks_summary'] }} ({{ number_format((float) $comm->rate, 2) }}%: ₹{{ number_format((float) $comm->calculated_amount, 2) }})
+                                                {{ $isSelfOverride ? 'Override' : 'Cumulative' }} {{ $directSummary['ranks_summary'] }} ({{ number_format((float) $comm->rate, 2) }}%: ₹{{ number_format((float) $comm->calculated_amount, 2) }})
                                             @else
                                                 {{ implode(' + ', array_map(fn ($c) => ($c['is_facilitator'] ? 'Facilitator ' : ($c['component_type'] === 'own_rank' ? 'Own ' : '')) . "R{$c['rank_level']} (" . number_format($c['rate'], 2) . '%: ₹' . number_format($c['allocated_amount'], 2) . ')', $directSummary['components'])) }}
                                             @endif

@@ -342,7 +342,7 @@ class GapCommissionCollectionTest extends TestCase
     }
 
     /**
-     * Only Rank 5 and the Super Admin exist: every vacant rank below and above goes to the Super Admin.
+     * Only Rank 5 and the Super Admin exist: Year 1 pays R1 Spot (4%) + R2–R5 Regular Override (4%) to R5 and R6–R12 Regular to Super Admin.
      */
     public function test_only_one_middle_rank_agent_sends_every_vacant_rank_to_super_admin(): void
     {
@@ -351,15 +351,21 @@ class GapCommissionCollectionTest extends TestCase
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
-        $this->assertCount(2, $commissions);
-        $this->assertEquals(700.00, (float) $commissions->where('agent_id', $r5->id)->sum('commission_amount'));
+        $this->assertCount(3, $commissions);
+        $r5Spot = $commissions->where('agent_id', $r5->id)->where('commission_type', Commission::TYPE_SPOT)->sole();
+        $r5Override = $commissions->where('agent_id', $r5->id)->where('commission_type', Commission::TYPE_REGULAR)->sole();
+        $this->assertSame(4000.00, (float) $r5Spot->commission_amount);
+        $this->assertSame(4000.00, (float) $r5Override->commission_amount);
+        $this->assertTrue($r5Override->isSelfOverride());
+        $this->assertEquals(8000.00, (float) $commissions->where('agent_id', $r5->id)->sum('commission_amount'));
 
         $ddRow = $commissions->where('agent_id', $this->ddAgent->id)->sole();
-        $this->assertSame('Ranks 1–4, 6–11', $ddRow->getMissingRanksSummary());
-        $this->assertSame(9300.00, (float) $ddRow->commission_amount);
+        $this->assertSame(Commission::TYPE_REGULAR, $ddRow->commission_type);
+        $this->assertSame('Ranks 6–11', $ddRow->getMissingRanksSummary());
+        $this->assertSame(2000.00, (float) $ddRow->commission_amount);
         $summary = $ddRow->getGapComponentSummary();
         $this->assertSame(100.00, $summary['own_amount']);
-        $this->assertSame(9200.00, $summary['gap_amount']);
+        $this->assertSame(1900.00, $summary['gap_amount']);
 
         $allocations = CommissionRankAllocation::where('deposit_id', $deposit->id)->active()->get();
         $this->assertSame(range(1, 12), $allocations->pluck('original_rank_level')->sort()->values()->all());
@@ -367,11 +373,11 @@ class GapCommissionCollectionTest extends TestCase
 
         $again = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
         $this->assertEquals(10000.00, (float) $again->sum('commission_amount'));
-        $this->assertSame(2, Commission::where('deposit_id', $deposit->id)->count());
+        $this->assertSame(3, Commission::where('deposit_id', $deposit->id)->count());
     }
 
     /**
-     * A lead splits the same full pool, and a Super Admin's own business keeps all of it.
+     * A lead splits the same full pool (Year 1 = R1 Spot + R2–R5 Regular Override to agent, R6–R12 Regular to Super Admin).
      */
     public function test_leads_and_super_admin_business_also_distribute_the_full_pool(): void
     {
@@ -390,7 +396,8 @@ class GapCommissionCollectionTest extends TestCase
 
         $leadCommissions = $this->commissionService->calculateAndCreateForLead($lead, $this->superAdmin);
         $this->assertEquals(10000.00, (float) $leadCommissions->sum('commission_amount'));
-        $this->assertEquals(9300.00, (float) $leadCommissions->where('agent_id', $this->ddAgent->id)->sum('commission_amount'));
+        $this->assertEquals(8000.00, (float) $leadCommissions->where('agent_id', $r5->id)->sum('commission_amount'));
+        $this->assertEquals(2000.00, (float) $leadCommissions->where('agent_id', $this->ddAgent->id)->sum('commission_amount'));
 
         $deposit = $this->createDepositForAgent($this->ddAgent, 100000.00);
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);

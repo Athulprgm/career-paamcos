@@ -60,8 +60,15 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $env['admin']);
 
         $year1 = $commissions->where('payout_year', 1)->where('period', '2026-01');
-        $this->assertSame(90.00, $this->sumForAgent($year1, $env['agentNoUpline']));
-        $this->assertSame(95.00, $this->sumForAgent($year1, $env['superAdminAgent']));
+        $y1Direct = $year1->where('agent_id', $env['agentNoUpline']->id)->where('is_override', false)->sole();
+        $y1SelfOverride = $year1->where('agent_id', $env['agentNoUpline']->id)->where('is_override', true)->where('is_gap', false)->sole();
+        $this->assertSame(Commission::TYPE_SPOT, $y1Direct->commission_type);
+        $this->assertSame(90.00, (float) $y1Direct->commission_amount);
+        $this->assertSame(Commission::TYPE_REGULAR, $y1SelfOverride->commission_type);
+        $this->assertSame(20.00, (float) $y1SelfOverride->commission_amount);
+        $this->assertSame(110.00, $this->sumForAgent($year1, $env['agentNoUpline']));
+        $this->assertSame(75.00, $this->sumForAgent($year1, $env['superAdminAgent']));
+        $this->assertSame(Commission::TYPE_REGULAR, $year1->where('agent_id', $env['superAdminAgent']->id)->sole()->commission_type);
         $this->assertSame(185.00, $this->sumAll($year1));
 
         $year2 = $commissions->where('payout_year', 2)->where('period', '2027-01');
@@ -268,7 +275,7 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
             $expectedFac = round($amount * ($rates[1] ?? 0.0) / 100, 2);
             $expectedOwn = round($amount * ($rates[3] ?? 0.0) / 100, 2);
             $expectedUpline = round($amount * ($rates[6] ?? 0.0) / 100, 2);
-            $expectedDirectPerPeriod = $year === 1 ? $expectedFac : round($expectedFac + $expectedOwn, 2);
+            $expectedDirectPerPeriod = $year === 1 ? round($expectedFac + $expectedOwn, 2) : round($expectedFac + $expectedOwn, 2);
 
             $this->assertSame(
                 round($expectedPoolPerPeriod * $periodsInYear, 2),
@@ -296,6 +303,26 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
                     ->all();
                 $expectedLevels = $year === 1 ? [1] : [1, 3];
                 $this->assertSame($expectedLevels, $allocLevels, "Year {$year} direct allocation levels mismatch for {$schemeType}");
+                $this->assertSame($year === 1 ? Commission::TYPE_SPOT : Commission::TYPE_REGULAR, $directRow->commission_type);
+            }
+
+            if ($year === 1) {
+                $selfOverrideRows = $yearComms->where('agent_id', $env['agentWithUpline']->id)->where('is_override', true)->where('is_gap', false);
+                $this->assertNotEmpty($selfOverrideRows, "Year 1 self Regular Override missing for {$schemeType}");
+                foreach ($selfOverrideRows as $selfOverrideRow) {
+                    $this->assertSame(Commission::TYPE_REGULAR, $selfOverrideRow->commission_type);
+                    $this->assertSame(Commission::ALLOCATION_OVERRIDE, $selfOverrideRow->allocation_type);
+                    $ovLevels = CommissionRankAllocation::where('commission_ledger_id', $selfOverrideRow->id)
+                        ->active()
+                        ->orderBy('original_rank_level')
+                        ->pluck('original_rank_level')
+                        ->map(fn ($v): int => (int) $v)
+                        ->all();
+                    $this->assertSame([3], $ovLevels);
+                }
+                foreach ($yearComms->where('agent_id', '!=', $env['agentWithUpline']->id) as $otherRow) {
+                    $this->assertSame(Commission::TYPE_REGULAR, $otherRow->commission_type);
+                }
             }
         }
 
@@ -320,9 +347,12 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $env['admin']);
 
         $year1 = $commissions->where('payout_year', 1);
-        $this->assertSame(0.00, $this->sumForAgent($year1, $env['agentWithUpline']));
+        $this->assertSame(0, $year1->where('agent_id', $env['agentWithUpline']->id)->where('is_override', false)->count());
+        $y1SelfOverride = $year1->where('agent_id', $env['agentWithUpline']->id)->where('is_override', true)->sole();
+        $this->assertSame(Commission::TYPE_REGULAR, $y1SelfOverride->commission_type);
+        $this->assertSame(30.00, (float) $y1SelfOverride->commission_amount);
         $this->assertSame(20.00, $this->sumForAgent($year1, $env['upline']));
-        $this->assertSame(40.00, $this->sumForAgent($year1, $env['superAdminAgent']));
+        $this->assertSame(10.00, $this->sumForAgent($year1, $env['superAdminAgent']));
 
         $year2 = $commissions->where('payout_year', 2);
         $this->assertSame(50.00, $this->sumForAgent($year2, $env['agentWithUpline']));
@@ -448,7 +478,9 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
         $day366Comms = $this->commissionService->processCollectionPaymentCommission($day366Payment, $env['admin']);
         $this->assertSame(1, (int) $day366Comms->first()->payout_year);
         $this->assertSame('2024-12', $day366Comms->first()->period);
-        $this->assertSame(8.00, $this->sumForAgent($day366Comms, $env['agentWithUpline']));
+        $this->assertSame(8.00, (float) $day366Comms->where('agent_id', $env['agentWithUpline']->id)->where('commission_type', Commission::TYPE_SPOT)->sole()->commission_amount);
+        $this->assertSame(1.00, (float) $day366Comms->where('agent_id', $env['agentWithUpline']->id)->where('commission_type', Commission::TYPE_REGULAR)->where('is_override', true)->sole()->commission_amount);
+        $this->assertSame(9.00, $this->sumForAgent($day366Comms, $env['agentWithUpline']));
 
         $year2Collection = DepositCollection::create([
             'collection_number' => 'COL_Y2_'.uniqid(),
@@ -545,19 +577,19 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
         $deposit = $this->createOwnJoiningDeposit($env, $scheme, $env['agentWithUpline'], 1000.00, '2025-03-01');
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $env['admin']);
 
-        $uplineYear1Spot = $commissions
+        $uplineYear1 = $commissions
             ->where('agent_id', $env['upline']->id)
             ->where('payout_year', 1)
-            ->where('commission_type', Commission::TYPE_SPOT);
-        $this->assertCount(1, $uplineYear1Spot);
-        $this->assertSame('2025-03', $uplineYear1Spot->first()->period);
+            ->where('commission_type', Commission::TYPE_REGULAR);
+        $this->assertCount(1, $uplineYear1);
+        $this->assertSame('2025-03', $uplineYear1->first()->period);
 
-        $saYear1Spot = $commissions
+        $saYear1 = $commissions
             ->where('agent_id', $env['superAdminAgent']->id)
             ->where('payout_year', 1)
-            ->where('commission_type', Commission::TYPE_SPOT);
-        $this->assertCount(1, $saYear1Spot);
-        $this->assertSame('2025-03', $saYear1Spot->first()->period);
+            ->where('commission_type', Commission::TYPE_REGULAR);
+        $this->assertCount(1, $saYear1);
+        $this->assertSame('2025-03', $saYear1->first()->period);
 
         $this->assertPoolAndUniquenessInvariant($deposit);
     }
@@ -668,7 +700,7 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
         $this->assertPoolAndUniquenessInvariant($deposit);
     }
 
-    public function test_customer_deposit_and_later_own_deposit_preserve_existing_rules(): void
+    public function test_customer_deposit_and_later_own_deposit_follow_global_rule(): void
     {
         Mail::fake();
         $env = $this->bootstrapHierarchy();
@@ -690,9 +722,13 @@ class CommissionGlobalOwnDepositRuleTest extends TestCase
         $secondComms = $this->commissionService->calculateAndCreateForDeposit($secondOwn, $env['admin']);
         $custComms = $this->commissionService->calculateAndCreateForDeposit($customerDep, $env['admin']);
 
+        $this->assertSame(90.00, $this->sumForAgent($secondComms->where('payout_year', 1), $env['agentWithUpline']));
+        $this->assertSame(90.00, $this->sumForAgent($custComms->where('payout_year', 1), $env['agentWithUpline']));
+        $this->assertSame(80.00, (float) $custComms->where('payout_year', 1)->where('agent_id', $env['agentWithUpline']->id)->where('commission_type', Commission::TYPE_SPOT)->sole()->commission_amount);
+        $this->assertSame(10.00, (float) $custComms->where('payout_year', 1)->where('agent_id', $env['agentWithUpline']->id)->where('commission_type', Commission::TYPE_REGULAR)->where('is_override', true)->sole()->commission_amount);
         $this->assertSame(45.00, $this->sumForAgent($joinComms->where('payout_year', 2), $env['agentWithUpline']));
-        $this->assertSame(5.00, $this->sumForAgent($secondComms->where('payout_year', 2), $env['agentWithUpline']));
-        $this->assertSame(5.00, $this->sumForAgent($custComms->where('payout_year', 2), $env['agentWithUpline']));
+        $this->assertSame(45.00, $this->sumForAgent($secondComms->where('payout_year', 2), $env['agentWithUpline']));
+        $this->assertSame(45.00, $this->sumForAgent($custComms->where('payout_year', 2), $env['agentWithUpline']));
     }
 
     public function test_later_year_with_only_facilitator_rate_awards_only_facilitator_and_zero_gap(): void

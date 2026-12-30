@@ -13,7 +13,7 @@
                 </span>
             @elseif($commission->is_override)
                 <span class="badge pill-override" style="font-size:0.75rem; border-radius:6px; padding:4px 10px;">
-                    <i class="bi bi-diagram-3-fill me-1"></i>Hierarchy Override
+                    <i class="bi bi-diagram-3-fill me-1"></i>{{ $commission->isSelfOverride() ? 'Regular Override' : 'Hierarchy Override' }}
                 </span>
             @else
                 <span class="badge pill-direct" style="font-size:0.75rem; border-radius:6px; padding:4px 10px;">
@@ -285,12 +285,15 @@
                 </div>
 
                 @php
-                    $directSummary = $commission->getDirectComponentSummary();
+                    $isSelfOverrideRow = $commission->isSelfOverride();
+                    $directSummary = ($commission->isDirect() || $isSelfOverrideRow)
+                        ? $commission->getRankComponentSummary()
+                        : ['has_dual_components' => false, 'ranks_summary' => '', 'components' => []];
                 @endphp
                 @if($directSummary['has_dual_components'])
                 <div class="mt-3 pt-3 border-top">
                     <h6 class="fw-bold small text-uppercase text-muted mb-2">
-                        <i class="bi bi-layers me-1 text-success"></i>Direct Commission Breakdown (Cumulative {{ $directSummary['ranks_summary'] }})
+                        <i class="bi bi-layers me-1 text-success"></i>{{ $isSelfOverrideRow ? "Regular Override Breakdown ({$directSummary['ranks_summary']})" : "Direct Commission Breakdown (Cumulative {$directSummary['ranks_summary']})" }}
                     </h6>
                     <div class="table-responsive border rounded">
                         <table class="table table-sm mb-0 align-middle">
@@ -313,16 +316,16 @@
                                     </td>
                                     <td class="text-end font-monospace">{{ number_format((float) $dc['rate'], 3) }}%</td>
                                     <td class="text-end font-monospace fw-semibold text-success">₹{{ number_format((float) $dc['allocated_amount'], 2) }}</td>
-                                    <td class="text-muted">{{ $dc['reason'] ?: 'Own joining deposit component allocation.' }}</td>
+                                    <td class="text-muted">{{ $dc['reason'] ?: 'Rank component allocation.' }}</td>
                                 </tr>
                                 @endforeach
                             </tbody>
                             <tfoot class="table-light small fw-bold">
                                 <tr>
-                                    <td>Combined Direct Total</td>
+                                    <td>{{ $isSelfOverrideRow ? 'Combined Regular Override Total' : 'Combined Direct Total' }}</td>
                                     <td class="text-end font-monospace">{{ number_format((float) $commission->rate, 3) }}%</td>
                                     <td class="text-end font-monospace text-success">₹{{ number_format((float) $commission->calculated_amount, 2) }}</td>
-                                    <td class="text-muted fw-normal">Single direct ledger entry with per-rank snapshots</td>
+                                    <td class="text-muted fw-normal">{{ $isSelfOverrideRow ? 'Single regular override entry with per-rank snapshots' : 'Single direct ledger entry with per-rank snapshots' }}</td>
                                 </tr>
                             </tfoot>
                         </table>

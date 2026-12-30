@@ -578,6 +578,17 @@ class Commission extends Model
         return ! $this->isGap() && (bool) ($this->is_override ?? false);
     }
 
+    /**
+     * Determine whether this entry is a Year 1 Regular Override (Ranks 2..ownRank)
+     * credited to the same originating agent.
+     */
+    public function isSelfOverride(): bool
+    {
+        return $this->isOccupiedOverride()
+            && $this->source_agent_id !== null
+            && (int) $this->source_agent_id === (int) $this->agent_id;
+    }
+
     public function getAllocationTypeLabel(): string
     {
         if ($this->hasCombinedSuperAdminOwnRank()) {
@@ -586,6 +597,10 @@ class Commission extends Model
 
         if ($this->isGap()) {
             return 'Gap Commission';
+        }
+
+        if ($this->isSelfOverride()) {
+            return 'Regular Override';
         }
 
         return $this->is_override ? 'Hierarchy Override' : 'Direct Commission';
@@ -725,8 +740,8 @@ class Commission extends Model
     }
 
     /**
-     * Break a direct commission ledger record into its underlying active rank components
-     * (e.g., cumulative Ranks 1–7 on Year 2+ own joining deposits).
+     * Break a direct commission OR self Regular Override ledger record into its underlying active rank components
+     * (e.g., Year 1 Ranks 2–5 Regular Override or cumulative Ranks 1–7 from Year 2 onwards).
      *
      * @return array{
      *     has_dual_components: bool,
@@ -744,9 +759,9 @@ class Commission extends Model
      *     }>
      * }
      */
-    public function getDirectComponentSummary(): array
+    public function getRankComponentSummary(): array
     {
-        if (! $this->isDirect()) {
+        if ($this->isGap()) {
             return ['has_dual_components' => false, 'is_cumulative' => false, 'ranks_summary' => '', 'components' => []];
         }
 
@@ -798,6 +813,35 @@ class Commission extends Model
     }
 
     /**
+     * Break a direct commission ledger record into its underlying active rank components
+     * (e.g., cumulative Ranks 1–7 from Year 2 onwards).
+     *
+     * @return array{
+     *     has_dual_components: bool,
+     *     is_cumulative: bool,
+     *     ranks_summary: string,
+     *     components: array<int, array{
+     *         rank_id: ?int,
+     *         rank_level: int,
+     *         rank_name: string,
+     *         is_facilitator: bool,
+     *         component_type: string,
+     *         rate: float,
+     *         allocated_amount: float,
+     *         reason: string
+     *     }>
+     * }
+     */
+    public function getDirectComponentSummary(): array
+    {
+        if (! $this->isDirect()) {
+            return ['has_dual_components' => false, 'is_cumulative' => false, 'ranks_summary' => '', 'components' => []];
+        }
+
+        return $this->getRankComponentSummary();
+    }
+
+    /**
      * Determine whether this direct commission combines multiple entitlements (e.g., Facilitator + Own Rank).
      */
     public function hasDualDirectComponents(): bool
@@ -820,18 +864,21 @@ class Commission extends Model
             return $this->getMissingRanksSummary();
         }
 
-        $directSummary = $this->getDirectComponentSummary();
-        if ($directSummary['has_dual_components']) {
-            if (count($directSummary['components']) > 2) {
-                $first = $directSummary['components'][0];
-                $last = $directSummary['components'][count($directSummary['components']) - 1];
+        $rankSummary = ($this->isDirect() || $this->isSelfOverride())
+            ? $this->getRankComponentSummary()
+            : ['has_dual_components' => false, 'components' => []];
+        if ($rankSummary['has_dual_components']) {
+            if (count($rankSummary['components']) > 2) {
+                $first = $rankSummary['components'][0];
+                $last = $rankSummary['components'][count($rankSummary['components']) - 1];
+                $prefix = $this->isSelfOverride() ? 'Override' : 'Cumulative';
 
-                return "Cumulative {$directSummary['ranks_summary']} ({$first['rank_name']}–{$last['rank_name']})";
+                return "{$prefix} {$rankSummary['ranks_summary']} ({$first['rank_name']}–{$last['rank_name']})";
             }
 
             return implode(' + ', array_map(
                 fn (array $c): string => ($c['is_facilitator'] ? 'Facilitator ' : '')."Rank {$c['rank_level']} ({$c['rank_name']})",
-                $directSummary['components']
+                $rankSummary['components']
             ));
         }
 

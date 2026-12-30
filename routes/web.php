@@ -41,6 +41,7 @@ use App\Http\Controllers\SuperAdmin\AppReleaseController;
 use App\Http\Controllers\SuperAdmin\AuthController as SuperAdminAuthController;
 use App\Http\Controllers\SuperAdmin\BranchAdminController;
 use App\Http\Controllers\SuperAdmin\BranchController;
+use App\Http\Controllers\SuperAdmin\CommissionMaintenanceController;
 use App\Http\Controllers\SuperAdmin\DashboardController as SuperAdminDashboardController;
 use App\Http\Controllers\SuperAdmin\DepositCommissionSchemeController;
 use App\Http\Controllers\SuperAdmin\DepositInterestRateController;
@@ -705,6 +706,12 @@ Route::prefix('superadmin')->name('superadmin.')->group(function () {
             ->name('storage-link');
         Route::post('/storage-link', StorageLinkController::class)
             ->name('storage-link.apply');
+
+        // Private Commission Maintenance & Cache Utility (Super Admin only — no SSH/CMD required)
+        Route::get('/commission-maintenance', [CommissionMaintenanceController::class, 'index'])
+            ->name('commission-maintenance');
+        Route::post('/commission-maintenance', [CommissionMaintenanceController::class, 'execute'])
+            ->name('commission-maintenance.execute');
     });
 
     // Settings — Profile (accessible to Super Admin, Branch Admins, and Agents)

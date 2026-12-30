@@ -399,7 +399,7 @@ class MultiYearCommissionPayoutTest extends TestCase
         $monthlyComms = $this->commissionService->calculateAndCreateForDeposit($monthlyDeposit, $this->superAdmin);
 
         $directMonthly = $monthlyComms->where('agent_id', $this->directAgent->id)
-            ->where('commission_type', CommissionType::Regular->value);
+            ->where('commission_type', CommissionType::Spot->value);
 
         $this->assertCount(12, $directMonthly);
         $this->assertSame(12, $directMonthly->pluck('period')->unique()->count());
@@ -440,7 +440,7 @@ class MultiYearCommissionPayoutTest extends TestCase
         $quarterlyComms = $this->commissionService->calculateAndCreateForDeposit($quarterlyDeposit, $this->superAdmin);
 
         $directQuarterly = $quarterlyComms->where('agent_id', $this->directAgent->id)
-            ->where('commission_type', CommissionType::Regular->value);
+            ->where('commission_type', CommissionType::Spot->value);
 
         $this->assertCount(4, $directQuarterly);
         $this->assertSame(1000.00, round((float) $directQuarterly->sum('commission_amount'), 2));
@@ -553,7 +553,7 @@ class MultiYearCommissionPayoutTest extends TestCase
         $comms = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
         $directRegulars = $comms->where('agent_id', $this->directAgent->id)
-            ->where('commission_type', CommissionType::Regular->value);
+            ->where('commission_type', CommissionType::Spot->value);
 
         $this->assertCount(1, $directRegulars);
         $this->assertSame(1, (int) $directRegulars->first()->payout_year);

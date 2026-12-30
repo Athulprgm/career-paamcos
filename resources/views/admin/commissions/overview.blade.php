@@ -311,9 +311,8 @@
                             </div>
                             @if($comm->isGap())
                                 <div class="small text-warning-emphasis">Missing: {{ $comm->getMissingRanksSummary() }}</div>
-                            @elseif($comm->hasDualDirectComponents())
-                                @php $ovDirectSummary = $comm->getDirectComponentSummary(); @endphp
-                                <div class="small text-success-emphasis" title="{{ $comm->allocation_reason }}">Cumulative {{ $ovDirectSummary['ranks_summary'] }}</div>
+                            @elseif(($comm->isDirect() || $comm->isSelfOverride()) && ($ovDirectSummary = $comm->getRankComponentSummary())['has_dual_components'])
+                                <div class="small text-success-emphasis" title="{{ $comm->allocation_reason }}">{{ $comm->isSelfOverride() ? 'Override' : 'Cumulative' }} {{ $ovDirectSummary['ranks_summary'] }}</div>
                             @endif
                         </td>
                         <td>

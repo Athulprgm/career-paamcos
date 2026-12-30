@@ -645,10 +645,53 @@ class FdCommissionManagementTest extends TestCase
         ]);
 
         $commissionService = app(CommissionService::class);
+        // Under the global Year 1 rule, a Rank 2 agent receives the eligible Facilitator (Rank 1) rate (3.00%)
         $eligibility = $commissionService->isEligibleForCommission($collection);
+        $this->assertTrue($eligibility['eligible']);
+        $this->assertEquals(3.00, (float) $eligibility['rule']->rate);
 
-        // Must be ineligible because the agent's rank is not eligible in this scheme
-        $this->assertFalse($eligibility['eligible']);
+        // When Facilitator (Rank 1) is explicitly ineligible in Year 1, the Rank 2 agent must NOT fall back to Rank 2
+        $noFacScheme = $service->createScheme([
+            'name' => 'FD No Facilitator Plan',
+            'code' => 'FD_NOFAC_'.uniqid(),
+            'interest_rate' => 7.50,
+            'tenure' => 12,
+            'tenure_unit' => DepositScheme::TENURE_MONTHS,
+            'status' => DepositScheme::STATUS_ACTIVE,
+        ], [
+            ['rank_id' => $eligibleRank->id, 'is_eligible' => false, 'commission_percentage' => 0.00],
+            ['rank_id' => $ineligibleRank->id, 'is_eligible' => true, 'commission_percentage' => 2.00],
+        ], $this->superAdmin->id);
+
+        $noFacDeposit = Deposit::create([
+            'deposit_number' => 'DEP_NOFAC_'.uniqid(),
+            'customer_id' => $customer->id,
+            'branch_id' => $this->testBranch->id,
+            'agent_id' => $agent->id,
+            'deposit_scheme_id' => $noFacScheme->id,
+            'amount' => 50000.00,
+            'start_date' => now()->toDateString(),
+            'tenure' => 12,
+            'tenure_unit' => DepositScheme::TENURE_MONTHS,
+            'interest_rate' => 7.50,
+            'status' => Deposit::STATUS_ACTIVE,
+        ]);
+
+        $noFacCollection = DepositCollection::create([
+            'collection_number' => 'COL_NOFAC_'.uniqid(),
+            'deposit_id' => $noFacDeposit->id,
+            'customer_id' => $customer->id,
+            'branch_id' => $this->testBranch->id,
+            'agent_id' => $agent->id,
+            'installment_number' => 1,
+            'due_date' => now()->toDateString(),
+            'due_amount' => 50000.00,
+            'paid_amount' => 50000.00,
+            'status' => DepositCollection::STATUS_PAID,
+        ]);
+
+        $noFacEligibility = $commissionService->isEligibleForCommission($noFacCollection);
+        $this->assertFalse($noFacEligibility['eligible']);
     }
 
     public function test_super_admin_can_view_create_page_with_deposit_schemes_selector(): void

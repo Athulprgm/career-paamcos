@@ -255,11 +255,10 @@
                             </div>
                             @if($com->isGap())
                                 <div class="small text-warning-emphasis">Missing: {{ $com->getMissingRanksSummary() }}</div>
-                            @elseif($com->hasDualDirectComponents())
-                                @php $repDirectSummary = $com->getDirectComponentSummary(); @endphp
+                            @elseif(($com->isDirect() || $com->isSelfOverride()) && ($repDirectSummary = $com->getRankComponentSummary())['has_dual_components'])
                                 <div class="small text-success-emphasis" title="{{ $com->allocation_reason }}">
                                     @if(count($repDirectSummary['components']) > 2)
-                                        Cumulative {{ $repDirectSummary['ranks_summary'] }} ({{ number_format((float) ($com->commission_rate ?? $com->rate), 2) }}%: ₹{{ number_format((float) $com->commission_amount, 2) }})
+                                        {{ $com->isSelfOverride() ? 'Override' : 'Cumulative' }} {{ $repDirectSummary['ranks_summary'] }} ({{ number_format((float) ($com->commission_rate ?? $com->rate), 2) }}%: ₹{{ number_format((float) $com->commission_amount, 2) }})
                                     @else
                                         {{ implode(' + ', array_map(fn ($c) => ($c['is_facilitator'] ? 'Facilitator ' : ($c['component_type'] === 'own_rank' ? 'Own ' : '')) . "R{$c['rank_level']} (" . number_format($c['rate'], 2) . '%: ₹' . number_format($c['allocated_amount'], 2) . ')', $repDirectSummary['components'])) }}
                                     @endif

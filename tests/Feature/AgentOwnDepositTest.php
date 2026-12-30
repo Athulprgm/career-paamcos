@@ -68,10 +68,10 @@ class AgentOwnDepositTest extends TestCase
     public static function schemeShapes(): array
     {
         return [
-            'one-time FD' => [PaymentFrequency::OneTime, false, 100000, [1 => 12000.0, 2 => 7000.0], [1 => 2000.0, 2 => 1000.0]],
-            'one-time FD with rank table only' => [PaymentFrequency::OneTime, true, 100000, [1 => 12000.0, 2 => 7000.0], [1 => 2000.0, 2 => 1000.0]],
-            'yearly plan' => [PaymentFrequency::Yearly, false, 100000, [1 => 12000.0, 2 => 7000.0], [1 => 2000.0, 2 => 1000.0]],
-            'monthly RD' => [PaymentFrequency::Monthly, false, 1000, [1 => 1440.0, 2 => 840.0], [1 => 240.0, 2 => 120.0]],
+            'one-time FD' => [PaymentFrequency::OneTime, false, 100000, [1 => 15000.0, 2 => 7000.0], [1 => 2000.0, 2 => 1000.0]],
+            'one-time FD with rank table only' => [PaymentFrequency::OneTime, true, 100000, [1 => 15000.0, 2 => 7000.0], [1 => 2000.0, 2 => 1000.0]],
+            'yearly plan' => [PaymentFrequency::Yearly, false, 100000, [1 => 15000.0, 2 => 7000.0], [1 => 2000.0, 2 => 1000.0]],
+            'monthly RD' => [PaymentFrequency::Monthly, false, 1000, [1 => 1800.0, 2 => 840.0], [1 => 240.0, 2 => 120.0]],
         ];
     }
 
@@ -121,7 +121,7 @@ class AgentOwnDepositTest extends TestCase
         $this->assertSame($this->agent->email, $deposit->customer->email);
     }
 
-    public function test_later_own_deposits_and_customer_deposits_pay_the_agents_own_rank(): void
+    public function test_later_own_deposits_and_customer_deposits_also_follow_the_global_rule(): void
     {
         $scheme = $this->createScheme();
         $this->openOwnDeposit($scheme, 100000);
@@ -133,8 +133,8 @@ class AgentOwnDepositTest extends TestCase
         ]);
 
         $this->assertNull($customers->self_agent_id);
-        $this->assertSame([1 => 3000.0, 2 => 1000.0], $this->commissionByYear($second, $this->agent));
-        $this->assertSame([1 => 3000.0, 2 => 1000.0], $this->commissionByYear($customers, $this->agent));
+        $this->assertSame([1 => 15000.0, 2 => 7000.0], $this->commissionByYear($second, $this->agent));
+        $this->assertSame([1 => 15000.0, 2 => 7000.0], $this->commissionByYear($customers, $this->agent));
     }
 
     public function test_own_deposit_submitted_for_approval_gets_the_facilitator_rate_when_approved(): void
@@ -144,7 +144,7 @@ class AgentOwnDepositTest extends TestCase
 
         $this->actingAs($this->superAdmin)->post(route('admin.deposits.approve', $deposit))->assertSessionHas('success');
 
-        $this->assertSame([1 => 12000.0, 2 => 7000.0], $this->commissionByYear($deposit, $this->agent));
+        $this->assertSame([1 => 15000.0, 2 => 7000.0], $this->commissionByYear($deposit, $this->agent));
     }
 
     public function test_agent_of_an_own_deposit_cannot_be_changed(): void

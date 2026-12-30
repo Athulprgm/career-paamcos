@@ -258,6 +258,7 @@ class AuditCommissionsCommand extends Command
             $slotKey = implode('|', [
                 (int) $row->agent_id,
                 strtolower((string) $row->commission_type),
+                (int) $row->is_override,
                 (int) $row->is_gap,
                 (int) ($row->payout_year ?? 1),
                 (string) ($row->period ?? ''),
@@ -513,11 +514,13 @@ class AuditCommissionsCommand extends Command
                 default => 12,
             };
 
+            $ranSpotPlanForYear1 = false;
             if ($hasExplicitYear1Spot) {
                 $spotPlan = $this->commissionService->planGapDistribution(
                     $directAgent, $effectiveRank, $scheme, $deposit, 1, $tenureMonths, $baseAmount, Commission::TYPE_SPOT, $txDate, true, false
                 );
                 $this->appendPlanExpectedRows($rows, $spotPlan, 1, $baseDate->format('Y-m'), Commission::TYPE_SPOT);
+                $ranSpotPlanForYear1 = true;
             }
 
             for ($year = 1; $year <= $scheduleYears; $year++) {
@@ -525,7 +528,7 @@ class AuditCommissionsCommand extends Command
                 $monthsInThisYear = min(12, max(1, $tenureMonths - $monthsCoveredBefore));
                 $slicesInYear = max(1, (int) ceil($monthsInThisYear / $stepMonths));
                 $plan = $this->commissionService->planGapDistribution(
-                    $directAgent, $effectiveRank, $scheme, $deposit, $year, $tenureMonths, $baseAmount, Commission::TYPE_REGULAR, $txDate, true, false
+                    $directAgent, $effectiveRank, $scheme, $deposit, $year, $tenureMonths, $baseAmount, Commission::TYPE_REGULAR, $txDate, true, false, $year === 1 && $ranSpotPlanForYear1
                 );
 
                 foreach ($plan['bundles'] as $bundle) {
@@ -535,12 +538,13 @@ class AuditCommissionsCommand extends Command
                     }
                     $bundleIsGap = (bool) ($bundle['is_gap'] ?? false);
                     $bundleIsOverride = (bool) ($bundle['is_override'] ?? false);
+                    $bundleType = (string) ($bundle['commission_type'] ?? Commission::TYPE_REGULAR);
                     $directComps = $bundle['direct_components'] ?? [];
                     $missingRanks = is_array($bundle['missing_ranks'] ?? null) ? $bundle['missing_ranks'] : [];
                     $ownAllocation = is_array($bundle['own_allocation'] ?? null) ? $bundle['own_allocation'] : [];
                     $componentsForSlice = ($bundleIsGap && $missingRanks !== [])
                         ? array_merge($missingRanks, $ownAllocation !== [] ? [$ownAllocation] : [])
-                        : ((! $bundleIsGap && ! $bundleIsOverride && $directComps !== []) ? $directComps : []);
+                        : ((! $bundleIsGap && $directComps !== []) ? $directComps : []);
 
                     if ($componentsForSlice !== []) {
                         $annualAmtStr = '0.00';
@@ -574,7 +578,7 @@ class AuditCommissionsCommand extends Command
                             'rank_name' => (string) ($bundle['recipient_rank']?->name ?? '—'),
                             'year' => $year,
                             'period' => $baseDate->copy()->addMonthsNoOverflow($monthsCoveredBefore + ($sliceIdx * $stepMonths))->format('Y-m'),
-                            'commission_type' => Commission::TYPE_REGULAR,
+                            'commission_type' => $bundleType,
                             'is_override' => $bundleIsOverride,
                             'is_gap' => $bundleIsGap,
                             'is_super_admin' => (bool) $recipient->isDeputyDirector(),
@@ -591,11 +595,13 @@ class AuditCommissionsCommand extends Command
 
         for ($year = 1; $year <= $scheduleYears; $year++) {
             $period = $baseDate->copy()->addYearsNoOverflow($year - 1)->format('Y-m');
+            $ranSpotPlanForYear1 = false;
             if ($year === 1 && $hasExplicitYear1Spot) {
                 $spotPlan = $this->commissionService->planGapDistribution(
                     $directAgent, $effectiveRank, $scheme, $deposit, 1, $tenureMonths, $baseAmount, Commission::TYPE_SPOT, $txDate, true, false
                 );
                 $this->appendPlanExpectedRows($rows, $spotPlan, 1, $period, Commission::TYPE_SPOT);
+                $ranSpotPlanForYear1 = true;
             }
 
             $type = ($paymentFreq === PaymentFrequency::Yearly || $scheme->isKsp()) && $year === 1
@@ -606,7 +612,7 @@ class AuditCommissionsCommand extends Command
             }
 
             $plan = $this->commissionService->planGapDistribution(
-                $directAgent, $effectiveRank, $scheme, $deposit, $year, $tenureMonths, $baseAmount, $type, $txDate, true, $type === Commission::TYPE_SPOT && ! $hasExplicitYear1Spot
+                $directAgent, $effectiveRank, $scheme, $deposit, $year, $tenureMonths, $baseAmount, $type, $txDate, true, $type === Commission::TYPE_SPOT && ! $hasExplicitYear1Spot, $year === 1 && $ranSpotPlanForYear1
             );
             $this->appendPlanExpectedRows($rows, $plan, $year, $period, $type);
         }
@@ -637,7 +643,7 @@ class AuditCommissionsCommand extends Command
                 'rank_name' => (string) ($bundle['recipient_rank']?->name ?? '—'),
                 'year' => $year,
                 'period' => $period,
-                'commission_type' => $type,
+                'commission_type' => (string) ($bundle['commission_type'] ?? $type),
                 'is_override' => (bool) ($bundle['is_override'] ?? false),
                 'is_gap' => (bool) ($bundle['is_gap'] ?? false),
                 'is_super_admin' => (bool) $recipient->isDeputyDirector(),

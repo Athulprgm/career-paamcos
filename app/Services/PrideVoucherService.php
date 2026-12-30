@@ -245,7 +245,9 @@ class PrideVoucherService
         $amount = (float) $commission->calculated_amount;
         $recovered = (float) $commission->clawback_deducted_amount;
         $netAmount = $commission->net_payable_amount;
-        $directSummary = $commission->getDirectComponentSummary();
+        $directSummary = ($commission->isDirect() || $commission->isSelfOverride())
+            ? $commission->getRankComponentSummary()
+            : ['has_dual_components' => false, 'components' => [], 'ranks_summary' => ''];
         $directNarrationSuffix = '';
         if ($directSummary['has_dual_components']) {
             $componentDetails = implode(' + ', array_map(
@@ -256,8 +258,9 @@ class PrideVoucherService
                 }."R{$c['rank_level']} ".number_format($c['rate'], 3).'% (₹'.CurrencyFormatter::formatIndianNumber($c['allocated_amount'], 2).')',
                 $directSummary['components']
             ));
+            $prefix = $commission->isSelfOverride() ? 'Override' : 'Cumulative';
             $directNarrationSuffix = count($directSummary['components']) > 2
-                ? " [Cumulative {$directSummary['ranks_summary']}: {$componentDetails}]"
+                ? " [{$prefix} {$directSummary['ranks_summary']}: {$componentDetails}]"
                 : " [{$componentDetails}]";
         }
 

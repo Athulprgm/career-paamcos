@@ -66,11 +66,31 @@ class OwnDepositCumulativeCommissionTest extends TestCase
         $deposit = $this->createOwnJoiningDeposit($env, $scheme, $agentR7, 1000.00, '2026-12-29');
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $env['admin']);
 
-        // Year 1: R1 only to agent (90.00), R2..R12 to Super Admin (90.00), Total 180.00
+        // Year 1: R1 Spot direct to agent (90.00), R2..R7 Regular Override to agent (70.00), R8..R12 Regular to Super Admin (20.00), Total 180.00
         $y1 = $commissions->where('payout_year', 1)->where('period', '2026-12');
-        $this->assertSame(90.00, $this->sumForAgent($y1, $agentR7));
-        $this->assertSame(90.00, $this->sumForAgent($y1, $env['superAdminAgent']));
+        $directY1 = $y1->where('agent_id', $agentR7->id)->where('is_override', false)->sole();
+        $selfOverrideY1 = $y1->where('agent_id', $agentR7->id)->where('is_override', true)->where('is_gap', false)->sole();
+        $saY1 = $y1->where('agent_id', $env['superAdminAgent']->id)->sole();
+
+        $this->assertSame(Commission::TYPE_SPOT, $directY1->commission_type);
+        $this->assertSame(90.00, (float) $directY1->commission_amount);
+        $this->assertSame(Commission::TYPE_REGULAR, $selfOverrideY1->commission_type);
+        $this->assertSame(Commission::ALLOCATION_OVERRIDE, $selfOverrideY1->allocation_type);
+        $this->assertTrue($selfOverrideY1->isSelfOverride());
+        $this->assertSame(70.00, (float) $selfOverrideY1->commission_amount);
+        $this->assertSame(7.0, (float) $selfOverrideY1->commission_rate);
+        $this->assertSame(Commission::TYPE_REGULAR, $saY1->commission_type);
+        $this->assertSame(20.00, (float) $saY1->commission_amount);
+        $this->assertSame(160.00, $this->sumForAgent($y1, $agentR7));
+        $this->assertSame(20.00, $this->sumForAgent($y1, $env['superAdminAgent']));
         $this->assertSame(180.00, $this->sumAll($y1));
+
+        $y1OverrideAllocs = CommissionRankAllocation::where('commission_ledger_id', $selfOverrideY1->id)
+            ->active()
+            ->orderBy('original_rank_level')
+            ->get();
+        $this->assertSame([2, 3, 4, 5, 6, 7], $y1OverrideAllocs->pluck('original_rank_level')->map(fn ($v): int => (int) $v)->all());
+        $this->assertSame([20.0, 20.0, 10.0, 10.0, 5.0, 5.0], $y1OverrideAllocs->pluck('allocated_amount')->map(fn ($v): float => (float) $v)->all());
 
         // Year 2: R1..R7 cumulative to agent (90.00), R8..R12 to Super Admin (12.50), Total 102.50
         $y2 = $commissions->where('payout_year', 2)->where('period', '2027-12');
@@ -122,11 +142,17 @@ class OwnDepositCumulativeCommissionTest extends TestCase
         $deposit = $this->createOwnJoiningDeposit($env, $scheme, $agentR6, 500.00, '2026-12-29');
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $env['admin']);
 
-        // Year 1 preserved
+        // Year 1: R1 Spot (45.00) + R2..R6 Regular Override (32.50) to R6, R7 Regular (2.50) to upline R7, R8..R12 Regular (10.00) to SA
         $y1 = $commissions->where('payout_year', 1)->where('period', '2026-12');
-        $this->assertSame(45.00, $this->sumForAgent($y1, $agentR6));
+        $y1SelfOverride = $y1->where('agent_id', $agentR6->id)->where('is_override', true)->where('is_gap', false)->sole();
+        $this->assertSame(Commission::TYPE_SPOT, $y1->where('agent_id', $agentR6->id)->where('is_override', false)->sole()->commission_type);
+        $this->assertSame(Commission::TYPE_REGULAR, $y1SelfOverride->commission_type);
+        $this->assertSame(32.50, (float) $y1SelfOverride->commission_amount);
+        $this->assertSame(77.50, $this->sumForAgent($y1, $agentR6));
+        $this->assertSame(Commission::TYPE_REGULAR, $y1->where('agent_id', $uplineR7->id)->sole()->commission_type);
         $this->assertSame(2.50, $this->sumForAgent($y1, $uplineR7));
-        $this->assertSame(42.50, $this->sumForAgent($y1, $env['superAdminAgent']));
+        $this->assertSame(Commission::TYPE_REGULAR, $y1->where('agent_id', $env['superAdminAgent']->id)->sole()->commission_type);
+        $this->assertSame(10.00, $this->sumForAgent($y1, $env['superAdminAgent']));
         $this->assertSame(90.00, $this->sumAll($y1));
 
         // Year 2 cumulative R1..R6 to R6, R7 to active R7 upline, R8..R12 to Super Admin
@@ -422,15 +448,15 @@ class OwnDepositCumulativeCommissionTest extends TestCase
             'verified_at' => now(),
         ]);
         $pigmiComms = $this->commissionService->generateForPigmiCollection($pigmiCol, $env['admin']);
-        // Customer deposit: R7 receives ONLY own rank (0.5% = ₹5.00), SA receives R1–R6 + R8–R12 (9.75% = ₹97.50)
-        $this->assertSame(5.00, $this->sumForAgent($pigmiComms, $agentR7));
-        $this->assertSame(97.50, $this->sumForAgent($pigmiComms, $env['superAdminAgent']));
+        // Global rule: Year 2 pays cumulative R1–R7 (9% = ₹90.00) to R7, R8–R12 (1.25% = ₹12.50) to SA
+        $this->assertSame(90.00, $this->sumForAgent($pigmiComms, $agentR7));
+        $this->assertSame(12.50, $this->sumForAgent($pigmiComms, $env['superAdminAgent']));
         $this->assertSame(102.50, $this->sumAll($pigmiComms));
 
         $this->travelBack();
     }
 
-    public function test_customer_deposit_and_second_own_deposit_keep_single_own_rank(): void
+    public function test_customer_deposit_and_second_own_deposit_follow_global_cumulative_rule(): void
     {
         Mail::fake();
         $env = $this->bootstrapHierarchy();
@@ -446,9 +472,11 @@ class OwnDepositCumulativeCommissionTest extends TestCase
         $custComms = $this->commissionService->calculateAndCreateForDeposit($customerDep, $env['admin']);
 
         $this->assertSame(90.00, $this->sumForAgent($joinComms->where('payout_year', 2), $agentR7));
-        $this->assertSame(5.00, $this->sumForAgent($secondComms->where('payout_year', 2), $agentR7));
-        $this->assertSame(5.00, $this->sumForAgent($custComms->where('payout_year', 2), $agentR7));
-        $this->assertSame(97.50, $this->sumForAgent($custComms->where('payout_year', 2), $env['superAdminAgent']));
+        $this->assertSame(90.00, $this->sumForAgent($secondComms->where('payout_year', 2), $agentR7));
+        $this->assertSame(90.00, $this->sumForAgent($custComms->where('payout_year', 2), $agentR7));
+        $this->assertSame(12.50, $this->sumForAgent($custComms->where('payout_year', 2), $env['superAdminAgent']));
+        $this->assertSame(160.00, $this->sumForAgent($custComms->where('payout_year', 1), $agentR7));
+        $this->assertSame(20.00, $this->sumForAgent($custComms->where('payout_year', 1), $env['superAdminAgent']));
     }
 
     public function test_promotion_history_recalculation_and_reversal_preserve_cumulative_integrity(): void
@@ -744,6 +772,48 @@ class OwnDepositCumulativeCommissionTest extends TestCase
         $this->assertSame(90.00, (float) $y2Direct->fresh()->commission_amount);
         $this->assertSame(9.0, (float) $y2Direct->fresh()->rate);
         $this->assertPoolAndUniquenessInvariant($deposit);
+    }
+
+    public function test_year_1_self_regular_override_renders_in_views_and_voucher(): void
+    {
+        Mail::fake();
+        $env = $this->bootstrapHierarchy();
+        $agentR7 = $this->createAgent($env['branch'], $env['ranks'][7], 'Agent R7 Y1 UI', $env['superAdminAgent']);
+        $scheme = $this->createMatrixScheme(PaymentFrequency::Yearly, 24, self::rdMatrixRates(), 'Y1_OV_UI');
+        $deposit = $this->createOwnJoiningDeposit($env, $scheme, $agentR7, 1000.00, '2026-01-01');
+        $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $env['admin']);
+        $y1Override = $commissions->where('payout_year', 1)->where('agent_id', $agentR7->id)->where('is_override', true)->sole();
+
+        $this->assertTrue($y1Override->isSelfOverride());
+        $this->assertSame('Regular Override', $y1Override->getAllocationTypeLabel());
+        $this->assertStringContainsString('Ranks 2–7', $y1Override->getOriginalRankDisplay());
+
+        $this->actingAs($env['admin'])
+            ->get(route('admin.commissions.show', $y1Override))
+            ->assertOk()
+            ->assertSee('Regular Override Breakdown (Ranks 2–7)')
+            ->assertSee('70.00');
+
+        $this->actingAs($env['admin'])
+            ->get(route('admin.commissions.index', ['search' => $deposit->deposit_number]))
+            ->assertOk()
+            ->assertSee('Override Ranks 2–7')
+            ->assertSee('70.00');
+
+        $voucher = app(PrideVoucherService::class)->forCommission($y1Override);
+        $this->assertSame(70.00, (float) $voucher['net_amount']);
+        $this->assertStringContainsString('Override Ranks 2–7', (string) ($voucher['lines'][0]['narration'] ?? ''));
+
+        $agentUser = User::factory()->create();
+        $agentR7->update(['user_id' => $agentUser->id]);
+        Sanctum::actingAs($agentUser);
+
+        $this->getJson("/api/v1/agent/commissions/{$y1Override->id}")
+            ->assertOk()
+            ->assertJsonPath('commission_type', Commission::TYPE_REGULAR)
+            ->assertJsonPath('allocation_type', Commission::ALLOCATION_OVERRIDE)
+            ->assertJsonPath('commission_amount', 70)
+            ->assertJsonCount(6, 'rank_allocations');
     }
 
     public function test_two_component_cumulative_label_does_not_mislabel_intermediate_rank_as_own(): void

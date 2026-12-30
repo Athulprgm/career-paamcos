@@ -360,9 +360,8 @@
                                         {{ $dashSched['frequency_label'] }} &bull; {{ $comm->created_at->format('d M Y') }}
                                         @if($comm->isGap())
                                             &bull; <span class="text-warning-emphasis">Missing: {{ $comm->getMissingRanksSummary() }}</span>
-                                        @elseif($comm->hasDualDirectComponents())
-                                            @php $dashDirectSummary = $comm->getDirectComponentSummary(); @endphp
-                                            &bull; <span class="text-success-emphasis" title="{{ $comm->allocation_reason }}">Cumulative {{ $dashDirectSummary['ranks_summary'] }}</span>
+                                        @elseif(($comm->isDirect() || $comm->isSelfOverride()) && ($dashDirectSummary = $comm->getRankComponentSummary())['has_dual_components'])
+                                            &bull; <span class="text-success-emphasis" title="{{ $comm->allocation_reason }}">{{ $comm->isSelfOverride() ? 'Override' : 'Cumulative' }} {{ $dashDirectSummary['ranks_summary'] }}</span>
                                         @endif
                                     </div>
                                 </td>

@@ -265,10 +265,12 @@ class CommissionHierarchyAndOverrideTest extends TestCase
 
         $commissions = $this->commissionService->calculateAndCreateForDeposit($deposit, $this->superAdmin);
 
-        // Child L7 earns direct commission (0.40% = ₹400), combined Apex DD [gap Ranks 8–11 (₹1,000) + own (₹100)] = ₹1,100
-        $this->assertCount(2, $commissions);
-        $this->assertNotNull($commissions->where('agent_id', $l7Agent->id)->first());
-        $this->assertEquals(400.00, (float) $commissions->where('agent_id', $l7Agent->id)->first()->commission_amount);
+        // Child L7 earns Year 1 R1 Spot (4.00% = ₹4,000) + R2–R7 Regular Override (4.90% = ₹4,900); combined Apex DD gets R8–R11 gap (₹1,000) + R12 own (₹100) = ₹1,100
+        $this->assertCount(3, $commissions);
+        $this->assertNotNull($commissions->where('agent_id', $l7Agent->id)->where('commission_type', Commission::TYPE_SPOT)->first());
+        $this->assertEquals(4000.00, (float) $commissions->where('agent_id', $l7Agent->id)->where('commission_type', Commission::TYPE_SPOT)->first()->commission_amount);
+        $this->assertEquals(4900.00, (float) $commissions->where('agent_id', $l7Agent->id)->where('commission_type', Commission::TYPE_REGULAR)->first()->commission_amount);
+        $this->assertEquals(1100.00, (float) $commissions->where('agent_id', '!=', $l7Agent->id)->first()->commission_amount);
 
         // Recruiter L6 has lower rank than direct agent L7 (even if recruiter's DB id < child's DB id).
         // Recruiter must NOT earn override!
